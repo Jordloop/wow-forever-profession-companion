@@ -5,7 +5,7 @@ import java.util.Optional;
 import java.util.Set;
 
 public interface CatalogLookup {
-    record Item(long canonicalId, String name) {}
+    record Item(long internalId, long canonicalId, String name) {}
 
     Optional<Item> findByCanonicalId(long canonicalId);
 

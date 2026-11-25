@@ -2,7 +2,8 @@ DELETE FROM reference_correction
 WHERE evidence_note = 'Synthetic persistence regression';
 
 DELETE FROM character_profile
-WHERE name = 'Fixture Character';
+WHERE name IN ('Fixture Character', 'Bulk Rollback Character',
+               'CP03 API Unknown', 'CP03 API Recorded');
 
 DELETE FROM sync_attempt
 WHERE fixture_backed = TRUE;

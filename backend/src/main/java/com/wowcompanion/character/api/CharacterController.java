@@ -3,6 +3,7 @@ package com.wowcompanion.character.api;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.ArrayList;
 
 import com.wowcompanion.character.application.CharacterService;
 import org.springframework.http.HttpStatus;
@@ -21,7 +22,10 @@ import org.springframework.web.bind.annotation.RestController;
 public class CharacterController {
     public record CharacterRequest(String name, List<ProfessionRequest> professions) {}
     public record ProfessionRequest(String profession, Integer skillLevel, Integer rankCap) {}
-    public record InventoryUpdate(long itemId, Integer quantity) {}
+    public record CharacterNameRequest(String name) {}
+    public record ProfessionUpdateRequest(Integer skillLevel, Integer rankCap) {}
+    public record GoalRequest(Integer targetSkill, String strategy) {}
+    public record InventoryUpdate(Long itemId, Integer quantity) {}
 
     private final CharacterService service;
 
@@ -36,14 +40,17 @@ public class CharacterController {
 
     @PostMapping("/characters")
     public Map<String, Object> createCharacter(@RequestBody CharacterRequest request) {
-        List<CharacterService.ProfessionCommand> professions = request.professions() == null
-                ? null
-                : request.professions().stream()
-                        .map(value -> new CharacterService.ProfessionCommand(
-                                value.profession(), value.skillLevel(), value.rankCap()))
-                        .toList();
+        List<CharacterService.ProfessionCommand> professions = null;
+        if (request != null && request.professions() != null) {
+            professions = new ArrayList<>(request.professions().size());
+            for (ProfessionRequest value : request.professions()) {
+                professions.add(value == null ? null : new CharacterService.ProfessionCommand(
+                        value.profession(), value.skillLevel(), value.rankCap()));
+            }
+        }
         return service.createCharacter(
-                new CharacterService.CreateCharacterCommand(request.name(), professions));
+                new CharacterService.CreateCharacterCommand(
+                        request == null ? null : request.name(), professions));
     }
 
     @GetMapping("/characters/{characterId}")
@@ -53,8 +60,8 @@ public class CharacterController {
 
     @PutMapping("/characters/{characterId}")
     public Map<String, Object> updateCharacter(@PathVariable UUID characterId,
-                                               @RequestBody Map<String, String> request) {
-        return service.updateCharacter(characterId, request.get("name"));
+                                               @RequestBody CharacterNameRequest request) {
+        return service.updateCharacter(characterId, request == null ? null : request.name());
     }
 
     @GetMapping("/inventory/totals")
@@ -66,26 +73,31 @@ public class CharacterController {
     public Map<String, Object> inventory(@PathVariable UUID characterId,
                                          @PathVariable long itemId,
                                          @RequestBody Map<String, Integer> request) {
-        return service.inventory(characterId, itemId, request.get("quantity"));
+        return service.inventory(characterId, itemId,
+                request == null ? null : request.get("quantity"));
     }
 
     @PutMapping("/characters/{characterId}/inventory")
     public Map<String, Object> inventoryBulk(@PathVariable UUID characterId,
                                               @RequestBody List<InventoryUpdate> updates) {
-        List<CharacterService.InventoryUpdate> commands = updates == null
-                ? null
-                : updates.stream()
-                        .map(update -> new CharacterService.InventoryUpdate(
-                                update.itemId(), update.quantity()))
-                        .toList();
+        List<CharacterService.InventoryUpdate> commands = null;
+        if (updates != null) {
+            commands = new ArrayList<>(updates.size());
+            for (InventoryUpdate update : updates) {
+                commands.add(update == null ? null
+                        : new CharacterService.InventoryUpdate(update.itemId(), update.quantity()));
+            }
+        }
         return service.inventoryBulk(characterId, commands);
     }
 
     @PutMapping("/characters/{characterId}/professions/{profession}")
     public Map<String, Object> profession(@PathVariable UUID characterId,
                                           @PathVariable String profession,
-                                          @RequestBody Map<String, Object> request) {
-        return service.profession(characterId, profession, request);
+                                          @RequestBody ProfessionUpdateRequest request) {
+        return service.profession(characterId, profession,
+                request == null ? null : request.skillLevel(),
+                request == null ? null : request.rankCap());
     }
 
     @DeleteMapping("/characters/{characterId}/professions/{profession}")
@@ -98,8 +110,10 @@ public class CharacterController {
     @PutMapping("/characters/{characterId}/goals/{profession}")
     public Map<String, Object> goal(@PathVariable UUID characterId,
                                     @PathVariable String profession,
-                                    @RequestBody Map<String, Object> request) {
-        return service.goal(characterId, profession, request);
+                                    @RequestBody GoalRequest request) {
+        return service.goal(characterId, profession,
+                request == null ? null : request.targetSkill(),
+                request == null ? null : request.strategy());
     }
 
     @DeleteMapping("/characters/{characterId}")

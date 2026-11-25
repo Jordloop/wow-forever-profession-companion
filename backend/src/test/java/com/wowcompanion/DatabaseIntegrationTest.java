@@ -157,7 +157,9 @@ class DatabaseIntegrationTest {
         assertEquals(404, fixtureRun.statusCode());
     }
 
-    @Sql("/fixtures/synthetic-data.sql")
+    @Sql(scripts = {"/fixtures/cleanup-synthetic-data.sql", "/fixtures/synthetic-data.sql"})
+    @Sql(scripts = "/fixtures/cleanup-synthetic-data.sql",
+            executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
     @Test
     void servesCatalogMarketAndSyncApis() throws IOException, InterruptedException {
         HttpRequest itemsRequest = HttpRequest.newBuilder(URI.create(
@@ -210,7 +212,9 @@ class DatabaseIntegrationTest {
         assertTrue(reference.body().contains("\"verificationStatus\":\"UNVERIFIED\""));
     }
 
-    @Sql("/fixtures/synthetic-data.sql")
+    @Sql(scripts = {"/fixtures/cleanup-synthetic-data.sql", "/fixtures/synthetic-data.sql"})
+    @Sql(scripts = "/fixtures/cleanup-synthetic-data.sql",
+            executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
     @Test
     void persistsCharacterInventoryAndReferenceCorrections() throws IOException, InterruptedException {
         String origin = allowedOrigin();
@@ -267,7 +271,9 @@ class DatabaseIntegrationTest {
         assertTrue(correction.body().contains("\"precedence\":\"MANUAL\""));
     }
 
-    @Sql("/fixtures/synthetic-data.sql")
+    @Sql(scripts = {"/fixtures/cleanup-synthetic-data.sql", "/fixtures/synthetic-data.sql"})
+    @Sql(scripts = "/fixtures/cleanup-synthetic-data.sql",
+            executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
     @Test
     void bulkInventoryFailureDoesNotLeaveEarlierUpdates() throws IOException, InterruptedException {
         String origin = allowedOrigin();
@@ -279,7 +285,8 @@ class DatabaseIntegrationTest {
                 .header("Cookie", csrf.cookie())
                 .header("X-XSRF-TOKEN", csrf.token())
                 .POST(HttpRequest.BodyPublishers.ofString(
-                        "{\"name\":\"Bulk Rollback Character\",\"professions\":[]}"))
+                        "{\"name\":\"Bulk Rollback Character\",\"professions\":["
+                                + "{\"profession\":\"Mining\",\"skillLevel\":1,\"rankCap\":75}]}"))
                 .build();
         HttpResponse<String> created = httpClient.send(
                 createRequest, HttpResponse.BodyHandlers.ofString());
@@ -318,6 +325,85 @@ class DatabaseIntegrationTest {
                 characterRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, character.statusCode());
         assertTrue(character.body().contains("\"inventory\":[]"));
+
+        HttpRequest invalidQuantityRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort
+                                + "/api/v1/characters/" + characterId + "/inventory"))
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .header("Origin", origin)
+                .header("Cookie", csrf.cookie())
+                .header("X-XSRF-TOKEN", csrf.token())
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    [
+                      {"itemId":2770,"quantity":42},
+                      {"itemId":2840,"quantity":-1}
+                    ]
+                    """))
+                .build();
+        HttpResponse<String> invalidQuantity = httpClient.send(
+                invalidQuantityRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, invalidQuantity.statusCode());
+        assertTrue(invalidQuantity.body().contains("\"title\":\"INVALID_QUANTITY\""));
+
+        HttpResponse<String> afterInvalidQuantity = httpClient.send(characterRequest,
+                HttpResponse.BodyHandlers.ofString());
+        assertTrue(afterInvalidQuantity.body().contains("\"inventory\":[]"));
+    }
+
+    @Sql(scripts = {"/fixtures/cleanup-synthetic-data.sql", "/fixtures/synthetic-data.sql"})
+    @Sql(scripts = "/fixtures/cleanup-synthetic-data.sql",
+            executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+    @Test
+    void inventoryEndpointsPreserveUnknownZeroAndCrossCharacterTotals()
+            throws IOException, InterruptedException {
+        String origin = allowedOrigin();
+        CsrfCredentials csrf = getCsrfCredentials(origin);
+        String firstCharacterId = createTestCharacter("CP03 API Unknown", origin, csrf);
+        String secondCharacterId = createTestCharacter("CP03 API Recorded", origin, csrf);
+
+        HttpRequest firstUpdate = authorizedJsonRequest(
+                "/api/v1/characters/" + firstCharacterId + "/inventory", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    [
+                      {"itemId":2770,"quantity":null},
+                      {"itemId":2840,"quantity":0}
+                    ]
+                    """))
+                .build();
+        HttpRequest secondUpdate = authorizedJsonRequest(
+                "/api/v1/characters/" + secondCharacterId + "/inventory", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    [
+                      {"itemId":2770,"quantity":0},
+                      {"itemId":2840,"quantity":7}
+                    ]
+                    """))
+                .build();
+        assertEquals(200, httpClient.send(firstUpdate, HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(200, httpClient.send(secondUpdate, HttpResponse.BodyHandlers.ofString()).statusCode());
+
+        HttpRequest firstRead = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort
+                                + "/api/v1/characters/" + firstCharacterId))
+                .GET().build();
+        HttpResponse<String> first = httpClient.send(firstRead, HttpResponse.BodyHandlers.ofString());
+        assertTrue(first.body().contains(
+                "\"itemId\":2770,\"name\":\"Copper Ore\",\"quantity\":null"));
+        assertTrue(first.body().contains(
+                "\"itemId\":2840,\"name\":\"Copper Bar\",\"quantity\":0"));
+        assertTrue(first.body().contains("\"updatedAt\":"));
+
+        HttpRequest totalsRead = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/inventory/totals"))
+                .GET().build();
+        HttpResponse<String> totals = httpClient.send(
+                totalsRead, HttpResponse.BodyHandlers.ofString());
+        assertTrue(totals.body().contains(
+                "\"itemId\":2770,\"name\":\"Copper Ore\",\"characterCount\":2,"
+                        + "\"recordedTotal\":0,\"hasUnknown\":true"));
+        assertTrue(totals.body().contains(
+                "\"itemId\":2840,\"name\":\"Copper Bar\",\"characterCount\":2,"
+                        + "\"recordedTotal\":7,\"hasUnknown\":false"));
     }
 
     @Test
@@ -547,6 +633,34 @@ class DatabaseIntegrationTest {
         String cookie = csrfSetCookie
                 .split(";", 2)[0];
         return new CsrfCredentials(cookie, cookie.substring("XSRF-TOKEN=".length()));
+    }
+
+    private String createTestCharacter(String name, String origin, CsrfCredentials csrf)
+            throws IOException, InterruptedException {
+        HttpRequest request = authorizedJsonRequest("/api/v1/characters", origin, csrf)
+                .POST(HttpRequest.BodyPublishers.ofString("""
+                    {"name":"%s","professions":[
+                      {"profession":"Mining","skillLevel":1,"rankCap":75}
+                    ]}
+                    """.formatted(name)))
+                .build();
+        HttpResponse<String> response = httpClient.send(
+                request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+        String marker = "\"id\":\"";
+        int start = response.body().indexOf(marker);
+        assertTrue(start >= 0);
+        int valueStart = start + marker.length();
+        return response.body().substring(valueStart, response.body().indexOf("\"", valueStart));
+    }
+
+    private HttpRequest.Builder authorizedJsonRequest(
+            String path, String origin, CsrfCredentials csrf) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + serverPort + path))
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .header("Origin", origin)
+                .header("Cookie", csrf.cookie())
+                .header("X-XSRF-TOKEN", csrf.token());
     }
 
     private HttpResponse<String> postTestWrite(String origin, CsrfCredentials csrf)

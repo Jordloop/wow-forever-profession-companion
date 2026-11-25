@@ -1,6 +1,5 @@
 package com.wowcompanion.catalog.persistence;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -60,9 +59,11 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
     @Override
     public Optional<Item> findByCanonicalId(long canonicalId) {
         return jdbc.query("""
-            SELECT canonical_id, name FROM catalog_item WHERE canonical_id = ?
+            SELECT id, canonical_id, name FROM catalog_item WHERE canonical_id = ?
             """,
-            rs -> rs.next() ? Optional.of(new Item(rs.getLong("canonical_id"), rs.getString("name")))
+            rs -> rs.next()
+                    ? Optional.of(new Item(rs.getLong("id"), rs.getLong("canonical_id"),
+                            rs.getString("name")))
                     : Optional.empty(),
             canonicalId);
     }
@@ -88,7 +89,8 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
                 Map<Long, Item> result = new HashMap<>();
                 while (rs.next()) {
                     result.put(rs.getLong("canonical_id"),
-                            new Item(rs.getLong("canonical_id"), rs.getString("name")));
+                            new Item(rs.getLong("id"), rs.getLong("canonical_id"),
+                                    rs.getString("name")));
                 }
                 return result;
             }, args);
@@ -108,7 +110,8 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
                 Map<Long, Item> result = new HashMap<>();
                 while (rs.next()) {
                     result.put(rs.getLong("id"),
-                            new Item(rs.getLong("canonical_id"), rs.getString("name")));
+                            new Item(rs.getLong("id"), rs.getLong("canonical_id"),
+                                    rs.getString("name")));
                 }
                 return result;
             }, args);

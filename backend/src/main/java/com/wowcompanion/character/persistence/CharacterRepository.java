@@ -20,6 +20,8 @@ public interface CharacterRepository {
 
     boolean characterExists(UUID id);
 
+    boolean professionExists(UUID characterId, String profession);
+
     void deleteCharacter(UUID id);
 
     List<Map<String, Object>> professions(UUID characterId);

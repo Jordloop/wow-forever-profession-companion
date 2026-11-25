@@ -21,7 +21,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class CharacterService {
     public record CreateCharacterCommand(String name, List<ProfessionCommand> professions) {}
     public record ProfessionCommand(String profession, Integer skillLevel, Integer rankCap) {}
-    public record InventoryUpdate(long itemId, Integer quantity) {}
+    public record InventoryUpdate(Long itemId, Integer quantity) {}
+
+    private static final Set<String> SUPPORTED_PROFESSIONS = Set.of("Mining", "Herbalism");
+    private static final Set<String> GOAL_STRATEGIES = Set.of("Speed", "Economy", "Balanced");
 
     private final CharacterRepository repository;
     private final CatalogLookup catalog;
@@ -37,12 +40,8 @@ public class CharacterService {
 
     @Transactional
     public Map<String, Object> createCharacter(CreateCharacterCommand command) {
-        if (command.name() == null || command.name().isBlank()) {
-            throw new InvalidRequestException("NAME_REQUIRED", "A character name is required.");
-        }
-        if (command.professions() != null) {
-            validateProfessions(command.professions());
-        }
+        validateName(command.name());
+        validateProfessions(command.professions());
         UUID id = UUID.randomUUID();
         Instant now = Instant.now();
         String name = command.name().trim();
@@ -101,9 +100,7 @@ public class CharacterService {
 
     @Transactional
     public Map<String, Object> updateCharacter(UUID characterId, String name) {
-        if (name == null || name.isBlank()) {
-            throw new InvalidRequestException("NAME_REQUIRED", "A character name is required.");
-        }
+        validateName(name);
         if (!repository.characterExists(characterId)) {
             throw new ResourceNotFoundException("CHARACTER_NOT_FOUND",
                     "The character could not be found.");
@@ -115,6 +112,7 @@ public class CharacterService {
 
     @Transactional
     public void deleteCharacter(UUID characterId) {
+        requireCharacter(characterId);
         repository.deleteCharacter(characterId);
     }
 
@@ -153,6 +151,10 @@ public class CharacterService {
 
     @Transactional
     public Map<String, Object> inventory(UUID characterId, long itemId, Integer quantity) {
+        if (itemId <= 0) {
+            throw new InvalidRequestException("INVALID_ITEM_ID",
+                    "A positive catalog item identifier is required.");
+        }
         if (quantity != null && quantity < 0) {
             throw new InvalidRequestException("INVALID_QUANTITY",
                     "Inventory quantity cannot be negative.");
@@ -181,21 +183,32 @@ public class CharacterService {
                     "The character could not be found.");
         }
 
-        Map<Long, Long> internalIds = new LinkedHashMap<>();
+        Set<Long> canonicalIds = new LinkedHashSet<>();
         for (InventoryUpdate update : updates) {
+            if (update == null || update.itemId() == null || update.itemId() <= 0) {
+                throw new InvalidRequestException("INVALID_ITEM_ID",
+                        "A positive catalog item identifier is required for every update.");
+            }
             if (update.quantity() != null && update.quantity() < 0) {
                 throw new InvalidRequestException("INVALID_QUANTITY",
                         "Inventory quantity cannot be negative.");
             }
-            Optional<Long> internalId = catalog.findInternalId(update.itemId());
-            if (internalId.isEmpty()) {
+            if (!canonicalIds.add(update.itemId())) {
+                throw new InvalidRequestException("DUPLICATE_INVENTORY_ITEM",
+                        "Each catalog item may appear only once in a bulk update.");
+            }
+        }
+
+        Map<Long, CatalogLookup.Item> items = catalog.findByCanonicalIds(canonicalIds);
+        for (Long canonicalId : canonicalIds) {
+            if (!items.containsKey(canonicalId)) {
                 throw new InvalidRequestException("ITEM_NOT_IN_CATALOG",
                         "The item is not in the supported catalog.");
             }
-            internalIds.put(update.itemId(), internalId.get());
         }
         for (InventoryUpdate update : updates) {
-            repository.upsertInventory(characterId, internalIds.get(update.itemId()),
+            CatalogLookup.Item item = items.get(update.itemId());
+            repository.upsertInventory(characterId, item.internalId(),
                     update.quantity());
         }
         return Map.of("updated", updates.size());
@@ -203,64 +216,103 @@ public class CharacterService {
 
     @Transactional
     public Map<String, Object> profession(UUID characterId, String profession,
-                                          Map<String, Object> request) {
-        if (!"Mining".equals(profession) && !"Herbalism".equals(profession)) {
-            throw new InvalidRequestException("INVALID_PROFESSION",
-                    "Only Mining and Herbalism are supported.");
-        }
-        if (!request.containsKey("skillLevel")) {
-            throw new InvalidRequestException("SKILL_REQUIRED",
-                    "A current skill level is required.");
-        }
-        int skill = ((Number) request.get("skillLevel")).intValue();
-        if (skill < 1 || skill > 330) {
+                                          Integer skillLevel, Integer rankCap) {
+        validateProfession(profession);
+        if (skillLevel == null || skillLevel < 1 || skillLevel > 330) {
             throw new InvalidRequestException("INVALID_SKILL",
                     "A skill level from 1 to 330 is required.");
         }
-        Integer rankCap = request.get("rankCap") == null
-                ? null : ((Number) request.get("rankCap")).intValue();
-        repository.upsertProfession(characterId, profession, skill, rankCap);
+        validateRankCap(skillLevel, rankCap);
+        requireCharacter(characterId);
+        repository.upsertProfession(characterId, profession, skillLevel, rankCap);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("profession", profession);
-        response.put("skillLevel", skill);
+        response.put("skillLevel", skillLevel);
         response.put("rankCap", rankCap);
         return response;
     }
 
     @Transactional
     public void removeProfession(UUID characterId, String profession) {
+        validateProfession(profession);
+        requireCharacter(characterId);
         repository.removeProfession(characterId, profession);
     }
 
     @Transactional
     public Map<String, Object> goal(UUID characterId, String profession,
-                                    Map<String, Object> request) {
-        if (!request.containsKey("targetSkill") || !(request.get("targetSkill") instanceof Number)) {
+                                    Integer targetSkill, String strategy) {
+        validateProfession(profession);
+        if (targetSkill == null || targetSkill < 1 || targetSkill > 330) {
             throw new InvalidRequestException("INVALID_TARGET",
                     "A target skill from 1 to 330 is required.");
         }
-        int target = ((Number) request.get("targetSkill")).intValue();
-        String strategy = String.valueOf(request.getOrDefault("strategy", "Balanced"));
-        if (target < 1 || target > 330) {
-            throw new InvalidRequestException("INVALID_TARGET",
-                    "A target skill from 1 to 330 is required.");
+        String selectedStrategy = strategy == null || strategy.isBlank() ? "Balanced" : strategy;
+        if (!GOAL_STRATEGIES.contains(selectedStrategy)) {
+            throw new InvalidRequestException("INVALID_STRATEGY",
+                    "Choose Speed, Economy or Balanced.");
         }
-        repository.upsertGoal(characterId, profession, target, strategy);
-        return Map.of("profession", profession, "targetSkill", target, "strategy", strategy);
+        requireCharacter(characterId);
+        if (!repository.professionExists(characterId, profession)) {
+            throw new ResourceNotFoundException("CHARACTER_PROFESSION_NOT_FOUND",
+                    "The character does not have this profession.");
+        }
+        repository.upsertGoal(characterId, profession, targetSkill, selectedStrategy);
+        return Map.of("profession", profession, "targetSkill", targetSkill,
+                "strategy", selectedStrategy);
     }
 
     private void validateProfessions(List<ProfessionCommand> professions) {
+        if (professions == null || professions.isEmpty()) {
+            throw new InvalidRequestException("PROFESSION_REQUIRED",
+                    "At least one profession and current skill level are required.");
+        }
+        Set<String> selectedProfessions = new LinkedHashSet<>();
         for (ProfessionCommand profession : professions) {
-            if (profession.profession() == null || profession.skillLevel() == null
+            if (profession == null || profession.profession() == null
+                    || profession.skillLevel() == null
                     || profession.skillLevel() < 1 || profession.skillLevel() > 330) {
                 throw new InvalidRequestException("INVALID_PROFESSION",
                         "Profession and a skill level from 1 to 330 are required.");
             }
-            if (!"Mining".equals(profession.profession())
-                    && !"Herbalism".equals(profession.profession())) {
-                throw new InvalidRequestException("INVALID_PROFESSION",
-                        "Only Mining and Herbalism are supported.");
+            validateProfession(profession.profession());
+            validateRankCap(profession.skillLevel(), profession.rankCap());
+            if (!selectedProfessions.add(profession.profession())) {
+                throw new InvalidRequestException("DUPLICATE_PROFESSION",
+                        "A profession may only be selected once for a character.");
             }
+        }
+    }
+
+    private static void validateName(String name) {
+        if (name == null || name.isBlank()) {
+            throw new InvalidRequestException("NAME_REQUIRED", "A character name is required.");
+        }
+        if (name.trim().length() > 80) {
+            throw new InvalidRequestException("INVALID_NAME",
+                    "A character name cannot exceed 80 characters.");
+        }
+    }
+
+    private static void validateProfession(String profession) {
+        if (!SUPPORTED_PROFESSIONS.contains(profession)) {
+            throw new InvalidRequestException("INVALID_PROFESSION",
+                    "Only Mining and Herbalism are supported.");
+        }
+    }
+
+    private static void validateRankCap(int skillLevel, Integer rankCap) {
+        if (rankCap != null
+                && (rankCap < 1 || rankCap > 330 || rankCap < skillLevel)) {
+            throw new InvalidRequestException("INVALID_RANK_CAP",
+                    "A rank cap must be between the current skill and 330.");
+        }
+    }
+
+    private void requireCharacter(UUID characterId) {
+        if (!repository.characterExists(characterId)) {
+            throw new ResourceNotFoundException("CHARACTER_NOT_FOUND",
+                    "The character could not be found.");
         }
     }
 }

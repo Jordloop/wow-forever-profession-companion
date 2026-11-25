@@ -66,6 +66,15 @@ public class JdbcCharacterRepository implements CharacterRepository {
     }
 
     @Override
+    public boolean professionExists(UUID characterId, String profession) {
+        Integer count = jdbc.queryForObject("""
+            SELECT COUNT(*) FROM character_profession
+            WHERE character_id = ? AND profession = ?
+            """, Integer.class, characterId, profession);
+        return count != null && count > 0;
+    }
+
+    @Override
     public void deleteCharacter(UUID id) {
         jdbc.update("DELETE FROM character_profile WHERE id = ?", id);
     }
