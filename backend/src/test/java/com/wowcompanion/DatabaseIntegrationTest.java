@@ -384,6 +384,149 @@ class DatabaseIntegrationTest {
     }
 
     @Test
+    void advancesVerifiedUnchangedMarketObservationWithoutRepublishingOrLosingScopeConsistency()
+            throws IOException, InterruptedException {
+        long canonicalId = 991234568L;
+        long internalId = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status)
+                VALUES (?, 'Unchanged Synchronization Ore', 'UNVERIFIED')
+                RETURNING id
+                """, Long.class, canonicalId);
+        MarketScope market = new MarketScope("US", "Normal", "Alliance");
+        MarketIdentity identity = new MarketIdentity("US", "Normal", "Alliance");
+        UUID initialExecution = UUID.randomUUID();
+        UUID newerExecution = UUID.randomUUID();
+        UUID cachedExecution = UUID.randomUUID();
+        Instant observedAt = Instant.parse("2026-01-02T10:00:00Z");
+        Instant retrievedAt = observedAt.plusSeconds(60);
+        Instant newerObservedAt = observedAt.plusSeconds(120);
+        Instant newerRetrievedAt = newerObservedAt.plusSeconds(30);
+        Instant cachedRetrievedAt = newerRetrievedAt.plusSeconds(60);
+        List<NormalizedBatch.MarketListing> listings = List.of(
+                new NormalizedBatch.MarketListing(
+                        canonicalId, "unchanged-listing", 225, 7L, "SHORT", "test-source"));
+        String fingerprint = "unchanged-market-content";
+
+        try {
+            jdbcTemplate.update("INSERT INTO market_watchlist (item_id) VALUES (?)", internalId);
+            createRunningExecution(initialExecution, market.key(), Instant.now());
+            stageMarketBatch(initialExecution, market, observedAt, listings);
+            syncPublication.publishCurrentMarket(
+                    initialExecution,
+                    marketBatch(identity, observedAt, retrievedAt, listings),
+                    fingerprint,
+                    Instant.now().plusSeconds(3600));
+            MarketCurrentPublicationPort.CurrentPublicationMetadata initialPublication =
+                    marketPublication.currentPublication(market).orElseThrow();
+            long originalListingId = jdbcTemplate.queryForObject("""
+                    SELECT id FROM market_listing WHERE publication_id = ?
+                    """, Long.class, initialPublication.publicationId());
+
+            createRunningExecution(newerExecution, market.key(), Instant.now());
+            syncPublication.publishCurrentMarket(
+                    newerExecution,
+                    marketBatch(identity, newerObservedAt, newerRetrievedAt, listings),
+                    fingerprint,
+                    Instant.now().plusSeconds(7200));
+
+            SyncRepository.Execution unchanged = syncRepository.execution(newerExecution).orElseThrow();
+            MarketCurrentPublicationPort.CurrentPublicationMetadata newerPublication =
+                    marketPublication.currentPublication(market).orElseThrow();
+            assertEquals(SyncExecutionStatus.UNCHANGED, unchanged.status());
+            assertEquals(newerObservedAt, unchanged.sourceObservedAt());
+            assertEquals(newerRetrievedAt, unchanged.retrievedAt());
+            assertNull(unchanged.publishedAt());
+            assertEquals(newerObservedAt, newerPublication.observedAt());
+            assertEquals(newerRetrievedAt, newerPublication.retrievedAt());
+            assertEquals(initialPublication.publicationId(), newerPublication.publicationId());
+            assertEquals(initialPublication.publishedAt(), newerPublication.publishedAt());
+            assertEquals(originalListingId, jdbcTemplate.queryForObject(
+                    "SELECT id FROM market_listing WHERE publication_id = ?",
+                    Long.class, newerPublication.publicationId()));
+            SyncRepository.WorkflowState workflow =
+                    syncRepository.workflowState(SyncWorkflow.CURRENT_MARKET, market.key()).orElseThrow();
+            assertEquals(newerObservedAt, workflow.observedAt());
+            assertEquals(newerRetrievedAt, workflow.retrievedAt());
+            assertEquals(unchanged.startedAt(), workflow.lastAttemptAt());
+            assertEquals(unchanged.completedAt(), workflow.lastSuccessAt());
+            assertNotNull(workflow.lastSuccessAt());
+            assertTrue(workflow.nextEligibleAt().isAfter(Instant.now()));
+
+            HttpResponse<String> detail = getMarket(canonicalId);
+            HttpResponse<String> watchlist = getWatchlist();
+            HttpResponse<String> currentListings = getMarketListings(canonicalId);
+            assertTrue(detail.body().contains("\"observedAt\":\"2026-01-02T10:02:00Z\""));
+            assertTrue(detail.body().contains("\"retrievedAt\":\"2026-01-02T10:02:30Z\""));
+            assertTrue(watchlist.body().contains("\"observedAt\":\"2026-01-02T10:02:00Z\""));
+            assertTrue(currentListings.body().contains("\"observedAt\":\"2026-01-02T10:02:00Z\""));
+            assertTrue(detail.body().contains(
+                    "\"publishedAt\":\"" + initialPublication.publishedAt().toString() + "\""));
+
+            createRunningExecution(cachedExecution, market.key(), Instant.now());
+            NormalizedBatch.CurrentMarketBatch cachedBatch = new NormalizedBatch.CurrentMarketBatch(
+                    "test-provider",
+                    "test-source",
+                    newerObservedAt,
+                    cachedRetrievedAt,
+                    true,
+                    true,
+                    identity,
+                    true,
+                    false,
+                    listings,
+                    MarketDataAggregator.aggregate(listings, true, false, "test-source"));
+            syncPublication.publishCurrentMarket(
+                    cachedExecution,
+                    cachedBatch,
+                    fingerprint,
+                    Instant.now().plusSeconds(10800));
+            MarketCurrentPublicationPort.CurrentPublicationMetadata cachedPublication =
+                    marketPublication.currentPublication(market).orElseThrow();
+            assertEquals(newerObservedAt, cachedPublication.observedAt());
+            assertEquals(cachedRetrievedAt, cachedPublication.retrievedAt());
+            assertEquals(initialPublication.publishedAt(), cachedPublication.publishedAt());
+            assertTrue(syncRepository.workflowState(
+                    SyncWorkflow.CURRENT_MARKET, market.key()).orElseThrow().cached());
+
+            com.wowcompanion.market.application.MarketPublicationException outOfOrder =
+                    assertThrows(com.wowcompanion.market.application.MarketPublicationException.class,
+                            () -> marketPublication.publish(new MarketCurrentPublicationPort.CurrentBatch(
+                            UUID.randomUUID(),
+                            market,
+                            "test-provider",
+                            "test-source",
+                            observedAt,
+                            Instant.now().plusSeconds(500),
+                            fingerprint,
+                            true,
+                            true,
+                            true)));
+            assertTrue(outOfOrder.isOutOfOrder());
+            MarketCurrentPublicationPort.CurrentPublicationMetadata afterOlderObservation =
+                    marketPublication.currentPublication(market).orElseThrow();
+            assertEquals(newerObservedAt, afterOlderObservation.observedAt());
+            assertEquals(cachedRetrievedAt, afterOlderObservation.retrievedAt());
+            assertEquals(initialPublication.publishedAt(), afterOlderObservation.publishedAt());
+        } finally {
+            jdbcTemplate.update("DELETE FROM market_watchlist WHERE item_id = ?", internalId);
+            jdbcTemplate.update("DELETE FROM market_current_publication WHERE market_key = ?", market.key());
+            jdbcTemplate.update("DELETE FROM market_snapshot WHERE item_id = ?", internalId);
+            jdbcTemplate.update("""
+                    DELETE FROM market_publication
+                    WHERE execution_id IN (?, ?, ?)
+                       OR market_key = ?
+                    """, initialExecution, newerExecution, cachedExecution, market.key());
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id IN (?, ?, ?)",
+                    initialExecution, newerExecution, cachedExecution);
+            jdbcTemplate.update("""
+                    DELETE FROM sync_workflow
+                    WHERE workflow = 'current-market' AND dataset_key = ?
+                    """, market.key());
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE id = ?", internalId);
+        }
+    }
+
+    @Test
     void publishesLargeDeterministicMarketGenerationWithBoundedStaging()
             throws IOException, InterruptedException {
         int listingCount = 10000;
@@ -486,8 +629,14 @@ class DatabaseIntegrationTest {
                     .anyMatch(execution -> execution.id().equals(queuedId)));
             assertTrue(syncRepository.markRunning(queuedId, now));
             syncRepository.interruptRunning(now.plusSeconds(1));
-            assertEquals(SyncExecutionStatus.INTERRUPTED,
-                    syncRepository.execution(queuedId).orElseThrow().status());
+            SyncRepository.Execution interrupted =
+                    syncRepository.execution(queuedId).orElseThrow();
+            assertEquals(SyncExecutionStatus.INTERRUPTED, interrupted.status());
+            assertEquals("CLEANUP_PENDING", interrupted.phase());
+            assertTrue(syncRepository.pendingStagingCleanup(10).stream()
+                    .anyMatch(execution -> execution.id().equals(queuedId)));
+            assertTrue(syncRepository.completeStagingCleanup(queuedId));
+            assertEquals("COMPLETE", syncRepository.execution(queuedId).orElseThrow().phase());
             assertTrue(syncRepository.activeExecution(
                     SyncWorkflow.CURRENT_MARKET, datasetKey).isEmpty());
 
@@ -504,6 +653,11 @@ class DatabaseIntegrationTest {
                     "The provider rate limit prevented synchronization.");
             assertEquals(SyncExecutionStatus.RETRY_WAIT,
                     syncRepository.execution(retryId).orElseThrow().status());
+            assertEquals("CLEANUP_PENDING",
+                    syncRepository.execution(retryId).orElseThrow().phase());
+            assertTrue(syncRepository.queuedExecutions(retryAt, 10).stream()
+                    .noneMatch(execution -> execution.id().equals(retryId)));
+            assertTrue(syncRepository.completeStagingCleanup(retryId));
             assertTrue(syncRepository.queuedExecutions(now.plusSeconds(30), 10).stream()
                     .noneMatch(execution -> execution.id().equals(retryId)));
             assertTrue(syncRepository.queuedExecutions(retryAt, 10).stream()

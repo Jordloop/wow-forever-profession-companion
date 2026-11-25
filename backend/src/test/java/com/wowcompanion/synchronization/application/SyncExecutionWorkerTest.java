@@ -21,11 +21,14 @@ import com.wowcompanion.synchronization.persistence.SyncRepository;
 import com.wowcompanion.synchronization.persistence.SyncRepository.Execution;
 import com.wowcompanion.synchronization.persistence.SyncRepository.WorkflowState;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -106,7 +109,63 @@ class SyncExecutionWorkerTest {
                 eq(executionId), eq(NOW), any());
         verify(publication, never()).publishCurrentMarket(
                 any(), any(), any(), any());
-        verify(market, times(2)).discardStaging(executionId);
+        verify(market, times(1)).discardStaging(executionId);
+    }
+
+    @Test
+    void retriesTransientDatabaseResourceFailures() {
+        SyncRepository repository = mock(SyncRepository.class);
+        SyncPublicationCoordinator publication = mock(SyncPublicationCoordinator.class);
+        MarketCurrentPublicationPort market = mock(MarketCurrentPublicationPort.class);
+        ProfessionReferencePublication reference = mock(ProfessionReferencePublication.class);
+        UUID executionId = UUID.randomUUID();
+        Execution execution = execution(
+                executionId, SyncWorkflow.CATALOG, "GLOBAL", NOW.plusSeconds(3600));
+        when(repository.markRunning(executionId, NOW)).thenReturn(true);
+        when(repository.execution(executionId)).thenReturn(Optional.of(execution));
+        when(repository.nextAttemptNumber(executionId)).thenReturn(1);
+        doThrow(new DataAccessResourceFailureException("database temporarily unavailable"))
+                .when(publication).publishCatalog(any(), any(), any(), any());
+        DeterministicSyncProvider provider = new DeterministicSyncProvider(
+                SyncWorkflow.CATALOG, SyncExecutionWorkerTest::catalogBatch);
+        SyncExecutionWorker worker = worker(repository, provider, publication, market, reference);
+
+        worker.execute(executionId);
+
+        verify(repository).setRetryWait(
+                eq(executionId), eq(NOW), any(), eq("DATABASE_TEMPORARILY_UNAVAILABLE"), any());
+        verify(repository, never()).finishExecution(
+                eq(executionId), eq(SyncExecutionStatus.FAILED_PERMANENT), any(), any(), any());
+    }
+
+    @Test
+    void doesNotRetryPermanentDatabaseIntegrityFailures() {
+        SyncRepository repository = mock(SyncRepository.class);
+        SyncPublicationCoordinator publication = mock(SyncPublicationCoordinator.class);
+        MarketCurrentPublicationPort market = mock(MarketCurrentPublicationPort.class);
+        ProfessionReferencePublication reference = mock(ProfessionReferencePublication.class);
+        UUID executionId = UUID.randomUUID();
+        Execution execution = execution(
+                executionId, SyncWorkflow.CATALOG, "GLOBAL", NOW.plusSeconds(3600));
+        when(repository.markRunning(executionId, NOW)).thenReturn(true);
+        when(repository.execution(executionId)).thenReturn(Optional.of(execution));
+        when(repository.nextAttemptNumber(executionId)).thenReturn(1);
+        doThrow(new DataIntegrityViolationException("permanent constraint violation"))
+                .when(publication).publishCatalog(any(), any(), any(), any());
+        DeterministicSyncProvider provider = new DeterministicSyncProvider(
+                SyncWorkflow.CATALOG, SyncExecutionWorkerTest::catalogBatch);
+        SyncExecutionWorker worker = worker(repository, provider, publication, market, reference);
+
+        worker.execute(executionId);
+
+        verify(repository).finishExecution(
+                eq(executionId),
+                eq(SyncExecutionStatus.FAILED_PERMANENT),
+                eq(NOW),
+                eq("DATABASE_OPERATION_FAILED"),
+                eq("The operation failed and will not be retried."));
+        verify(repository, never()).setRetryWait(
+                eq(executionId), any(), any(), any(), any());
     }
 
     private static SyncExecutionWorker worker(
@@ -143,6 +202,18 @@ class SyncExecutionWorkerTest {
                 List.of(new NormalizedBatch.MarketListing(
                         2770, "listing-1", 100, 4L, null, "test-source")),
                 List.of());
+    }
+
+    private static NormalizedBatch catalogBatch() {
+        return new NormalizedBatch.CatalogBatch(
+                "deterministic-test-provider",
+                "test-source",
+                NOW.minusSeconds(30),
+                NOW.minusSeconds(10),
+                true,
+                false,
+                List.of(new NormalizedBatch.CatalogItem(
+                        2770, "test-item", "Deterministic Test Item", 0L, "UNVERIFIED", "test-source")));
     }
 
     private static Execution execution(

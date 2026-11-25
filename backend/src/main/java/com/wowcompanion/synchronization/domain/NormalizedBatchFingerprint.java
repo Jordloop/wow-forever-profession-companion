@@ -39,7 +39,13 @@ public final class NormalizedBatchFingerprint {
                         .sorted(Comparator.comparingLong(NormalizedBatch.MarketListing::canonicalItemId)
                                 .thenComparing(NormalizedBatch.MarketListing::providerListingId,
                                         Comparator.nullsFirst(Comparator.naturalOrder()))
-                                .thenComparingLong(NormalizedBatch.MarketListing::unitPriceCopper))
+                                .thenComparingLong(NormalizedBatch.MarketListing::unitPriceCopper)
+                                .thenComparing(NormalizedBatch.MarketListing::availableQuantity,
+                                        Comparator.nullsFirst(Comparator.naturalOrder()))
+                                .thenComparing(NormalizedBatch.MarketListing::timeLeft,
+                                        Comparator.nullsFirst(Comparator.naturalOrder()))
+                                .thenComparing(NormalizedBatch.MarketListing::provenance,
+                                        Comparator.nullsFirst(Comparator.naturalOrder())))
                         .forEach(item -> write(digest, "listing", item.canonicalItemId(),
                                 item.providerListingId(), item.unitPriceCopper(),
                                 item.availableQuantity(), item.timeLeft(), item.provenance()));

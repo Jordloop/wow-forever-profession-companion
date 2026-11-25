@@ -29,6 +29,46 @@ class NormalizedBatchFingerprintTest {
                         true, false, List.of(item(1, "Changed")))));
     }
 
+    @Test
+    void fingerprintsAnonymousMarketListingsIndependentOfEveryListingFieldOrder() {
+        Instant observedAt = Instant.parse("2026-01-01T10:00:00Z");
+        NormalizedBatch.MarketListing known = new NormalizedBatch.MarketListing(
+                2770, null, 100, 4L, "SHORT", "source-a");
+        NormalizedBatch.MarketListing unknown = new NormalizedBatch.MarketListing(
+                2770, null, 100, null, "LONG", "source-b");
+        NormalizedBatch.CurrentMarketBatch first = marketBatch(
+                observedAt, List.of(known, unknown));
+        NormalizedBatch.CurrentMarketBatch reordered = marketBatch(
+                observedAt.plusSeconds(30), List.of(unknown, known));
+        NormalizedBatch.CurrentMarketBatch changed = marketBatch(
+                observedAt,
+                List.of(known, new NormalizedBatch.MarketListing(
+                        2770, null, 100, null, "LONG", "changed-source")));
+
+        assertEquals(
+                NormalizedBatchFingerprint.of(first),
+                NormalizedBatchFingerprint.of(reordered));
+        assertNotEquals(
+                NormalizedBatchFingerprint.of(first),
+                NormalizedBatchFingerprint.of(changed));
+    }
+
+    private static NormalizedBatch.CurrentMarketBatch marketBatch(
+            Instant observedAt, List<NormalizedBatch.MarketListing> listings) {
+        return new NormalizedBatch.CurrentMarketBatch(
+                "provider",
+                "source",
+                observedAt,
+                observedAt.plusSeconds(5),
+                true,
+                false,
+                new MarketIdentity("US", "Normal", "Alliance"),
+                true,
+                false,
+                listings,
+                List.of());
+    }
+
     private static NormalizedBatch.CatalogItem item(long id, String name) {
         return new NormalizedBatch.CatalogItem(
                 id, Long.toString(id), name, null, "VERIFIED", "source");

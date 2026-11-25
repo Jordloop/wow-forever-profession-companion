@@ -106,6 +106,7 @@ public class SyncPublicationCoordinator {
                     executionId,
                     batch.sourceObservedAt(),
                     batch.retrievedAt(),
+                    clock.instant(),
                     result.publishedAt(),
                     fingerprint,
                     batch.cached(),
@@ -118,7 +119,8 @@ public class SyncPublicationCoordinator {
                     batch.retrievedAt(),
                     clock.instant(),
                     fingerprint,
-                    batch.cached());
+                    batch.cached(),
+                    nextEligibleAt);
         }
         return result;
     }
@@ -169,6 +171,7 @@ public class SyncPublicationCoordinator {
                 executionId,
                 batch.sourceObservedAt(),
                 batch.retrievedAt(),
+                clock.instant(),
                 publishedAt,
                 fingerprint,
                 cached,

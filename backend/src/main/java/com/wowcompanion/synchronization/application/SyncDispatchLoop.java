@@ -36,6 +36,7 @@ public class SyncDispatchLoop {
     private final Clock clock;
     private final int maximumConcurrency;
     private final boolean schedulingEnabled;
+    // Register before executor submission; workers persist RUNNING only after this reservation.
     private final Set<UUID> dispatched = ConcurrentHashMap.newKeySet();
     private ScheduledExecutorService scheduler;
 
@@ -48,7 +49,7 @@ public class SyncDispatchLoop {
             ProfessionReferencePublication referencePublication,
             Clock clock,
             @Value("${app.synchronization.worker-count:3}") int maximumConcurrency,
-            @Value("${app.synchronization.scheduling.enabled:true}") boolean schedulingEnabled) {
+            @Value("${app.synchronization.scheduling.enabled:false}") boolean schedulingEnabled) {
         this.repository = repository;
         this.worker = worker;
         this.service = service;
@@ -66,14 +67,6 @@ public class SyncDispatchLoop {
     @jakarta.annotation.PostConstruct
     void start() {
         for (Execution execution : repository.interruptRunning(clock.instant())) {
-            try {
-                discardStaging(execution);
-            } catch (RuntimeException exception) {
-                LOGGER.error(
-                        "Could not discard staging rows for interrupted execution {} ({}).",
-                        execution.id(),
-                        exception.getClass().getSimpleName());
-            }
             LOGGER.info("Recovered interrupted synchronization execution {}.", execution.id());
         }
         ThreadFactory factory = task -> {
@@ -102,7 +95,9 @@ public class SyncDispatchLoop {
         }
     }
 
-    private void tick() {
+    void tick() {
+        reconcileAbandonedExecutions();
+        processPendingStagingCleanup();
         repository.expireQueued(clock.instant());
         repository.expireRetryWaits(clock.instant());
         if (schedulingEnabled) {
@@ -111,7 +106,8 @@ public class SyncDispatchLoop {
         if (dispatched.size() >= maximumConcurrency) {
             return;
         }
-        for (Execution execution : repository.queuedExecutions(clock.instant(), maximumConcurrency * 2)) {
+        int scanLimit = Math.min(maximumConcurrency * 2, 100);
+        for (Execution execution : repository.queuedExecutions(clock.instant(), scanLimit)) {
             if (dispatched.size() >= maximumConcurrency) {
                 return;
             }
@@ -149,7 +145,6 @@ public class SyncDispatchLoop {
                                 "Synchronization worker failed unexpectedly; inspect server diagnostics.");
                     }
                 });
-                discardStaging(execution);
             } catch (RuntimeException persistenceException) {
                 LOGGER.error(
                         "Could not finalize failed synchronization execution {} ({}).",
@@ -158,6 +153,41 @@ public class SyncDispatchLoop {
             }
         } finally {
             dispatched.remove(execution.id());
+            try {
+                processPendingStagingCleanup();
+            } catch (RuntimeException exception) {
+                LOGGER.error(
+                        "Could not scan pending staging cleanup after execution {} ({}).",
+                        execution.id(),
+                        exception.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private void reconcileAbandonedExecutions() {
+        for (Execution execution : repository.runningExecutions(Math.min(maximumConcurrency * 2, 100))) {
+            if (dispatched.contains(execution.id())) {
+                continue;
+            }
+            if (repository.interruptRunning(execution.id(), clock.instant())) {
+                LOGGER.warn(
+                        "Recovered abandoned synchronization execution {}.",
+                        execution.id());
+            }
+        }
+    }
+
+    private void processPendingStagingCleanup() {
+        for (Execution execution : repository.pendingStagingCleanup(100)) {
+            try {
+                discardStaging(execution);
+                repository.completeStagingCleanup(execution.id());
+            } catch (RuntimeException exception) {
+                LOGGER.error(
+                        "Staging cleanup remains pending for synchronization {} ({}).",
+                        execution.id(),
+                        exception.getClass().getSimpleName());
+            }
         }
     }
 

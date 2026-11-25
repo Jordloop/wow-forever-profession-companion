@@ -103,21 +103,23 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
                 if (!batch.contentFingerprint().equals(previous.contentFingerprint())) {
                     throw new ConflictingMarketObservationException();
                 }
+                jdbc.update("""
+                    UPDATE market_publication
+                    SET retrieved_at = ?, source_cached = ?
+                    WHERE id = ?
+                    """, timestamp(batch.retrievedAt()), batch.cached(), previous.publicationId());
                 return new MarketCurrentPublicationPort.PublicationResult(
                         previous.publicationId(), previous.publishedAt(), false, false);
             }
             if (batch.contentFingerprint().equals(previous.contentFingerprint())) {
-                Instant publishedAt = jdbc.queryForObject("""
+                jdbc.update("""
                     UPDATE market_publication
-                    SET execution_id = ?, observed_at = ?, retrieved_at = ?,
-                        published_at = clock_timestamp(), source_cached = ?
+                    SET observed_at = ?, retrieved_at = ?, source_cached = ?
                     WHERE id = ?
-                    RETURNING published_at
-                    """, (rs, rowNum) -> rs.getTimestamp(1).toInstant(),
-                        batch.executionId(), timestamp(batch.sourceObservedAt()), timestamp(batch.retrievedAt()),
+                    """, timestamp(batch.sourceObservedAt()), timestamp(batch.retrievedAt()),
                         batch.cached(), previous.publicationId());
                 return new MarketCurrentPublicationPort.PublicationResult(
-                        previous.publicationId(), publishedAt, false, true);
+                        previous.publicationId(), previous.publishedAt(), false, false);
             }
         }
 

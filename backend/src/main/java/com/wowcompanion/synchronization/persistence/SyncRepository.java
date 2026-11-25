@@ -79,6 +79,8 @@ public interface SyncRepository {
 
     boolean markRunning(UUID executionId, Instant now);
 
+    List<Execution> runningExecutions(int limit);
+
     void recordDispatchRejected(UUID executionId);
 
     int expireQueued(Instant now);
@@ -86,6 +88,12 @@ public interface SyncRepository {
     int expireRetryWaits(Instant now);
 
     List<Execution> interruptRunning(Instant now);
+
+    boolean interruptRunning(UUID executionId, Instant now);
+
+    List<Execution> pendingStagingCleanup(int limit);
+
+    boolean completeStagingCleanup(UUID executionId);
 
     int nextAttemptNumber(UUID executionId);
 
@@ -122,6 +130,7 @@ public interface SyncRepository {
             UUID executionId,
             Instant sourceObservedAt,
             Instant retrievedAt,
+            Instant completedAt,
             Instant publishedAt,
             String fingerprint,
             boolean cached,
@@ -133,7 +142,8 @@ public interface SyncRepository {
             Instant retrievedAt,
             Instant completedAt,
             String fingerprint,
-            boolean cached);
+            boolean cached,
+            Instant nextEligibleAt);
 
     void finishSuperseded(UUID executionId, Instant completedAt, String safeReason);
 

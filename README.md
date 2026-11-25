@@ -129,6 +129,10 @@ published host port. Spring serves both the Angular application and backend
 from the same origin. The production container runs as a non-root user and
 waits for the database health check before starting.
 
+Run one backend application instance per database. Synchronization dispatch
+and abandoned-worker recovery use process-local worker ownership; scaling the
+app service to multiple instances against the same database is unsupported.
+
 A newly initialized database contains schema only: no catalog, market prices
 or history, synchronization results, profession reference rows, or characters
 are seeded. Provider integrations are not configured, so missing market and

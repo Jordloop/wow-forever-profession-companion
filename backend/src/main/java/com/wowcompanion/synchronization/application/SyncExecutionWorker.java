@@ -27,6 +27,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -148,19 +151,22 @@ public class SyncExecutionWorker {
                         executionId,
                         clock.instant(),
                         "The provider response was older than the currently published observation.");
-                discardMarketStaging(execution);
                 return;
             }
 
             String fingerprint = NormalizedBatchFingerprint.of(batch);
-            if (previous != null && fingerprint.equals(previous.contentFingerprint())) {
+            Instant nextEligibleAt = nextEligibleAt(execution.workflow());
+            if (previous != null
+                    && fingerprint.equals(previous.contentFingerprint())
+                    && !(batch instanceof NormalizedBatch.CurrentMarketBatch)) {
                 repository.finishUnchanged(
                         executionId,
                         batch.sourceObservedAt(),
                         batch.retrievedAt(),
                         clock.instant(),
                         fingerprint,
-                        batch.cached());
+                        batch.cached(),
+                        nextEligibleAt);
                 LOGGER.info(
                         "Synchronization execution {} ({}) completed without publication because content was unchanged.",
                         executionId,
@@ -168,7 +174,6 @@ public class SyncExecutionWorker {
                 return;
             }
 
-            Instant nextEligibleAt = nextEligibleAt(execution.workflow());
             boolean published = publish(execution, batch, fingerprint, nextEligibleAt, provider);
             LOGGER.info(
                     "Synchronization execution {} ({}) completed for workflow {} with publication={}.",
@@ -192,7 +197,6 @@ public class SyncExecutionWorker {
                     executionId,
                     execution.correlationId(),
                     safeCode(exception.code()));
-            discardMarketStaging(execution);
         } catch (MarketPublicationException exception) {
             if (exception.isOutOfOrder()) {
                 repository.finishSuperseded(
@@ -207,26 +211,32 @@ public class SyncExecutionWorker {
                         "MARKET_OBSERVATION_CONFLICT",
                         "The provider returned conflicting data for an existing observation.");
             }
-            discardMarketStaging(execution);
         } catch (DataAccessException exception) {
+            boolean retryable = isRetryableDatabaseFailure(exception);
+            FailureClassification classification = retryable
+                    ? FailureClassification.TRANSIENT
+                    : FailureClassification.PERMANENT;
+            String failureCode = retryable
+                    ? "DATABASE_TEMPORARILY_UNAVAILABLE"
+                    : "DATABASE_OPERATION_FAILED";
             LOGGER.error(
-                    "Synchronization {} ({}) encountered a database failure of type {}.",
+                    "Synchronization {} ({}) encountered a {} database failure of type {}.",
                     executionId,
                     execution.correlationId(),
+                    retryable ? "retryable" : "non-retryable",
                     exception.getClass().getSimpleName());
-            SyncProviderException retryable = new SyncProviderException(
-                    FailureClassification.TRANSIENT, "PUBLICATION_TEMPORARILY_UNAVAILABLE", null);
+            SyncProviderException databaseFailure = new SyncProviderException(
+                    classification, failureCode, null);
             finishAttemptFailure(
                     execution,
                     executionId,
                     attemptNumber,
-                    retryable,
+                    databaseFailure,
                     fetchedBatch,
                     startedAt,
                     providerAttemptStarted,
                     providerAttemptFinished);
-            handleFailure(execution, attemptNumber, retryable);
-            discardMarketStaging(execution);
+            handleFailure(execution, attemptNumber, databaseFailure);
         } catch (RuntimeException exception) {
             LOGGER.error(
                     "Synchronization {} ({}) failed with {}.",
@@ -254,7 +264,6 @@ public class SyncExecutionWorker {
                     clock.instant(),
                     "SYNC_INTERNAL_FAILURE",
                     "Synchronization failed unexpectedly; inspect server diagnostics.");
-            discardMarketStaging(execution);
         }
     }
 
@@ -457,22 +466,6 @@ public class SyncExecutionWorker {
         }
     }
 
-    private void discardMarketStaging(Execution execution) {
-        try {
-            if (execution.workflow() == SyncWorkflow.CURRENT_MARKET) {
-                currentMarket.discardStaging(execution.id());
-            } else if (execution.workflow() == SyncWorkflow.PROFESSION_REFERENCE) {
-                referencePublication.discardStaging(execution.id());
-            }
-        } catch (RuntimeException exception) {
-            LOGGER.error(
-                    "Could not discard staging rows for synchronization {} ({}); failure type {}.",
-                    execution.id(),
-                    execution.correlationId(),
-                    exception.getClass().getSimpleName());
-        }
-    }
-
     private void clearStagingForAttempt(Execution execution) {
         if (execution.workflow() == SyncWorkflow.CURRENT_MARKET) {
             currentMarket.discardStaging(execution.id());
@@ -519,4 +512,10 @@ public class SyncExecutionWorker {
     }
 
     private record SyncRequestContext(UUID executionId, String correlationId) {}
+
+    private static boolean isRetryableDatabaseFailure(DataAccessException exception) {
+        return exception instanceof TransientDataAccessException
+                || exception instanceof RecoverableDataAccessException
+                || exception instanceof DataAccessResourceFailureException;
+    }
 }

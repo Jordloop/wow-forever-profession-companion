@@ -131,13 +131,27 @@ public class JdbcSyncRepository implements SyncRepository {
                 EXECUTION_SELECT + """
                         WHERE e.status = 'QUEUED'
                            OR (e.status = 'RETRY_WAIT' AND e.next_attempt_at <= ?
-                               AND e.execution_deadline_at > ?)
+                               AND e.execution_deadline_at > ?
+                               AND e.phase <> 'CLEANUP_PENDING')
                         ORDER BY e.queued_at, e.id
                         LIMIT ?
                         """,
                 EXECUTION_ROW,
                 timestamp(now),
                 timestamp(now),
+                limit);
+    }
+
+    @Override
+    public List<Execution> runningExecutions(int limit) {
+        validateExecutionPageLimit(limit);
+        return jdbc.query(
+                EXECUTION_SELECT + """
+                        WHERE e.status = 'RUNNING'
+                        ORDER BY e.started_at, e.id
+                        LIMIT ?
+                        """,
+                EXECUTION_ROW,
                 limit);
     }
 
@@ -210,7 +224,8 @@ public class JdbcSyncRepository implements SyncRepository {
             int updated = jdbc.update("""
                     UPDATE sync_execution
                     SET status = 'FAILED_RETRY_EXHAUSTED',
-                        phase = 'COMPLETE',
+                        phase = CASE WHEN workflow IN ('current-market', 'profession-reference')
+                                     THEN 'CLEANUP_PENDING' ELSE 'COMPLETE' END,
                         completed_at = ?,
                         next_attempt_at = NULL,
                         failure_code = 'EXECUTION_DEADLINE_EXCEEDED',
@@ -240,35 +255,89 @@ public class JdbcSyncRepository implements SyncRepository {
     public List<Execution> interruptRunning(Instant now) {
         List<Execution> running = jdbc.query(
                 EXECUTION_SELECT + " WHERE e.status = 'RUNNING'", EXECUTION_ROW);
-        if (running.isEmpty()) {
-            return running;
-        }
+        List<Execution> interrupted = new java.util.ArrayList<>();
         for (Execution execution : running) {
-            int changed = jdbc.update("""
-                    UPDATE sync_execution
-                    SET status = 'INTERRUPTED',
-                        phase = 'COMPLETE',
-                        completed_at = ?,
-                        failure_code = 'PROCESS_RESTARTED',
-                        failure_reason = 'The application stopped before this synchronization completed.'
-                    WHERE id = ? AND status = 'RUNNING'
-                    """, timestamp(now), execution.id());
-            if (changed == 1) {
-                updateWorkflow(
-                        execution.workflow(),
-                        execution.datasetKey(),
-                        SyncExecutionStatus.INTERRUPTED.name(),
-                        now,
-                        null,
-                        null,
-                        null,
-                        null,
-                        "The application stopped before this synchronization completed.",
-                        execution.previousFingerprint(),
-                        false);
+            if (interruptRunning(execution.id(), now)) {
+                interrupted.add(execution);
             }
         }
-        return running;
+        return interrupted;
+    }
+
+    @Override
+    public boolean interruptRunning(UUID executionId, Instant now) {
+        Optional<Execution> maybeExecution = execution(executionId);
+        if (maybeExecution.isEmpty()) {
+            return false;
+        }
+        Execution execution = maybeExecution.get();
+        int changed = jdbc.update("""
+                UPDATE sync_execution
+                SET status = 'INTERRUPTED',
+                    phase = CASE WHEN workflow IN ('current-market', 'profession-reference')
+                                 THEN 'CLEANUP_PENDING' ELSE 'COMPLETE' END,
+                    completed_at = ?,
+                    failure_code = 'WORKER_ABANDONED',
+                    failure_reason = 'The synchronization worker stopped before this run completed.'
+                WHERE id = ? AND status = 'RUNNING'
+                """, timestamp(now), executionId);
+        if (changed != 1) {
+            return false;
+        }
+        updateWorkflow(
+                execution.workflow(),
+                execution.datasetKey(),
+                SyncExecutionStatus.INTERRUPTED.name(),
+                now,
+                null,
+                null,
+                null,
+                null,
+                "The synchronization worker stopped before this run completed.",
+                execution.previousFingerprint(),
+                false);
+        return true;
+    }
+
+    @Override
+    public List<Execution> pendingStagingCleanup(int limit) {
+        validateExecutionPageLimit(limit);
+        return jdbc.query(
+                EXECUTION_SELECT + """
+                        WHERE e.phase = 'CLEANUP_PENDING'
+                          AND e.workflow IN ('current-market', 'profession-reference')
+                          AND (e.status = 'RETRY_WAIT' OR e.status IN (
+                              'SUCCEEDED', 'UNCHANGED', 'SUPERSEDED', 'BLOCKED',
+                              'FAILED_PERMANENT', 'FAILED_RETRY_EXHAUSTED',
+                              'DEFERRED_RATE_LIMIT', 'INTERRUPTED',
+                              'REJECTED_CAPACITY', 'QUEUE_EXPIRED'
+                          ))
+                        ORDER BY e.completed_at NULLS FIRST, e.queued_at, e.id
+                        LIMIT ?
+                        """,
+                EXECUTION_ROW,
+                limit);
+    }
+
+    @Override
+    public boolean completeStagingCleanup(UUID executionId) {
+        return jdbc.update("""
+                UPDATE sync_execution
+                SET phase = CASE WHEN status = 'RETRY_WAIT' THEN 'RETRY_WAIT' ELSE 'COMPLETE' END
+                WHERE id = ? AND phase = 'CLEANUP_PENDING'
+                  AND (status = 'RETRY_WAIT' OR status IN (
+                      'SUCCEEDED', 'UNCHANGED', 'SUPERSEDED', 'BLOCKED',
+                      'FAILED_PERMANENT', 'FAILED_RETRY_EXHAUSTED',
+                      'DEFERRED_RATE_LIMIT', 'INTERRUPTED',
+                      'REJECTED_CAPACITY', 'QUEUE_EXPIRED'
+                  ))
+                """, executionId) == 1;
+    }
+
+    private static void validateExecutionPageLimit(int limit) {
+        if (limit < 1 || limit > 100) {
+            throw new IllegalArgumentException("Synchronization execution batch limit is invalid.");
+        }
     }
 
     @Override
@@ -374,7 +443,8 @@ public class JdbcSyncRepository implements SyncRepository {
         int changed = jdbc.update("""
                 UPDATE sync_execution
                 SET status = 'RETRY_WAIT',
-                    phase = 'RETRY_WAIT',
+                    phase = CASE WHEN workflow IN ('current-market', 'profession-reference')
+                                 THEN 'CLEANUP_PENDING' ELSE 'RETRY_WAIT' END,
                     next_attempt_at = ?,
                     failure_code = ?,
                     failure_reason = ?
@@ -419,7 +489,8 @@ public class JdbcSyncRepository implements SyncRepository {
         int changed = jdbc.update("""
                 UPDATE sync_execution
                 SET status = ?,
-                    phase = 'COMPLETE',
+                    phase = CASE WHEN workflow IN ('current-market', 'profession-reference')
+                                 THEN 'CLEANUP_PENDING' ELSE 'COMPLETE' END,
                     completed_at = ?,
                     next_attempt_at = NULL,
                     failure_code = ?,
@@ -453,6 +524,7 @@ public class JdbcSyncRepository implements SyncRepository {
             UUID executionId,
             Instant sourceObservedAt,
             Instant retrievedAt,
+            Instant completedAt,
             Instant publishedAt,
             String fingerprint,
             boolean cached,
@@ -465,7 +537,8 @@ public class JdbcSyncRepository implements SyncRepository {
         int changed = jdbc.update("""
                 UPDATE sync_execution
                 SET status = 'SUCCEEDED',
-                    phase = 'COMPLETE',
+                    phase = CASE WHEN workflow IN ('current-market', 'profession-reference')
+                                 THEN 'CLEANUP_PENDING' ELSE 'COMPLETE' END,
                     completed_at = ?,
                     next_attempt_at = NULL,
                     source_observed_at = ?,
@@ -477,7 +550,7 @@ public class JdbcSyncRepository implements SyncRepository {
                     failure_reason = NULL
                 WHERE id = ? AND status = 'RUNNING'
                 """,
-                timestamp(publishedAt),
+                timestamp(completedAt),
                 timestamp(sourceObservedAt),
                 timestamp(retrievedAt),
                 timestamp(publishedAt),
@@ -492,7 +565,7 @@ public class JdbcSyncRepository implements SyncRepository {
                 execution.datasetKey(),
                 SyncExecutionStatus.SUCCEEDED.name(),
                 execution.startedAt(),
-                publishedAt,
+                completedAt,
                 sourceObservedAt,
                 retrievedAt,
                 publishedAt,
@@ -513,7 +586,8 @@ public class JdbcSyncRepository implements SyncRepository {
             Instant retrievedAt,
             Instant completedAt,
             String fingerprint,
-            boolean cached) {
+            boolean cached,
+            Instant nextEligibleAt) {
         Execution execution = execution(executionId)
                 .orElseThrow(() -> new IllegalStateException("Synchronization execution disappeared."));
         if (!execution.status().canTransitionTo(SyncExecutionStatus.UNCHANGED)) {
@@ -522,11 +596,13 @@ public class JdbcSyncRepository implements SyncRepository {
         int changed = jdbc.update("""
                 UPDATE sync_execution
                 SET status = 'UNCHANGED',
-                    phase = 'COMPLETE',
+                    phase = CASE WHEN workflow IN ('current-market', 'profession-reference')
+                                 THEN 'CLEANUP_PENDING' ELSE 'COMPLETE' END,
                     completed_at = ?,
                     next_attempt_at = NULL,
                     source_observed_at = ?,
                     retrieved_at = ?,
+                    published_at = NULL,
                     source_cached = ?,
                     content_fingerprint = ?,
                     failure_code = NULL,
@@ -542,16 +618,24 @@ public class JdbcSyncRepository implements SyncRepository {
         if (changed != 1) {
             throw new IllegalStateException("Synchronization execution could not be completed unchanged.");
         }
+        updateWorkflow(
+                execution.workflow(),
+                execution.datasetKey(),
+                SyncExecutionStatus.UNCHANGED.name(),
+                execution.startedAt(),
+                completedAt,
+                sourceObservedAt,
+                retrievedAt,
+                null,
+                null,
+                fingerprint,
+                cached);
         jdbc.update("""
                 UPDATE sync_workflow
-                SET status = 'UNCHANGED',
-                    last_attempt_at = ?,
-                    last_retrieved_at = ?,
-                    failure_reason = NULL
+                SET next_eligible_at = ?
                 WHERE workflow = ? AND dataset_key = ?
                 """,
-                timestamp(completedAt),
-                timestamp(retrievedAt),
+                timestamp(nextEligibleAt),
                 execution.workflow().key(),
                 execution.datasetKey());
     }
@@ -709,7 +793,13 @@ public class JdbcSyncRepository implements SyncRepository {
                     status = EXCLUDED.status,
                     last_attempt_at = COALESCE(EXCLUDED.last_attempt_at, sync_workflow.last_attempt_at),
                     last_success_at = COALESCE(EXCLUDED.last_success_at, sync_workflow.last_success_at),
-                    observed_at = COALESCE(EXCLUDED.observed_at, sync_workflow.observed_at),
+                    observed_at = CASE
+                        WHEN EXCLUDED.observed_at IS NOT NULL
+                             AND (sync_workflow.observed_at IS NULL
+                                  OR EXCLUDED.observed_at > sync_workflow.observed_at)
+                        THEN EXCLUDED.observed_at
+                        ELSE sync_workflow.observed_at
+                    END,
                     last_retrieved_at = COALESCE(EXCLUDED.last_retrieved_at, sync_workflow.last_retrieved_at),
                     last_published_at = COALESCE(EXCLUDED.last_published_at, sync_workflow.last_published_at),
                     failure_reason = EXCLUDED.failure_reason,

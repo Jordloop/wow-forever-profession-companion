@@ -126,10 +126,10 @@ public class SyncRetryPolicy {
 
     public static String safeReason(FailureClassification classification) {
         return switch (classification) {
-            case TRANSIENT -> "The provider request failed temporarily.";
+            case TRANSIENT -> "The operation failed temporarily.";
             case RATE_LIMITED -> "The provider rate limit prevented synchronization.";
             case UNAUTHORIZED -> "The provider rejected the configured authorization.";
-            case PERMANENT -> "The provider reported a non-retryable failure.";
+            case PERMANENT -> "The operation failed and will not be retried.";
             case INVALID_DATA -> "The provider returned data that failed validation.";
             case UNAVAILABLE -> "The provider is currently unavailable.";
         };
