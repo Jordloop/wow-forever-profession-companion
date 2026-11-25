@@ -40,6 +40,15 @@ class SyntheticFixtureMigrationTest {
                 """));
         addUserData(jdbc);
 
+        Flyway.configure()
+                .dataSource(dataSource)
+                .target(MigrationVersion.fromVersion("4"))
+                .load()
+                .migrate();
+
+        assertEquals(7L, count(jdbc,
+                "SELECT count(*) FROM catalog_item WHERE canonical_id IN (2770, 2771, 2840, 3576, 2841, 3356, 3357)"));
+
         Flyway.configure().dataSource(dataSource).load().migrate();
 
         assertEquals(0L, count(jdbc, "SELECT count(*) FROM market_snapshot WHERE provenance = 'SYNTHETIC_FIXTURE'"));
@@ -78,6 +87,10 @@ class SyntheticFixtureMigrationTest {
                         + "WHERE item.canonical_id = 2841"));
         assertEquals(2L, count(jdbc,
                 "SELECT count(*) FROM catalog_item WHERE canonical_id IN (2770, 2840)"));
+        assertEquals(2L, count(jdbc,
+                "SELECT count(*) FROM catalog_item"));
+        assertEquals(0L, count(jdbc,
+                "SELECT count(*) FROM catalog_item WHERE canonical_id IN (2771, 3576, 2841, 3356, 3357)"));
         assertNull(jdbc.queryForObject(
                 "SELECT retrieval_observed_at FROM catalog_item WHERE canonical_id = 2770",
                 java.sql.Timestamp.class));
@@ -85,6 +98,10 @@ class SyntheticFixtureMigrationTest {
                 "SELECT verification_status FROM catalog_item WHERE canonical_id = 2770", String.class));
         assertNull(jdbc.queryForObject(
                 "SELECT vendor_sell_copper FROM catalog_item WHERE canonical_id = 2770", Integer.class));
+        assertEquals("UNVERIFIED", jdbc.queryForObject(
+                "SELECT verification_status FROM catalog_item WHERE canonical_id = 2840", String.class));
+        assertNull(jdbc.queryForObject(
+                "SELECT vendor_sell_copper FROM catalog_item WHERE canonical_id = 2840", Integer.class));
     }
 
     private static void addUserData(JdbcTemplate jdbc) {
