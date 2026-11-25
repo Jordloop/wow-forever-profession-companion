@@ -9,6 +9,49 @@ export interface CatalogItem {
   verificationStatus: string;
 }
 
+export interface EffectiveReferenceField {
+  sourceValue: unknown;
+  sources: Array<{
+    value: unknown;
+    provider: string | null;
+    provenance: string | null;
+    sourceObservedAt: string | null;
+    retrievedAt: string | null;
+    verificationStatus: string | null;
+    eligible: boolean;
+  }>;
+  effectiveValue: unknown;
+  precedence: string;
+  verificationStatus: string;
+  sourceProvider: string | null;
+  provenance: string | null;
+  sourceObservedAt: string | null;
+  retrievedAt: string | null;
+  correctionId: number | null;
+  correctionEvidenceKind: string | null;
+  correctionEvidenceUrl: string | null;
+  correctionEvidenceNote: string | null;
+  unresolved: boolean;
+}
+
+export interface ReferenceCorrection {
+  id: number;
+  profession: string | null;
+  subjectType: string;
+  contextKey: string;
+  subjectKey: string;
+  fieldName: string;
+  correctedValue: string | null;
+  evidenceKind: string | null;
+  evidenceUrl: string | null;
+  evidenceNote: string | null;
+  precedence: string;
+  state: string;
+  resolutionIssue: string | null;
+  verificationStatus: string;
+  confirmedAt: string | null;
+}
+
 export interface MarketItem extends CatalogItem {
   minimumCopper: number | null;
   medianCopper: number | null;
@@ -295,14 +338,27 @@ export class ApiService {
         outputItemName: string | null;
         verificationStatus: string;
         provenance: string;
+        sourceProvider: string | null;
+        effectiveName: string | null;
+        effectiveLearnedSkill: number | null;
+        effectiveOutputQuantity: number | null;
+        effectiveOutputItemId: number | null;
+        effectiveOutputItemName: string | null;
+        effectiveFields: Record<string, EffectiveReferenceField>;
       }>
     >(`/api/v1/catalog/recipes?profession=${encodeURIComponent(profession)}`);
   }
 
   recipeMaterials(recipeId: string) {
-    return this.http.get<Array<{ itemId: number; name: string; quantity: number }>>(
-      `/api/v1/catalog/recipes/${recipeId}/materials`,
-    );
+    return this.http.get<
+      Array<{
+        itemId: number;
+        name: string;
+        quantity: number;
+        effectiveQuantity: number | null;
+        effectiveFields: Record<string, EffectiveReferenceField>;
+      }>
+    >(`/api/v1/catalog/recipes/${recipeId}/materials`);
   }
 
   professionReference(profession = '') {
@@ -310,38 +366,121 @@ export class ApiService {
       Array<{
         profession: string;
         subjectType: string;
+        contextKey: string;
         subjectKey: string;
-        displayName: string;
+        displayName: string | null;
+        sourceDisplayName: string | null;
         minimumSkill: number | null;
         rankCap: number | null;
+        eligibilityStatus: string;
         verificationStatus: string;
         provenance: string;
+        fields: Record<string, EffectiveReferenceField>;
       }>
     >(`/api/v1/reference/professions?profession=${encodeURIComponent(profession)}`);
   }
 
   corrections() {
-    return this.http.get<
-      Array<{
-        subjectType: string;
-        subjectKey: string;
-        fieldName: string;
-        correctedValue: string | null;
-        evidenceNote: string | null;
-        precedence: string;
-        verificationStatus: string;
-      }>
-    >('/api/v1/reference/corrections');
+    return this.http.get<ReferenceCorrection[]>('/api/v1/reference/corrections');
   }
 
   saveCorrection(value: {
+    profession: string;
     subjectType: string;
+    contextKey: string;
     subjectKey: string;
     fieldName: string;
     correctedValue: string;
+    evidenceKind: string | null;
+    evidenceUrl: string;
     evidenceNote: string;
-    verificationStatus: string;
   }) {
-    return this.http.put('/api/v1/reference/corrections', value);
+    return this.http.put<ReferenceCorrection>('/api/v1/reference/corrections', value);
+  }
+
+  updateCorrection(
+    id: number,
+    value: {
+      profession: string;
+      subjectType: string;
+      contextKey: string;
+      subjectKey: string;
+      fieldName: string;
+      correctedValue: string;
+      evidenceKind: string | null;
+      evidenceUrl: string;
+      evidenceNote: string;
+    },
+  ) {
+    return this.http.put<ReferenceCorrection>(`/api/v1/reference/corrections/${id}`, value);
+  }
+
+  resolveCorrection(
+    id: number,
+    value: {
+      profession: string;
+      subjectType: string;
+      contextKey: string;
+      subjectKey: string;
+      fieldName: string;
+      correctedValue: string;
+      evidenceKind: string | null;
+      evidenceUrl: string;
+      evidenceNote: string;
+    },
+  ) {
+    return this.http.put<ReferenceCorrection>(`/api/v1/reference/corrections/${id}/resolve`, value);
+  }
+
+  confirmCorrection(id: number) {
+    return this.http.put(`/api/v1/reference/corrections/${id}/confirm`, {});
+  }
+
+  removeCorrection(id: number) {
+    return this.http.delete<void>(`/api/v1/reference/corrections/${id}`);
+  }
+
+  gatheringAssertions(profession = '') {
+    return this.http.get<
+      Array<{
+        id: number;
+        profession: string;
+        subjectKey: number;
+        displayName: string;
+        minimumSkill: number | null;
+        eligibilityStatus: string;
+        verificationStatus: string;
+        evidenceKind: string;
+        evidenceUrl: string | null;
+        evidenceNote: string | null;
+        confirmedAt: string | null;
+        promoted: boolean;
+        provenance: string;
+      }>
+    >(`/api/v1/reference/gathering-assertions?profession=${encodeURIComponent(profession)}`);
+  }
+
+  saveGatheringAssertion(value: {
+    profession: string;
+    canonicalItemId: number;
+    minimumSkill: number | null;
+    eligibilityStatus: string;
+    evidenceKind: string | null;
+    evidenceUrl: string;
+    evidenceNote: string;
+  }) {
+    return this.http.put('/api/v1/reference/gathering-assertions', value);
+  }
+
+  confirmGatheringAssertion(id: number) {
+    return this.http.put(`/api/v1/reference/gathering-assertions/${id}/confirm`, {});
+  }
+
+  promoteGatheringAssertion(id: number, promoted: boolean) {
+    return this.http.put(`/api/v1/reference/gathering-assertions/${id}/promotion`, { promoted });
+  }
+
+  removeGatheringAssertion(id: number) {
+    return this.http.delete<void>(`/api/v1/reference/gathering-assertions/${id}`);
   }
 }

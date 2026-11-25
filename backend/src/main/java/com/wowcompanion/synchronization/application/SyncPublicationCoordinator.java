@@ -78,7 +78,9 @@ public class SyncPublicationCoordinator {
                         item.minimumSkill(),
                         item.rankCap(),
                         item.verificationStatus(),
-                        item.provenance())).toList()));
+                        item.provenance(),
+                        item.contextKey(),
+                        item.eligibilityStatus())).toList()));
         finishSuccess(executionId, batch, fingerprint, batch.cached(), clock.instant(), nextEligibleAt);
     }
 

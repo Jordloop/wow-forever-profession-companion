@@ -13,7 +13,22 @@ public interface ProfessionReferencePublication {
             Integer minimumSkill,
             Integer rankCap,
             String verificationStatus,
-            String provenance) {}
+            String provenance,
+            String contextKey,
+            String eligibilityStatus) {
+        public Entry(
+                String profession,
+                String subjectType,
+                String subjectKey,
+                String displayName,
+                Integer minimumSkill,
+                Integer rankCap,
+                String verificationStatus,
+                String provenance) {
+            this(profession, subjectType, subjectKey, displayName, minimumSkill, rankCap,
+                    verificationStatus, provenance, "", null);
+        }
+    }
 
     record Batch(
             UUID executionId,

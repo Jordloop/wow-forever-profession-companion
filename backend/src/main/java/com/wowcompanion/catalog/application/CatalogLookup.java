@@ -14,4 +14,11 @@ public interface CatalogLookup {
     Map<Long, Item> findByCanonicalIds(Set<Long> canonicalIds);
 
     Map<Long, Item> findByInternalIds(Set<Long> internalIds);
+
+    boolean recipeExists(String profession, String canonicalRecipeId);
+
+    boolean recipeMaterialExists(
+            String profession, String canonicalRecipeId, long canonicalItemId);
+
+    String professionForRecipe(String canonicalRecipeId);
 }

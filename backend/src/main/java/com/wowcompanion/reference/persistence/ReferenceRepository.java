@@ -6,14 +6,56 @@ import java.time.Instant;
 import java.util.UUID;
 
 import com.wowcompanion.reference.application.ProfessionReferencePublication;
+import com.wowcompanion.reference.application.ReferenceEffectiveRead;
 
 public interface ReferenceRepository {
     List<Map<String, Object>> corrections();
 
     List<Map<String, Object>> professionReference(String profession);
 
-    void saveCorrection(String subjectType, String subjectKey, String fieldName,
-                        String correctedValue, String evidenceNote, String verificationStatus);
+    boolean referenceSubjectExists(ReferenceEffectiveRead.Identity identity);
+
+    Map<String, Object> trainingBounds(ReferenceEffectiveRead.Identity identity);
+
+    List<Map<String, Object>> correctionValues(List<ReferenceEffectiveRead.Identity> identities);
+
+    Map<String, Object> saveCorrection(
+            ReferenceEffectiveRead.Identity identity,
+            String fieldName,
+            String correctedValue,
+            String evidenceKind,
+            String evidenceUrl,
+            String evidenceNote);
+
+    Map<String, Object> resolveCorrection(
+            long id,
+            ReferenceEffectiveRead.Identity identity,
+            String fieldName,
+            String correctedValue,
+            String evidenceKind,
+            String evidenceUrl,
+            String evidenceNote);
+
+    void confirmCorrection(long id);
+
+    void removeCorrection(long id);
+
+    List<Map<String, Object>> gatheringAssertions(String profession);
+
+    Map<String, Object> saveGatheringAssertion(
+            String profession,
+            long canonicalItemId,
+            Integer minimumSkill,
+            String eligibilityStatus,
+            String evidenceKind,
+            String evidenceUrl,
+            String evidenceNote);
+
+    void confirmGatheringAssertion(long id);
+
+    void promoteGatheringAssertion(long id, boolean promoted);
+
+    void removeGatheringAssertion(long id);
 
     void stage(
             UUID executionId,

@@ -16,6 +16,9 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.wowcompanion.market.application.MarketCurrentPublicationPort;
 import com.wowcompanion.market.application.MarketScope;
+import com.wowcompanion.catalog.application.CatalogService;
+import com.wowcompanion.reference.application.ReferenceService;
+import com.wowcompanion.reference.application.ProfessionReferencePublication;
 import com.wowcompanion.security.SecurityProperties;
 import com.wowcompanion.synchronization.application.SyncDispatchLoop;
 import com.wowcompanion.synchronization.application.SyncPublicationCoordinator;
@@ -103,6 +106,12 @@ class DatabaseIntegrationTest {
     @Autowired
     private ApplicationContext applicationContext;
 
+    @Autowired
+    private CatalogService catalogService;
+
+    @Autowired
+    private ReferenceService referenceService;
+
     @MockitoBean
     private SyncDispatchLoop syncDispatchLoop;
 
@@ -138,6 +147,9 @@ class DatabaseIntegrationTest {
         assertEquals(1L, jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history WHERE version = '6' AND success",
                 Long.class));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE version = '7' AND success",
+                Long.class));
         for (String table : List.of("catalog_item", "provider_mapping", "market_snapshot",
                 "market_history", "sync_workflow", "sync_attempt", "sync_execution",
                 "market_publication", "market_current_publication", "market_listing",
@@ -146,10 +158,12 @@ class DatabaseIntegrationTest {
                 "character_profile",
                 "character_profession", "inventory_entry", "character_goal", "profession_recipe",
                 "recipe_material", "reference_correction", "profession_reference",
-                "market_watchlist")) {
+                "manual_gathering_assertion", "market_watchlist")) {
             assertEquals(0L, jdbcTemplate.queryForObject(
                     "SELECT count(*) FROM " + table, Long.class), table + " should start empty");
         }
+        assertNotNull(catalogService);
+        assertNotNull(referenceService);
     }
 
     @Test
@@ -783,6 +797,174 @@ class DatabaseIntegrationTest {
         assertTrue(correction.body().contains("\"precedence\":\"MANUAL\""));
     }
 
+    @Sql(scripts = {
+            "/fixtures/cleanup-cp06-reference-data.sql",
+            "/fixtures/cleanup-synthetic-data.sql",
+            "/fixtures/synthetic-data.sql"
+    })
+    @Sql(scripts = "/fixtures/cleanup-cp06-reference-data.sql",
+            executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+    @Test
+    void appliesAndRemovesEffectiveCorrectionsAndPreservesOrphanedGatheringCorrections()
+            throws IOException, InterruptedException {
+        seedCp06ReferenceRecords();
+        String origin = allowedOrigin();
+        CsrfCredentials csrf = getCsrfCredentials(origin);
+
+        HttpResponse<String> sourceRecipes = get("/api/v1/catalog/recipes?profession=Mining");
+        assertEquals(200, sourceRecipes.statusCode());
+        assertTrue(sourceRecipes.body().contains("\"effectiveName\":\"Source Recipe\""));
+        assertTrue(sourceRecipes.body().contains("\"effectiveLearnedSkill\":20"));
+
+        HttpRequest recipeCorrection = authorizedJsonRequest(
+                "/api/v1/reference/corrections", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"subjectType":"recipe","subjectKey":"CP06_RECIPE","fieldName":"name",
+                     "correctedValue":"Corrected Recipe","evidenceNote":"Observed in game",
+                     "verificationStatus":"UNVERIFIED"}
+                    """))
+                .build();
+        HttpResponse<String> savedRecipeCorrection = httpClient.send(
+                recipeCorrection, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, savedRecipeCorrection.statusCode());
+        long recipeCorrectionId = responseId(savedRecipeCorrection.body());
+
+        HttpResponse<String> correctedRecipes = get("/api/v1/catalog/recipes?profession=Mining");
+        assertTrue(correctedRecipes.body().contains("\"effectiveName\":\"Corrected Recipe\""));
+        assertTrue(correctedRecipes.body().contains("\"name\":\"Source Recipe\""));
+        assertTrue(correctedRecipes.body().contains("\"precedence\":\"MANUAL\""));
+
+        HttpRequest confirmRecipe = authorizedJsonRequest(
+                "/api/v1/reference/corrections/" + recipeCorrectionId + "/confirm", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("{}"))
+                .build();
+        assertEquals(200, httpClient.send(
+                confirmRecipe, HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertTrue(get("/api/v1/reference/corrections").body()
+                .contains("\"verificationStatus\":\"USER_CONFIRMED\""));
+
+        HttpRequest updateRecipe = authorizedJsonRequest(
+                "/api/v1/reference/corrections", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"subjectType":"recipe","subjectKey":"CP06_RECIPE","fieldName":"name",
+                     "correctedValue":"Updated Recipe","evidenceNote":"Observed again",
+                     "verificationStatus":"UNVERIFIED"}
+                    """))
+                .build();
+        HttpResponse<String> updatedRecipe = httpClient.send(
+                updateRecipe, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, updatedRecipe.statusCode());
+        assertEquals(recipeCorrectionId, responseId(updatedRecipe.body()));
+        assertTrue(updatedRecipe.body().contains("\"verificationStatus\":\"UNVERIFIED\""));
+
+        HttpRequest removeRecipe = authorizedJsonRequest(
+                "/api/v1/reference/corrections/" + recipeCorrectionId, origin, csrf)
+                .DELETE()
+                .build();
+        assertEquals(200, httpClient.send(
+                removeRecipe, HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertTrue(get("/api/v1/catalog/recipes?profession=Mining").body()
+                .contains("\"effectiveName\":\"Source Recipe\""));
+
+        HttpRequest missingGatheringAssertion = authorizedJsonRequest(
+                "/api/v1/reference/gathering-assertions", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"profession":"Mining","canonicalItemId":990000001,
+                     "eligibilityStatus":"UNKNOWN","evidenceKind":"MANUAL_NOTE",
+                     "evidenceNote":"Observed gathering item; eligibility unknown"}
+                    """))
+                .build();
+        HttpResponse<String> missingAssertion = httpClient.send(
+                missingGatheringAssertion, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, missingAssertion.statusCode());
+        assertTrue(get("/api/v1/reference/professions?profession=Mining").body()
+                .contains("\"subjectKey\":\"990000001\""));
+
+        HttpRequest materialCorrection = authorizedJsonRequest(
+                "/api/v1/reference/corrections", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"profession":"Mining","subjectType":"recipe_material",
+                     "contextKey":"recipe:11:CP06_RECIPE","subjectKey":"990000002",
+                     "fieldName":"quantity","correctedValue":"9",
+                     "evidenceKind":"IN_GAME_OBSERVATION","evidenceNote":"Observed yield"}
+                    """))
+                .build();
+        HttpResponse<String> savedMaterialCorrection = httpClient.send(
+                materialCorrection, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, savedMaterialCorrection.statusCode());
+        long materialCorrectionId = responseId(savedMaterialCorrection.body());
+        HttpResponse<String> effectiveMaterials =
+                get("/api/v1/catalog/recipes/CP06_RECIPE/materials");
+        assertTrue(effectiveMaterials.body().contains("\"quantity\":3"));
+        assertTrue(effectiveMaterials.body().contains("\"effectiveQuantity\":9"));
+
+        HttpRequest removeMaterial = authorizedJsonRequest(
+                "/api/v1/reference/corrections/" + materialCorrectionId, origin, csrf)
+                .DELETE()
+                .build();
+        assertEquals(200, httpClient.send(
+                removeMaterial, HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertTrue(get("/api/v1/catalog/recipes/CP06_RECIPE/materials").body()
+                .contains("\"effectiveQuantity\":3"));
+
+        HttpRequest assertionForKnownSource = authorizedJsonRequest(
+                "/api/v1/reference/gathering-assertions", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"profession":"Mining","canonicalItemId":990000002,
+                     "eligibilityStatus":"UNKNOWN","evidenceKind":"MANUAL_NOTE",
+                     "evidenceNote":"Eligibility not confirmed"}
+                    """))
+                .build();
+        HttpResponse<String> savedAssertion = httpClient.send(
+                assertionForKnownSource, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, savedAssertion.statusCode());
+        long assertionId = responseId(savedAssertion.body());
+        assertTrue(get("/api/v1/reference/professions?profession=Mining").body()
+                .contains("\"eligibilityStatus\":\"ELIGIBLE\""));
+
+        HttpRequest confirmAssertion = authorizedJsonRequest(
+                "/api/v1/reference/gathering-assertions/" + assertionId + "/confirm", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("{}"))
+                .build();
+        assertEquals(200, httpClient.send(
+                confirmAssertion, HttpResponse.BodyHandlers.ofString()).statusCode());
+        HttpRequest promoteAssertion = authorizedJsonRequest(
+                "/api/v1/reference/gathering-assertions/" + assertionId + "/promotion", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"promoted\":true}"))
+                .build();
+        assertEquals(200, httpClient.send(
+                promoteAssertion, HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertTrue(get("/api/v1/reference/professions?profession=Mining").body()
+                .contains("\"eligibilityStatus\":\"UNKNOWN\""));
+
+        HttpRequest removeAssertion = authorizedJsonRequest(
+                "/api/v1/reference/gathering-assertions/" + assertionId, origin, csrf)
+                .DELETE()
+                .build();
+        assertEquals(200, httpClient.send(
+                removeAssertion, HttpResponse.BodyHandlers.ofString()).statusCode());
+
+        HttpRequest gatheringCorrection = authorizedJsonRequest(
+                "/api/v1/reference/corrections", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"profession":"Mining","subjectType":"gathering",
+                     "contextKey":"activity:GATHERING","subjectKey":"990000002",
+                     "fieldName":"eligibilityStatus","correctedValue":"INELIGIBLE"}
+                    """))
+                .build();
+        HttpResponse<String> savedGatheringCorrection = httpClient.send(
+                gatheringCorrection, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, savedGatheringCorrection.statusCode());
+        long gatheringCorrectionId = responseId(savedGatheringCorrection.body());
+
+        publishReferenceReplacement();
+        HttpResponse<String> corrections = get("/api/v1/reference/corrections");
+        assertTrue(corrections.body().contains("\"id\":" + gatheringCorrectionId));
+        assertTrue(corrections.body().contains("\"state\":\"ORPHANED\""));
+        assertFalse(get("/api/v1/reference/professions?profession=Mining").body()
+                .contains("\"subjectKey\":\"990000002\""));
+    }
+
     @Sql(scripts = {"/fixtures/cleanup-synthetic-data.sql", "/fixtures/synthetic-data.sql"})
     @Sql(scripts = "/fixtures/cleanup-synthetic-data.sql",
             executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
@@ -1288,6 +1470,91 @@ class DatabaseIntegrationTest {
         assertTrue(start >= 0);
         int valueStart = start + marker.length();
         return response.body().substring(valueStart, response.body().indexOf("\"", valueStart));
+    }
+
+    private void seedCp06ReferenceRecords() {
+        jdbcTemplate.update("""
+                INSERT INTO catalog_item
+                    (canonical_id, name, verification_status, source_observed_at,
+                     retrieved_at, source_provider)
+                VALUES (990000001, 'CP06 Output', 'UNVERIFIED', NOW(), NOW(), 'FOREVERDB'),
+                       (990000002, 'CP06 Material', 'UNVERIFIED', NOW(), NOW(), 'FOREVERDB')
+                """);
+        jdbcTemplate.update("""
+                INSERT INTO profession_recipe
+                    (canonical_id, profession, name, learned_skill, output_item_id,
+                     output_quantity, verification_status, provenance, source_provider,
+                     source_observed_at, retrieved_at)
+                SELECT 'CP06_RECIPE', 'Mining', 'Source Recipe', 20, item.id, 1,
+                       'UNVERIFIED', 'CP06 ForeverDB reference', 'FOREVERDB', NOW(), NOW()
+                FROM catalog_item item WHERE item.canonical_id = 990000001
+                """);
+        jdbcTemplate.update("""
+                INSERT INTO recipe_material
+                    (recipe_id, item_id, quantity, verification_status, provenance,
+                     source_provider, source_observed_at, retrieved_at)
+                SELECT recipe.id, item.id, 3, 'UNVERIFIED', 'CP06 ForeverDB reference',
+                       'FOREVERDB', NOW(), NOW()
+                FROM profession_recipe recipe
+                JOIN catalog_item item ON item.canonical_id = 990000002
+                WHERE recipe.canonical_id = 'CP06_RECIPE'
+                """);
+        jdbcTemplate.update("""
+                INSERT INTO profession_reference_source
+                    (provider, profession, subject_type, context_key, subject_key,
+                     display_name, minimum_skill, rank_cap, eligibility_status,
+                     verification_status, provenance, source_observed_at, retrieved_at)
+                VALUES ('FOREVERDB', 'Mining', 'training', '', 'CP06_TRAINING',
+                        'CP06 Training', 1, 75, NULL, 'UNVERIFIED',
+                        'CP06 ForeverDB reference', NOW(), NOW()),
+                       ('FOREVERDB', 'Mining', 'gathering', 'activity:GATHERING', '990000002',
+                        'CP06 Material', 15, NULL, 'ELIGIBLE', 'UNVERIFIED',
+                        'CP06 ForeverDB reference', NOW(), NOW())
+                """);
+    }
+
+    private void publishReferenceReplacement() {
+        UUID executionId = UUID.randomUUID();
+        Instant observedAt = Instant.now();
+        Instant retrievedAt = observedAt.plusSeconds(5);
+        jdbcTemplate.update("""
+                INSERT INTO sync_execution
+                    (id, workflow, dataset_key, trigger_type, provider, correlation_id,
+                     status, queued_at, queue_deadline_at, execution_deadline_at)
+                VALUES (?, 'profession-reference', 'GLOBAL', 'MANUAL', 'FOREVERDB',
+                        'cp06-reference-refresh', 'RUNNING', ?, ?, ?)
+                """, executionId,
+                java.time.OffsetDateTime.ofInstant(observedAt, java.time.ZoneOffset.UTC),
+                java.time.OffsetDateTime.ofInstant(retrievedAt, java.time.ZoneOffset.UTC),
+                java.time.OffsetDateTime.ofInstant(
+                        retrievedAt.plusSeconds(60), java.time.ZoneOffset.UTC));
+        List<ProfessionReferencePublication.Entry> entries = List.of(
+                new ProfessionReferencePublication.Entry(
+                        "Mining", "training", "CP06_REFRESH", "Refresh Marker",
+                        1, 75, "UNVERIFIED", "CP06 ForeverDB reference", "", null));
+        referenceService.stage(
+                executionId, "FOREVERDB", observedAt, retrievedAt, entries);
+        referenceService.publish(new ProfessionReferencePublication.Batch(
+                executionId, "FOREVERDB", observedAt, retrievedAt, entries));
+    }
+
+    private HttpResponse<String> get(String path) throws IOException, InterruptedException {
+        return httpClient.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + serverPort + path))
+                        .GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static long responseId(String body) {
+        String marker = "\"id\":";
+        int start = body.indexOf(marker);
+        assertTrue(start >= 0);
+        int valueStart = start + marker.length();
+        int end = valueStart;
+        while (end < body.length() && Character.isDigit(body.charAt(end))) {
+            end++;
+        }
+        return Long.parseLong(body.substring(valueStart, end));
     }
 
     private HttpRequest.Builder authorizedJsonRequest(

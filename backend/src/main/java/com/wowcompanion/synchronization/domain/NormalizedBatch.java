@@ -52,7 +52,22 @@ public sealed interface NormalizedBatch permits
             Integer minimumSkill,
             Integer rankCap,
             String verificationStatus,
-            String provenance) {}
+            String provenance,
+            String contextKey,
+            String eligibilityStatus) {
+        public ProfessionReference(
+                String profession,
+                String subjectType,
+                String subjectKey,
+                String displayName,
+                Integer minimumSkill,
+                Integer rankCap,
+                String verificationStatus,
+                String provenance) {
+            this(profession, subjectType, subjectKey, displayName, minimumSkill, rankCap,
+                    verificationStatus, provenance, "", null);
+        }
+    }
 
     record ProfessionReferenceBatch(
             String provider,

@@ -324,7 +324,9 @@ public class SyncExecutionWorker {
                         item.minimumSkill(),
                         item.rankCap(),
                         item.verificationStatus(),
-                        item.provenance()))
+                        item.provenance(),
+                        item.contextKey(),
+                        item.eligibilityStatus()))
                 .toList();
         for (int start = 0; start < entries.size(); start += MARKET_STAGE_BATCH_SIZE) {
             int end = Math.min(start + MARKET_STAGE_BATCH_SIZE, entries.size());

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.file.Paths;
+import java.util.Set;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
@@ -131,10 +132,10 @@ class ArchitectureTest {
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "com.wowcompanion.market..",
                         "com.wowcompanion.character..",
-                        "com.wowcompanion.reference..",
                         "com.wowcompanion.synchronization..")
-                .because("catalog must not depend on other capabilities");
+                .because("catalog must not depend on market, character, or synchronization");
         catalogRule.check(classes);
+        assertCatalogReferenceContractsOnly(classes);
 
         ArchRule marketRule = noClasses()
                 .that().resideInAPackage("com.wowcompanion.market..")
@@ -272,6 +273,31 @@ class ArchitectureTest {
                                 "com.wowcompanion.catalog.application.CatalogLookup$")) {
                     throw new AssertionError(javaClass.getName()
                             + " must not depend on internal catalog class " + targetName);
+                }
+            }
+        }
+    }
+
+    private static void assertCatalogReferenceContractsOnly(JavaClasses candidateClasses) {
+        Set<String> allowed = Set.of(
+                "com.wowcompanion.reference.application.ReferenceEffectiveRead",
+                "com.wowcompanion.reference.application.ReferenceSubjectLookup",
+                "com.wowcompanion.reference.application.CanonicalReferenceIdentity");
+        for (var javaClass : candidateClasses) {
+            if (!javaClass.getName().startsWith("com.wowcompanion.catalog.")) {
+                continue;
+            }
+            for (var dependency : javaClass.getDirectDependenciesFromSelf()) {
+                String targetName = dependency.getTargetClass().getName();
+                if (!targetName.startsWith("com.wowcompanion.reference.")) {
+                    continue;
+                }
+                boolean allowedContract = allowed.contains(targetName)
+                        || allowed.stream().anyMatch(name -> targetName.startsWith(name + "$"));
+                if (!allowedContract) {
+                    throw new AssertionError(javaClass.getName()
+                            + " must depend only on exported reference application contracts, not "
+                            + targetName);
                 }
             }
         }

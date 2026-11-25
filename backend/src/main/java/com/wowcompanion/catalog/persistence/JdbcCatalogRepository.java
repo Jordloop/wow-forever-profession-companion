@@ -37,23 +37,30 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
             SELECT r.canonical_id AS "id", r.profession, r.name,
                    r.learned_skill AS "learnedSkill", r.output_quantity AS "outputQuantity",
                    i.canonical_id AS "outputItemId", i.name AS "outputItemName",
-                   r.verification_status AS "verificationStatus", r.provenance
+                   r.verification_status AS "verificationStatus", r.provenance,
+                   r.source_provider AS "sourceProvider",
+                   r.source_observed_at AS "sourceObservedAt", r.retrieved_at AS "retrievedAt"
             FROM profession_recipe r
             LEFT JOIN catalog_item i ON i.id = r.output_item_id
             WHERE (? = '' OR r.profession = ?)
-            ORDER BY r.learned_skill NULLS FIRST, r.name
             """, profession, profession);
     }
 
     @Override
     public List<Map<String, Object>> recipeMaterials(String recipeId) {
         return jdbc.queryForList("""
-            SELECT i.canonical_id AS "itemId", i.name, rm.quantity
+            SELECT r.profession, r.canonical_id AS "recipeId",
+                   i.canonical_id AS "itemId", i.name, rm.quantity,
+                   rm.verification_status AS "verificationStatus",
+                   COALESCE(rm.provenance, r.provenance) AS provenance,
+                   COALESCE(rm.source_provider, r.source_provider) AS "sourceProvider",
+                   COALESCE(rm.source_observed_at, r.source_observed_at) AS "sourceObservedAt",
+                   COALESCE(rm.retrieved_at, r.retrieved_at) AS "retrievedAt"
             FROM profession_recipe r
             JOIN recipe_material rm ON rm.recipe_id = r.id
             JOIN catalog_item i ON i.id = rm.item_id
             WHERE r.canonical_id = ?
-            ORDER BY i.name
+            ORDER BY i.name, i.canonical_id
             """, recipeId);
     }
 
@@ -156,6 +163,40 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
                 }
                 return result;
             }, args);
+    }
+
+    @Override
+    public boolean recipeExists(String profession, String canonicalRecipeId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS (
+                SELECT 1 FROM profession_recipe
+                WHERE profession = ? AND canonical_id = ?
+            )
+            """, Boolean.class, profession, canonicalRecipeId));
+    }
+
+    @Override
+    public boolean recipeMaterialExists(
+            String profession, String canonicalRecipeId, long canonicalItemId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS (
+                SELECT 1
+                FROM profession_recipe recipe
+                JOIN recipe_material material ON material.recipe_id = recipe.id
+                JOIN catalog_item item ON item.id = material.item_id
+                WHERE recipe.profession = ?
+                  AND recipe.canonical_id = ?
+                  AND item.canonical_id = ?
+            )
+            """, Boolean.class, profession, canonicalRecipeId, canonicalItemId));
+    }
+
+    @Override
+    public String professionForRecipe(String canonicalRecipeId) {
+        List<String> professions = jdbc.queryForList("""
+            SELECT DISTINCT profession FROM profession_recipe WHERE canonical_id = ?
+            """, String.class, canonicalRecipeId);
+        return professions.size() == 1 ? professions.getFirst() : null;
     }
 
     private static String placeholders(int count) {
