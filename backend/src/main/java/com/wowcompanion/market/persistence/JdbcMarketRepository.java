@@ -1,9 +1,13 @@
 package com.wowcompanion.market.persistence;
 
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import com.wowcompanion.market.application.MarketScope;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -16,45 +20,132 @@ public class JdbcMarketRepository implements MarketRepository {
     }
 
     @Override
-    public Optional<Map<String, Object>> snapshot(long internalItemId) {
+    public Optional<Map<String, Object>> snapshot(long internalItemId, MarketScope market) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
-            SELECT minimum_copper AS "minimumCopper", median_copper AS "medianCopper",
-                   supply, observed_at AS "observedAt", retrieved_at AS "retrievedAt",
-                   provenance, region, ruleset, faction
-            FROM market_snapshot
-            WHERE item_id = ?
-            ORDER BY observed_at DESC LIMIT 1
-            """, internalItemId);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+            SELECT snapshot.minimum_copper AS "minimumCopper",
+                   snapshot.median_copper AS "medianCopper",
+                   snapshot.quantity_weighted_median_copper AS "quantityWeightedMedianCopper",
+                   CASE
+                     WHEN snapshot.id IS NULL THEN 0::BIGINT
+                     WHEN snapshot.supply_complete THEN snapshot.supply
+                     ELSE NULL
+                   END AS supply,
+                   CASE WHEN snapshot.id IS NULL THEN 0::BIGINT
+                        ELSE snapshot.listing_count END AS "listingCount",
+                   CASE WHEN snapshot.maximum_verified
+                        THEN snapshot.maximum_copper ELSE NULL END AS "maximumCopper",
+                   COALESCE(snapshot.maximum_verified, FALSE) AS "maximumVerified",
+                   COALESCE(snapshot.provenance, publication.provenance) AS provenance,
+                   ? AS region, ? AS ruleset, ? AS faction,
+                   publication.observed_at AS "observedAt",
+                   publication.retrieved_at AS "retrievedAt",
+                   publication.published_at AS "publishedAt",
+                   publication.listing_records_supported AS "listingRecordsSupported",
+                   COALESCE(snapshot.median_method, 'UNKNOWN') AS "medianMethod",
+                   CASE WHEN snapshot.id IS NULL THEN TRUE
+                        ELSE snapshot.supply_complete END AS "supplyComplete"
+            FROM market_current_publication current
+            JOIN market_publication publication
+              ON publication.id = current.publication_id
+            LEFT JOIN market_snapshot snapshot
+              ON snapshot.publication_id = publication.id AND snapshot.item_id = ?
+            WHERE current.market_key = ?
+              AND (snapshot.id IS NOT NULL
+                   OR (publication.coverage_complete
+                       AND publication.listing_records_supported))
+            LIMIT 1
+            """, market.region(), market.ruleset(), market.faction(), internalItemId, market.key());
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        normalizeTimestamps(rows.get(0), "observedAt", "retrievedAt", "publishedAt");
+        return Optional.of(rows.get(0));
     }
 
     @Override
-    public List<Map<String, Object>> history(long internalItemId) {
-        return jdbc.queryForList("""
+    public List<Map<String, Object>> history(long internalItemId, MarketScope market) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
             SELECT observed_at AS "observedAt", minimum_copper AS "minimumCopper",
-                   median_copper AS "medianCopper", maximum_copper AS "maximumCopper",
-                   supply, provenance
+                   median_copper AS "medianCopper",
+                   quantity_weighted_median_copper AS "quantityWeightedMedianCopper",
+                   listing_count AS "listingCount",
+                   CASE WHEN maximum_verified THEN maximum_copper ELSE NULL END AS "maximumCopper",
+                   maximum_verified AS "maximumVerified",
+                   CASE WHEN supply_complete THEN supply ELSE NULL END AS supply,
+                   supply_complete AS "supplyComplete",
+                   median_method AS "medianMethod", provenance, retrieved_at AS "retrievedAt"
             FROM market_history
-            WHERE item_id = ?
+            WHERE item_id = ? AND region = ? AND ruleset = ? AND faction = ?
+              AND observed_at >= CURRENT_TIMESTAMP - INTERVAL '7 days'
             ORDER BY observed_at DESC
             LIMIT 168
-            """, internalItemId);
+            """, internalItemId, market.region(), market.ruleset(), market.faction());
+        rows.forEach(row -> normalizeTimestamps(row, "observedAt", "retrievedAt"));
+        return rows;
     }
 
     @Override
-    public List<Map<String, Object>> watchlist() {
-        return jdbc.queryForList("""
+    public List<Map<String, Object>> listings(
+            long internalItemId, MarketScope market, int limit, int offset) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+            SELECT listing.provider_listing_id AS "providerListingId",
+                   listing.unit_price_copper AS "unitPriceCopper",
+                   listing.available_quantity AS "availableQuantity",
+                   listing.time_left AS "timeLeft", listing.provider,
+                   listing.provenance, publication.observed_at AS "observedAt",
+                   publication.retrieved_at AS "retrievedAt",
+                   publication.published_at AS "publishedAt"
+            FROM market_current_publication current
+            JOIN market_publication publication
+              ON publication.id = current.publication_id
+            JOIN market_listing listing
+              ON listing.publication_id = publication.id
+            WHERE current.market_key = ? AND listing.item_id = ?
+            ORDER BY listing.unit_price_copper, listing.id
+            LIMIT ? OFFSET ?
+            """, market.key(), internalItemId, limit, offset);
+        rows.forEach(row ->
+                normalizeTimestamps(row, "observedAt", "retrievedAt", "publishedAt"));
+        return rows;
+    }
+
+    @Override
+    public List<Map<String, Object>> watchlist(MarketScope market) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
             SELECT w.item_id AS "internalItemId",
-                   s.minimum_copper AS "minimumCopper", s.median_copper AS "medianCopper",
-                   s.observed_at AS "observedAt", s.retrieved_at AS "retrievedAt",
-                   s.provenance
+                   s.minimum_copper AS "minimumCopper",
+                   s.median_copper AS "medianCopper",
+                   s.quantity_weighted_median_copper AS "quantityWeightedMedianCopper",
+                   CASE
+                     WHEN s.id IS NULL AND publication.coverage_complete
+                          AND publication.listing_records_supported THEN 0::BIGINT
+                     WHEN s.supply_complete THEN s.supply
+                     ELSE NULL
+                   END AS supply,
+                   CASE WHEN s.id IS NULL AND publication.coverage_complete
+                             AND publication.listing_records_supported THEN 0::BIGINT
+                        ELSE s.listing_count END AS "listingCount",
+                   CASE WHEN s.maximum_verified THEN s.maximum_copper ELSE NULL END AS "maximumCopper",
+                   COALESCE(s.maximum_verified, FALSE) AS "maximumVerified",
+                   COALESCE(publication.observed_at, s.observed_at) AS "observedAt",
+                   COALESCE(publication.retrieved_at, s.retrieved_at) AS "retrievedAt",
+                   publication.published_at AS "publishedAt",
+                   publication.listing_records_supported AS "listingRecordsSupported",
+                   CASE WHEN s.id IS NULL AND publication.coverage_complete
+                             AND publication.listing_records_supported THEN TRUE
+                        ELSE s.supply_complete END AS "supplyComplete",
+                   COALESCE(s.provenance, publication.provenance) AS provenance
             FROM market_watchlist w
-            LEFT JOIN LATERAL (
-                SELECT * FROM market_snapshot s
-                WHERE s.item_id = w.item_id
-                ORDER BY observed_at DESC LIMIT 1
-            ) s ON TRUE
-            """);
+            LEFT JOIN market_current_publication current
+              ON current.market_key = ?
+            LEFT JOIN market_publication publication
+              ON publication.id = current.publication_id
+            LEFT JOIN market_snapshot s
+              ON s.publication_id = publication.id AND s.item_id = w.item_id
+            """, market.key());
+        rows.forEach(row ->
+                normalizeTimestamps(row, "observedAt", "retrievedAt", "publishedAt"));
+        return rows;
     }
 
     @Override
@@ -68,5 +159,22 @@ public class JdbcMarketRepository implements MarketRepository {
     @Override
     public void removeWatchlist(long internalItemId) {
         jdbc.update("DELETE FROM market_watchlist WHERE item_id = ?", internalItemId);
+    }
+
+    private static void normalizeTimestamps(Map<String, Object> entry, String... fields) {
+        for (String field : fields) {
+            Object value = entry.get(field);
+            if (value == null || value instanceof Instant) {
+                continue;
+            }
+            if (value instanceof Timestamp timestamp) {
+                entry.put(field, timestamp.toInstant());
+            } else if (value instanceof OffsetDateTime dateTime) {
+                entry.put(field, dateTime.toInstant());
+            } else {
+                throw new IllegalStateException(
+                        "Unexpected database timestamp type for market field " + field + ".");
+            }
+        }
     }
 }

@@ -1,0 +1,366 @@
+package com.wowcompanion.market.persistence;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import com.wowcompanion.market.application.MarketCurrentPublicationPort;
+import com.wowcompanion.market.application.MarketHistoryPublication;
+import com.wowcompanion.market.application.MarketScope;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class JdbcMarketPublicationRepository implements MarketPublicationRepository {
+    private final JdbcTemplate jdbc;
+
+    public JdbcMarketPublicationRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    @Override
+    public void stageListings(UUID executionId, MarketScope market, List<ResolvedListing> listings) {
+        if (listings.isEmpty()) {
+            return;
+        }
+        jdbc.batchUpdate("""
+            INSERT INTO market_listing_stage
+                (execution_id, market_key, item_id, provider, provider_listing_id,
+                 unit_price_copper, available_quantity, time_left, provenance)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, listings, listings.size(), (statement, listing) -> {
+            statement.setObject(1, executionId);
+            statement.setString(2, market.key());
+            statement.setLong(3, listing.itemId());
+            statement.setString(4, listing.provider());
+            statement.setString(5, listing.providerListingId());
+            statement.setLong(6, listing.unitPriceCopper());
+            if (listing.availableQuantity() == null) {
+                statement.setNull(7, java.sql.Types.BIGINT);
+            } else {
+                statement.setLong(7, listing.availableQuantity());
+            }
+            statement.setString(8, listing.timeLeft());
+            statement.setString(9, listing.provenance());
+        });
+    }
+
+    @Override
+    public void stageAggregates(
+            UUID executionId, MarketScope market, Instant observedAt, List<ResolvedAggregate> aggregates) {
+        if (aggregates.isEmpty()) {
+            return;
+        }
+        jdbc.batchUpdate("""
+            INSERT INTO market_snapshot_stage
+                (execution_id, market_key, item_id, observed_at, minimum_copper,
+                 listing_weighted_median_copper, quantity_weighted_median_copper,
+                 maximum_copper, maximum_verified, listing_count, total_supply,
+                 supply_complete, coverage_complete, median_method, provenance)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, aggregates, aggregates.size(), (statement, aggregate) -> {
+            statement.setObject(1, executionId);
+            statement.setString(2, market.key());
+            statement.setLong(3, aggregate.itemId());
+            statement.setTimestamp(4, timestamp(observedAt));
+            setLong(statement, 5, aggregate.minimumUnitPriceCopper());
+            setLong(statement, 6, aggregate.listingWeightedMedianCopper());
+            setLong(statement, 7, aggregate.quantityWeightedMedianCopper());
+            setLong(statement, 8, aggregate.verifiedMaximumUnitPriceCopper());
+            statement.setBoolean(9, aggregate.verifiedMaximumUnitPriceCopper() != null);
+            setLong(statement, 10, aggregate.listingCount());
+            setLong(statement, 11, aggregate.totalSupply());
+            statement.setBoolean(12, aggregate.supplyComplete());
+            statement.setBoolean(13, aggregate.itemCoverageComplete());
+            statement.setString(14, aggregate.medianMethod());
+            statement.setString(15, aggregate.provenance());
+        });
+    }
+
+    @Override
+    public long stagedRowCount(UUID executionId) {
+        return jdbc.queryForObject("""
+                SELECT (SELECT count(*) FROM market_listing_stage WHERE execution_id = ?)
+                     + (SELECT count(*) FROM market_snapshot_stage WHERE execution_id = ?)
+                """, Long.class, executionId, executionId);
+    }
+
+    @Override
+    public MarketCurrentPublicationPort.PublicationResult publish(
+            MarketCurrentPublicationPort.CurrentBatch batch) {
+        String marketKey = batch.market().key();
+        Optional<MarketCurrentPublicationPort.CurrentPublicationMetadata> current =
+                currentPublicationForUpdate(batch.market());
+
+        if (current.isPresent()) {
+            MarketCurrentPublicationPort.CurrentPublicationMetadata previous = current.get();
+            if (batch.sourceObservedAt().isBefore(previous.observedAt())) {
+                throw new OutOfOrderMarketDataException();
+            }
+            if (batch.sourceObservedAt().equals(previous.observedAt())) {
+                if (!batch.contentFingerprint().equals(previous.contentFingerprint())) {
+                    throw new ConflictingMarketObservationException();
+                }
+                return new MarketCurrentPublicationPort.PublicationResult(
+                        previous.publicationId(), previous.publishedAt(), false, false);
+            }
+            if (batch.contentFingerprint().equals(previous.contentFingerprint())) {
+                Instant publishedAt = jdbc.queryForObject("""
+                    UPDATE market_publication
+                    SET execution_id = ?, observed_at = ?, retrieved_at = ?,
+                        published_at = clock_timestamp(), source_cached = ?
+                    WHERE id = ?
+                    RETURNING published_at
+                    """, (rs, rowNum) -> rs.getTimestamp(1).toInstant(),
+                        batch.executionId(), timestamp(batch.sourceObservedAt()), timestamp(batch.retrievedAt()),
+                        batch.cached(), previous.publicationId());
+                return new MarketCurrentPublicationPort.PublicationResult(
+                        previous.publicationId(), publishedAt, false, true);
+            }
+        }
+
+        MarketTotals totals = totals(batch);
+        UUID publicationId = UUID.randomUUID();
+        Instant publishedAt = jdbc.queryForObject("""
+            INSERT INTO market_publication
+                (id, execution_id, market_key, observed_at, retrieved_at,
+                 published_at, content_fingerprint, source_cached, provenance,
+                 coverage_complete, listing_records_supported, listing_count,
+                 total_supply, supply_complete)
+            VALUES (?, ?, ?, ?, ?, clock_timestamp(), ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING published_at
+            """, (rs, rowNum) -> rs.getTimestamp(1).toInstant(),
+                publicationId, batch.executionId(), marketKey, timestamp(batch.sourceObservedAt()),
+                timestamp(batch.retrievedAt()), batch.contentFingerprint(), batch.cached(),
+                batch.provenance(), batch.coverageComplete(), batch.listingRecordsSupported(),
+                totals.listingCount(), totals.totalSupply(), totals.supplyComplete());
+
+        jdbc.update("""
+            INSERT INTO market_listing
+                (market_key, publication_id, item_id, provider, provider_listing_id,
+                 unit_price_copper, available_quantity, time_left, provenance)
+            SELECT market_key, ?, item_id, provider, provider_listing_id,
+                   unit_price_copper, available_quantity, time_left, provenance
+            FROM market_listing_stage
+            WHERE execution_id = ? AND market_key = ?
+            """, publicationId, batch.executionId(), marketKey);
+
+        jdbc.update("""
+            INSERT INTO market_snapshot
+                (item_id, region, ruleset, faction, observed_at, retrieved_at,
+                 minimum_copper, median_copper, supply, provenance, listing_count,
+                 quantity_weighted_median_copper, maximum_copper, median_method,
+                 supply_complete, maximum_verified, publication_id)
+            SELECT item_id, ?, ?, ?, observed_at, ?, minimum_copper,
+                   listing_weighted_median_copper, total_supply, provenance,
+                   listing_count, quantity_weighted_median_copper, maximum_copper,
+                   median_method, supply_complete, maximum_verified, ?
+            FROM market_snapshot_stage
+            WHERE execution_id = ? AND market_key = ?
+            """, batch.market().region(), batch.market().ruleset(), batch.market().faction(),
+                timestamp(batch.retrievedAt()), publicationId, batch.executionId(), marketKey);
+
+        UUID previousPublication = current.map(
+                MarketCurrentPublicationPort.CurrentPublicationMetadata::publicationId).orElse(null);
+        int pointerChanges = jdbc.update("""
+            INSERT INTO market_current_publication (market_key, publication_id, changed_at)
+            VALUES (?, ?, clock_timestamp())
+            ON CONFLICT (market_key) DO UPDATE
+              SET publication_id = EXCLUDED.publication_id,
+                  changed_at = EXCLUDED.changed_at
+            """, marketKey, publicationId);
+        if (pointerChanges != 1) {
+            throw new IllegalStateException("Current market publication pointer was not updated.");
+        }
+
+        if (previousPublication != null) {
+            jdbc.update("DELETE FROM market_snapshot WHERE publication_id = ?", previousPublication);
+            jdbc.update("DELETE FROM market_publication WHERE id = ?", previousPublication);
+        }
+        discardStaging(batch.executionId());
+
+        return new MarketCurrentPublicationPort.PublicationResult(publicationId, publishedAt, true, true);
+    }
+
+    @Override
+    public Optional<MarketCurrentPublicationPort.CurrentPublicationMetadata> currentPublication(
+            MarketScope market) {
+        return readCurrentPublication(market, false);
+    }
+
+    @Override
+    public void discardStaging(UUID executionId) {
+        jdbc.update("DELETE FROM market_listing_stage WHERE execution_id = ?", executionId);
+        jdbc.update("DELETE FROM market_snapshot_stage WHERE execution_id = ?", executionId);
+    }
+
+    @Override
+    public int publishHistory(
+            MarketHistoryPublication.Batch batch,
+            List<ResolvedObservation> observations) {
+        for (int start = 0; start < observations.size(); start += 100) {
+            List<ResolvedObservation> slice = observations.subList(
+                    start, Math.min(start + 100, observations.size()));
+            String values = String.join(",", java.util.Collections.nCopies(slice.size(), "(?, ?, ?, ?, ?)"));
+            String query = """
+                SELECT count(*)
+                FROM market_history history
+                JOIN (VALUES %s) AS input(item_id, region, ruleset, faction, observed_at)
+                  ON input.item_id = history.item_id
+                 AND input.region = history.region
+                 AND input.ruleset = history.ruleset
+                 AND input.faction = history.faction
+                 AND input.observed_at = history.observed_at
+                WHERE history.source_provider IS DISTINCT FROM ?
+                """.formatted(values);
+            Object[] args = historyConflictArgs(batch, slice);
+            long conflictCount = jdbc.queryForObject(query, Long.class, args);
+            if (conflictCount > 0) {
+                throw new ConflictingHistoryObservationException();
+            }
+        }
+
+        int[][] counts = observations.isEmpty() ? new int[0][] : jdbc.batchUpdate("""
+            INSERT INTO market_history
+                (item_id, region, ruleset, faction, observed_at, minimum_copper,
+                 median_copper, maximum_copper, supply, provenance,
+                 listing_count, quantity_weighted_median_copper, median_method,
+                 supply_complete, maximum_verified, source_provider, retrieved_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (item_id, region, ruleset, faction, observed_at) DO UPDATE
+              SET minimum_copper = EXCLUDED.minimum_copper,
+                  median_copper = EXCLUDED.median_copper,
+                  maximum_copper = EXCLUDED.maximum_copper,
+                  supply = EXCLUDED.supply,
+                  provenance = EXCLUDED.provenance,
+                  listing_count = EXCLUDED.listing_count,
+                  quantity_weighted_median_copper = EXCLUDED.quantity_weighted_median_copper,
+                  median_method = EXCLUDED.median_method,
+                  supply_complete = EXCLUDED.supply_complete,
+                  maximum_verified = EXCLUDED.maximum_verified,
+                  retrieved_at = EXCLUDED.retrieved_at
+            WHERE market_history.source_provider = EXCLUDED.source_provider
+            """, observations, Math.min(100, observations.size()), (statement, observation) -> {
+            statement.setLong(1, observation.itemId());
+            statement.setString(2, batch.market().region());
+            statement.setString(3, batch.market().ruleset());
+            statement.setString(4, batch.market().faction());
+            statement.setTimestamp(5, timestamp(observation.observedAt()));
+            setLong(statement, 6, observation.minimumUnitPriceCopper());
+            setLong(statement, 7, observation.listingWeightedMedianCopper());
+            setLong(statement, 8, observation.verifiedMaximumUnitPriceCopper());
+            setLong(statement, 9, observation.totalSupply());
+            statement.setString(10, observation.provenance());
+            setLong(statement, 11, observation.listingCount());
+            setLong(statement, 12, observation.quantityWeightedMedianCopper());
+            statement.setString(13, observation.medianMethod());
+            statement.setBoolean(14, observation.supplyComplete());
+            statement.setBoolean(15, observation.verifiedMaximumUnitPriceCopper() != null);
+            statement.setString(16, batch.provider());
+            statement.setTimestamp(17, timestamp(batch.retrievedAt()));
+        });
+        jdbc.update("""
+            DELETE FROM market_history
+            WHERE source_provider = ? AND observed_at < ?
+            """, batch.provider(), timestamp(batch.retainFrom()));
+        return java.util.Arrays.stream(counts)
+                .flatMapToInt(java.util.Arrays::stream)
+                .sum();
+    }
+
+    private Optional<MarketCurrentPublicationPort.CurrentPublicationMetadata> currentPublicationForUpdate(
+            MarketScope market) {
+        return readCurrentPublication(market, true);
+    }
+
+    private Optional<MarketCurrentPublicationPort.CurrentPublicationMetadata> readCurrentPublication(
+            MarketScope market, boolean forUpdate) {
+        String lockClause = forUpdate ? " FOR UPDATE" : "";
+        return jdbc.query("""
+            SELECT publication.id, publication.observed_at, publication.retrieved_at,
+                   publication.published_at, publication.content_fingerprint
+            FROM market_current_publication current
+            JOIN market_publication publication ON publication.id = current.publication_id
+            WHERE current.market_key = ?
+            """ + lockClause, rs -> rs.next()
+                ? Optional.of(new MarketCurrentPublicationPort.CurrentPublicationMetadata(
+                        rs.getObject("id", UUID.class),
+                        rs.getTimestamp("observed_at").toInstant(),
+                        rs.getTimestamp("retrieved_at").toInstant(),
+                        rs.getTimestamp("published_at").toInstant(),
+                        rs.getString("content_fingerprint")))
+                : Optional.empty(), market.key());
+    }
+
+    private MarketTotals totals(MarketCurrentPublicationPort.CurrentBatch batch) {
+        if (batch.listingRecordsSupported()) {
+            return jdbc.queryForObject("""
+                SELECT count(*)::BIGINT,
+                       CASE WHEN count(*) = 0 THEN ?::BIGINT
+                            WHEN count(available_quantity) = count(*) THEN sum(available_quantity)
+                            ELSE NULL END,
+                       CASE WHEN count(*) = 0 THEN ?
+                            ELSE count(available_quantity) = count(*) END
+                FROM market_listing_stage
+                WHERE execution_id = ? AND market_key = ?
+                """, (rs, rowNum) -> new MarketTotals(
+                        rs.getLong(1), nullableLong(rs, 2), rs.getBoolean(3)),
+                    batch.coverageComplete() ? 0L : null,
+                    batch.coverageComplete(), batch.executionId(), batch.market().key());
+        }
+        return jdbc.queryForObject("""
+            SELECT CASE WHEN count(*) = 0 AND ? THEN 0
+                        WHEN count(*) = count(listing_count) THEN sum(listing_count)
+                        ELSE NULL END,
+                   CASE WHEN count(*) = 0 AND ? THEN 0
+                        WHEN count(*) = count(total_supply)
+                         AND bool_and(supply_complete) THEN sum(total_supply)
+                        ELSE NULL END,
+                   CASE WHEN count(*) = 0 THEN ?
+                        ELSE count(*) = count(total_supply) AND bool_and(supply_complete) END
+            FROM market_snapshot_stage
+            WHERE execution_id = ? AND market_key = ?
+            """, (rs, rowNum) -> new MarketTotals(
+                    nullableLong(rs, 1), nullableLong(rs, 2), rs.getBoolean(3)),
+                batch.coverageComplete(), batch.coverageComplete(),
+                batch.coverageComplete(), batch.executionId(), batch.market().key());
+    }
+
+    private static Object[] historyConflictArgs(
+            MarketHistoryPublication.Batch batch, List<ResolvedObservation> observations) {
+        Object[] args = new Object[observations.size() * 5 + 1];
+        int index = 0;
+        for (ResolvedObservation observation : observations) {
+            args[index++] = observation.itemId();
+            args[index++] = batch.market().region();
+            args[index++] = batch.market().ruleset();
+            args[index++] = batch.market().faction();
+            args[index++] = Timestamp.from(observation.observedAt());
+        }
+        args[index] = batch.provider();
+        return args;
+    }
+
+    private static void setLong(java.sql.PreparedStatement statement, int index, Long value)
+            throws java.sql.SQLException {
+        if (value == null) {
+            statement.setNull(index, java.sql.Types.BIGINT);
+        } else {
+            statement.setLong(index, value);
+        }
+    }
+
+    private static Timestamp timestamp(Instant instant) {
+        return instant == null ? null : Timestamp.from(instant);
+    }
+
+    private static Long nullableLong(java.sql.ResultSet resultSet, int index)
+            throws java.sql.SQLException {
+        long value = resultSet.getLong(index);
+        return resultSet.wasNull() ? null : value;
+    }
+
+    private record MarketTotals(Long listingCount, Long totalSupply, boolean supplyComplete) {}
+}

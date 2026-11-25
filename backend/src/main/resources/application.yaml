@@ -12,6 +12,26 @@ spring:
   flyway:
     enabled: true
 app:
+  synchronization:
+    worker-count: 3
+    scheduling:
+      enabled: false
+    queue-timeout-seconds: 300
+    scheduled-interval-hours: 24
+    maximum-attempts: 4
+    maximum-execution-hours: 24
+    retry-base-millis: 1000
+    retry-maximum-millis: 60000
+    market-publication-interval-minutes: 15
+    batch:
+      maximum-records: 100000
+      maximum-estimated-bytes: 33554432
+    market:
+      maximum-stage-rows: 200000
+    default-market:
+      region: ${app.market.region:US}
+      ruleset: ${app.market.ruleset:Normal}
+      faction: ${app.market.faction:Alliance}
   security:
     development-proxy-origins:
       - http://localhost:4200

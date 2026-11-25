@@ -1,13 +1,29 @@
 package com.wowcompanion.synchronization.persistence;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
-import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
+import com.wowcompanion.synchronization.domain.SyncExecutionStatus;
+import com.wowcompanion.synchronization.domain.SyncTriggerType;
+import com.wowcompanion.synchronization.domain.SyncWorkflow;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class JdbcSyncRepository implements SyncRepository {
+    private static final String EXECUTION_SELECT = """
+            SELECT e.*, w.content_fingerprint AS previous_fingerprint
+            FROM sync_execution e
+            LEFT JOIN sync_workflow w
+              ON w.workflow = e.workflow AND w.dataset_key = e.dataset_key
+            """;
+
     private final JdbcTemplate jdbc;
 
     public JdbcSyncRepository(JdbcTemplate jdbc) {
@@ -15,21 +31,763 @@ public class JdbcSyncRepository implements SyncRepository {
     }
 
     @Override
-    public List<Map<String, Object>> status() {
-        return jdbc.queryForList("""
-            SELECT workflow, status, last_attempt_at AS "lastAttemptAt",
-                   last_success_at AS "lastSuccessAt", observed_at AS "observedAt",
-                   next_eligible_at AS "nextEligibleAt", failure_reason AS "failureReason"
-            FROM sync_workflow ORDER BY workflow
-            """);
+    public void createExecution(Execution execution) {
+        jdbc.update("""
+                INSERT INTO sync_execution (
+                    id, workflow, dataset_key, trigger_type, provider, correlation_id,
+                    status, phase, progress_current, progress_total, queued_at,
+                    queue_deadline_at, execution_deadline_at, started_at, completed_at, next_attempt_at,
+                    source_observed_at, retrieved_at, published_at, source_cached,
+                    content_fingerprint, failure_code, failure_reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                execution.id(),
+                execution.workflow().key(),
+                execution.datasetKey(),
+                execution.triggerType().name(),
+                execution.provider(),
+                execution.correlationId(),
+                execution.status().name(),
+                execution.phase(),
+                execution.progressCurrent(),
+                execution.progressTotal(),
+                timestamp(execution.queuedAt()),
+                timestamp(execution.queueDeadlineAt()),
+                timestamp(execution.executionDeadlineAt()),
+                timestamp(execution.startedAt()),
+                timestamp(execution.completedAt()),
+                timestamp(execution.nextAttemptAt()),
+                timestamp(execution.sourceObservedAt()),
+                timestamp(execution.retrievedAt()),
+                timestamp(execution.publishedAt()),
+                execution.cached(),
+                execution.contentFingerprint(),
+                execution.failureCode(),
+                execution.failureReason());
+        if (execution.status() == SyncExecutionStatus.BLOCKED) {
+            updateWorkflow(
+                    execution.workflow(),
+                    execution.datasetKey(),
+                    execution.status().name(),
+                    execution.queuedAt(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    execution.failureReason(),
+                    null,
+                    false);
+        }
     }
 
     @Override
-    public List<Map<String, Object>> attempts() {
-        return jdbc.queryForList("""
-            SELECT workflow, started_at AS "startedAt", completed_at AS "completedAt",
-                   status, failure_reason AS "failureReason"
-            FROM sync_attempt ORDER BY started_at DESC LIMIT 100
-            """);
+    public Optional<Execution> activeExecution(SyncWorkflow workflow, String datasetKey) {
+        return jdbc.query(
+                        EXECUTION_SELECT + """
+                                WHERE e.workflow = ? AND e.dataset_key = ?
+                                  AND e.status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT')
+                                ORDER BY e.queued_at
+                                LIMIT 1
+                                """,
+                        EXECUTION_ROW,
+                        workflow.key(),
+                        datasetKey)
+                .stream()
+                .findFirst();
+    }
+
+    @Override
+    public Optional<Execution> execution(UUID executionId) {
+        return jdbc.query(
+                        EXECUTION_SELECT + " WHERE e.id = ?",
+                        EXECUTION_ROW,
+                        executionId)
+                .stream()
+                .findFirst();
+    }
+
+    @Override
+    public List<Execution> recentExecutions(
+            SyncWorkflow workflow, String datasetKey, int limit, int offset) {
+        return jdbc.query(
+                EXECUTION_SELECT + """
+                        WHERE (CAST(? AS VARCHAR) IS NULL OR e.workflow = ?)
+                          AND (CAST(? AS VARCHAR) IS NULL OR e.dataset_key = ?)
+                        ORDER BY e.queued_at DESC, e.id DESC
+                        LIMIT ? OFFSET ?
+                        """,
+                EXECUTION_ROW,
+                workflow == null ? null : workflow.key(),
+                workflow == null ? null : workflow.key(),
+                datasetKey,
+                datasetKey,
+                limit,
+                offset);
+    }
+
+    @Override
+    public List<Execution> queuedExecutions(Instant now, int limit) {
+        return jdbc.query(
+                EXECUTION_SELECT + """
+                        WHERE e.status = 'QUEUED'
+                           OR (e.status = 'RETRY_WAIT' AND e.next_attempt_at <= ?
+                               AND e.execution_deadline_at > ?)
+                        ORDER BY e.queued_at, e.id
+                        LIMIT ?
+                        """,
+                EXECUTION_ROW,
+                timestamp(now),
+                timestamp(now),
+                limit);
+    }
+
+    @Override
+    public boolean markRunning(UUID executionId, Instant now) {
+        return jdbc.update("""
+                UPDATE sync_execution
+                SET status = 'RUNNING',
+                    phase = 'FETCHING',
+                    started_at = COALESCE(started_at, ?),
+                    next_attempt_at = NULL,
+                    failure_code = NULL,
+                    failure_reason = NULL
+                WHERE id = ?
+                  AND (
+                    status = 'QUEUED'
+                    OR (status = 'RETRY_WAIT' AND next_attempt_at <= ?
+                        AND execution_deadline_at > ?)
+                  )
+                """, timestamp(now), executionId, timestamp(now), timestamp(now)) == 1;
+    }
+
+    @Override
+    public void recordDispatchRejected(UUID executionId) {
+        jdbc.update("""
+                UPDATE sync_execution
+                SET failure_code = 'EXECUTOR_CAPACITY',
+                    failure_reason = 'Synchronization is waiting for available worker capacity.'
+                WHERE id = ? AND status IN ('QUEUED', 'RETRY_WAIT')
+                """, executionId);
+    }
+
+    @Override
+    public int expireQueued(Instant now) {
+        int changed = jdbc.update("""
+                UPDATE sync_execution
+                SET status = 'QUEUE_EXPIRED',
+                    phase = 'COMPLETE',
+                    completed_at = ?,
+                    failure_code = 'QUEUE_DEADLINE_EXCEEDED',
+                    failure_reason = 'Synchronization could not be dispatched before its queue deadline.'
+                WHERE status = 'QUEUED' AND queue_deadline_at <= ?
+                """, timestamp(now), timestamp(now));
+        if (changed > 0) {
+            jdbc.update("""
+                    UPDATE sync_workflow w
+                    SET status = 'QUEUE_EXPIRED',
+                        last_attempt_at = ?,
+                        failure_reason = 'Synchronization could not be dispatched before its queue deadline.'
+                    WHERE EXISTS (
+                        SELECT 1 FROM sync_execution e
+                        WHERE e.workflow = w.workflow AND e.dataset_key = w.dataset_key
+                          AND e.status = 'QUEUE_EXPIRED' AND e.completed_at = ?
+                    )
+                    """, timestamp(now), timestamp(now));
+        }
+        return changed;
+    }
+
+    @Override
+    public int expireRetryWaits(Instant now) {
+        List<Execution> expired = jdbc.query(
+                EXECUTION_SELECT + """
+                        WHERE e.status = 'RETRY_WAIT' AND e.execution_deadline_at <= ?
+                        """,
+                EXECUTION_ROW,
+                timestamp(now));
+        int changed = 0;
+        for (Execution execution : expired) {
+            int updated = jdbc.update("""
+                    UPDATE sync_execution
+                    SET status = 'FAILED_RETRY_EXHAUSTED',
+                        phase = 'COMPLETE',
+                        completed_at = ?,
+                        next_attempt_at = NULL,
+                        failure_code = 'EXECUTION_DEADLINE_EXCEEDED',
+                        failure_reason = 'The synchronization retry window expired before another attempt started.'
+                    WHERE id = ? AND status = 'RETRY_WAIT'
+                    """, timestamp(now), execution.id());
+            if (updated == 1) {
+                changed++;
+                updateWorkflow(
+                        execution.workflow(),
+                        execution.datasetKey(),
+                        SyncExecutionStatus.FAILED_RETRY_EXHAUSTED.name(),
+                        now,
+                        null,
+                        null,
+                        null,
+                        null,
+                        "The synchronization retry window expired before another attempt started.",
+                        execution.previousFingerprint(),
+                        false);
+            }
+        }
+        return changed;
+    }
+
+    @Override
+    public List<Execution> interruptRunning(Instant now) {
+        List<Execution> running = jdbc.query(
+                EXECUTION_SELECT + " WHERE e.status = 'RUNNING'", EXECUTION_ROW);
+        if (running.isEmpty()) {
+            return running;
+        }
+        for (Execution execution : running) {
+            int changed = jdbc.update("""
+                    UPDATE sync_execution
+                    SET status = 'INTERRUPTED',
+                        phase = 'COMPLETE',
+                        completed_at = ?,
+                        failure_code = 'PROCESS_RESTARTED',
+                        failure_reason = 'The application stopped before this synchronization completed.'
+                    WHERE id = ? AND status = 'RUNNING'
+                    """, timestamp(now), execution.id());
+            if (changed == 1) {
+                updateWorkflow(
+                        execution.workflow(),
+                        execution.datasetKey(),
+                        SyncExecutionStatus.INTERRUPTED.name(),
+                        now,
+                        null,
+                        null,
+                        null,
+                        null,
+                        "The application stopped before this synchronization completed.",
+                        execution.previousFingerprint(),
+                        false);
+            }
+        }
+        return running;
+    }
+
+    @Override
+    public int nextAttemptNumber(UUID executionId) {
+        Integer number = jdbc.queryForObject("""
+                SELECT COALESCE(MAX(attempt_number), 0) + 1
+                FROM sync_attempt
+                WHERE execution_id = ?
+                """, Integer.class, executionId);
+        return number == null ? 1 : number;
+    }
+
+    @Override
+    public void startProviderAttempt(
+            UUID executionId, int attemptNumber, String provider, Instant startedAt) {
+        Execution execution = execution(executionId)
+                .orElseThrow(() -> new IllegalStateException("Synchronization execution disappeared."));
+        jdbc.update("""
+                INSERT INTO sync_attempt (
+                    workflow, started_at, status, execution_id, attempt_number, provider
+                ) VALUES (?, ?, 'RUNNING', ?, ?, ?)
+                """,
+                execution.workflow().key(),
+                timestamp(startedAt),
+                executionId,
+                attemptNumber,
+                provider);
+        jdbc.update("""
+                UPDATE sync_execution
+                SET provider = ?, phase = 'FETCHING', progress_current = NULL, progress_total = NULL
+                WHERE id = ? AND status = 'RUNNING'
+                """, provider, executionId);
+        updateWorkflow(
+                execution.workflow(),
+                execution.datasetKey(),
+                SyncExecutionStatus.RUNNING.name(),
+                startedAt,
+                null,
+                null,
+                null,
+                null,
+                null,
+                execution.previousFingerprint(),
+                false);
+    }
+
+    @Override
+    public void finishProviderAttempt(
+            UUID executionId,
+            int attemptNumber,
+            Instant completedAt,
+            String status,
+            Instant retryAfterAt,
+            Instant sourceObservedAt,
+            Instant retrievedAt,
+            String failureCode,
+            String failureReason) {
+        jdbc.update("""
+                UPDATE sync_attempt
+                SET completed_at = ?,
+                    status = ?,
+                    retry_after_at = ?,
+                    source_observed_at = ?,
+                    retrieved_at = ?,
+                    failure_code = ?,
+                    safe_failure_reason = ?,
+                    failure_reason = ?
+                WHERE execution_id = ? AND attempt_number = ? AND status = 'RUNNING'
+                """,
+                timestamp(completedAt),
+                status,
+                timestamp(retryAfterAt),
+                timestamp(sourceObservedAt),
+                timestamp(retrievedAt),
+                failureCode,
+                failureReason,
+                failureReason,
+                executionId,
+                attemptNumber);
+    }
+
+    @Override
+    public void updateProgress(UUID executionId, String phase, Long current, Long total) {
+        jdbc.update("""
+                UPDATE sync_execution
+                SET phase = ?, progress_current = ?, progress_total = ?
+                WHERE id = ? AND status = 'RUNNING'
+                """, phase, current, total, executionId);
+    }
+
+    @Override
+    public void setRetryWait(
+            UUID executionId,
+            Instant retryScheduledAt,
+            Instant nextAttemptAt,
+            String failureCode,
+            String failureReason) {
+        Optional<Execution> maybeExecution = execution(executionId);
+        if (maybeExecution.isEmpty()) {
+            return;
+        }
+        Execution execution = maybeExecution.get();
+        int changed = jdbc.update("""
+                UPDATE sync_execution
+                SET status = 'RETRY_WAIT',
+                    phase = 'RETRY_WAIT',
+                    next_attempt_at = ?,
+                    failure_code = ?,
+                    failure_reason = ?
+                WHERE id = ? AND status = 'RUNNING'
+                """,
+                timestamp(nextAttemptAt), failureCode, failureReason, executionId);
+        if (changed != 1) {
+            return;
+        }
+        updateWorkflow(
+                execution.workflow(),
+                execution.datasetKey(),
+                SyncExecutionStatus.RETRY_WAIT.name(),
+                retryScheduledAt,
+                null,
+                null,
+                null,
+                nextAttemptAt,
+                failureReason,
+                execution.previousFingerprint(),
+                false);
+    }
+
+    @Override
+    public void finishExecution(
+            UUID executionId,
+            SyncExecutionStatus status,
+            Instant completedAt,
+            String failureCode,
+            String failureReason) {
+        if (!status.isTerminal()) {
+            throw new IllegalArgumentException("Only terminal execution statuses can finish a run.");
+        }
+        Optional<Execution> maybeExecution = execution(executionId);
+        if (maybeExecution.isEmpty()) {
+            return;
+        }
+        Execution execution = maybeExecution.get();
+        if (!execution.status().canTransitionTo(status)) {
+            throw new IllegalStateException("Illegal synchronization execution state transition.");
+        }
+        int changed = jdbc.update("""
+                UPDATE sync_execution
+                SET status = ?,
+                    phase = 'COMPLETE',
+                    completed_at = ?,
+                    next_attempt_at = NULL,
+                    failure_code = ?,
+                    failure_reason = ?
+                WHERE id = ? AND status IN ('RUNNING', 'RETRY_WAIT', 'QUEUED')
+                """,
+                status.name(),
+                timestamp(completedAt),
+                failureCode,
+                failureReason,
+                executionId);
+        if (changed != 1) {
+            return;
+        }
+        updateWorkflow(
+                execution.workflow(),
+                execution.datasetKey(),
+                status.name(),
+                completedAt,
+                null,
+                null,
+                null,
+                null,
+                failureReason,
+                execution.previousFingerprint(),
+                false);
+    }
+
+    @Override
+    public void finishSuccess(
+            UUID executionId,
+            Instant sourceObservedAt,
+            Instant retrievedAt,
+            Instant publishedAt,
+            String fingerprint,
+            boolean cached,
+            Instant nextEligibleAt) {
+        Execution execution = execution(executionId)
+                .orElseThrow(() -> new IllegalStateException("Synchronization execution disappeared."));
+        if (!execution.status().canTransitionTo(SyncExecutionStatus.SUCCEEDED)) {
+            throw new IllegalStateException("Illegal synchronization execution state transition.");
+        }
+        int changed = jdbc.update("""
+                UPDATE sync_execution
+                SET status = 'SUCCEEDED',
+                    phase = 'COMPLETE',
+                    completed_at = ?,
+                    next_attempt_at = NULL,
+                    source_observed_at = ?,
+                    retrieved_at = ?,
+                    published_at = ?,
+                    source_cached = ?,
+                    content_fingerprint = ?,
+                    failure_code = NULL,
+                    failure_reason = NULL
+                WHERE id = ? AND status = 'RUNNING'
+                """,
+                timestamp(publishedAt),
+                timestamp(sourceObservedAt),
+                timestamp(retrievedAt),
+                timestamp(publishedAt),
+                cached,
+                fingerprint,
+                executionId);
+        if (changed != 1) {
+            throw new IllegalStateException("Synchronization execution could not be completed successfully.");
+        }
+        updateWorkflow(
+                execution.workflow(),
+                execution.datasetKey(),
+                SyncExecutionStatus.SUCCEEDED.name(),
+                execution.startedAt(),
+                publishedAt,
+                sourceObservedAt,
+                retrievedAt,
+                publishedAt,
+                null,
+                fingerprint,
+                cached);
+        jdbc.update("""
+                UPDATE sync_workflow
+                SET next_eligible_at = ?, fixture_backed = FALSE
+                WHERE workflow = ? AND dataset_key = ?
+                """, timestamp(nextEligibleAt), execution.workflow().key(), execution.datasetKey());
+    }
+
+    @Override
+    public void finishUnchanged(
+            UUID executionId,
+            Instant sourceObservedAt,
+            Instant retrievedAt,
+            Instant completedAt,
+            String fingerprint,
+            boolean cached) {
+        Execution execution = execution(executionId)
+                .orElseThrow(() -> new IllegalStateException("Synchronization execution disappeared."));
+        if (!execution.status().canTransitionTo(SyncExecutionStatus.UNCHANGED)) {
+            throw new IllegalStateException("Illegal synchronization execution state transition.");
+        }
+        int changed = jdbc.update("""
+                UPDATE sync_execution
+                SET status = 'UNCHANGED',
+                    phase = 'COMPLETE',
+                    completed_at = ?,
+                    next_attempt_at = NULL,
+                    source_observed_at = ?,
+                    retrieved_at = ?,
+                    source_cached = ?,
+                    content_fingerprint = ?,
+                    failure_code = NULL,
+                    failure_reason = NULL
+                WHERE id = ? AND status = 'RUNNING'
+                """,
+                timestamp(completedAt),
+                timestamp(sourceObservedAt),
+                timestamp(retrievedAt),
+                cached,
+                fingerprint,
+                executionId);
+        if (changed != 1) {
+            throw new IllegalStateException("Synchronization execution could not be completed unchanged.");
+        }
+        jdbc.update("""
+                UPDATE sync_workflow
+                SET status = 'UNCHANGED',
+                    last_attempt_at = ?,
+                    last_retrieved_at = ?,
+                    failure_reason = NULL
+                WHERE workflow = ? AND dataset_key = ?
+                """,
+                timestamp(completedAt),
+                timestamp(retrievedAt),
+                execution.workflow().key(),
+                execution.datasetKey());
+    }
+
+    @Override
+    public void finishSuperseded(UUID executionId, Instant completedAt, String safeReason) {
+        finishExecution(
+                executionId,
+                SyncExecutionStatus.SUPERSEDED,
+                completedAt,
+                "SOURCE_OBSERVATION_OUT_OF_ORDER",
+                safeReason);
+    }
+
+    @Override
+    public List<WorkflowState> workflowStates() {
+        return jdbc.query("""
+                SELECT workflow, dataset_key, status, last_attempt_at, last_success_at,
+                       observed_at, last_retrieved_at, last_published_at, next_eligible_at,
+                       failure_reason, content_fingerprint, source_cached, fixture_backed
+                FROM sync_workflow
+                ORDER BY workflow, dataset_key
+                """,
+                (rs, rowNum) -> new WorkflowState(
+                        rs.getString("workflow"),
+                        rs.getString("dataset_key"),
+                        rs.getString("status"),
+                        instant(rs, "last_attempt_at"),
+                        instant(rs, "last_success_at"),
+                        instant(rs, "observed_at"),
+                        instant(rs, "last_retrieved_at"),
+                        instant(rs, "last_published_at"),
+                        instant(rs, "next_eligible_at"),
+                        rs.getString("failure_reason"),
+                        rs.getString("content_fingerprint"),
+                        rs.getBoolean("source_cached"),
+                        rs.getBoolean("fixture_backed")));
+    }
+
+    @Override
+    public Optional<WorkflowState> workflowState(SyncWorkflow workflow, String datasetKey) {
+        return jdbc.query("""
+                        SELECT workflow, dataset_key, status, last_attempt_at, last_success_at,
+                               observed_at, last_retrieved_at, last_published_at, next_eligible_at,
+                               failure_reason, content_fingerprint, source_cached, fixture_backed
+                        FROM sync_workflow
+                        WHERE workflow = ? AND dataset_key = ?
+                        """,
+                        (rs, rowNum) -> new WorkflowState(
+                                rs.getString("workflow"),
+                                rs.getString("dataset_key"),
+                                rs.getString("status"),
+                                instant(rs, "last_attempt_at"),
+                                instant(rs, "last_success_at"),
+                                instant(rs, "observed_at"),
+                                instant(rs, "last_retrieved_at"),
+                                instant(rs, "last_published_at"),
+                                instant(rs, "next_eligible_at"),
+                                rs.getString("failure_reason"),
+                                rs.getString("content_fingerprint"),
+                                rs.getBoolean("source_cached"),
+                                rs.getBoolean("fixture_backed")),
+                        workflow.key(),
+                        datasetKey)
+                .stream()
+                .findFirst();
+    }
+
+    @Override
+    public List<ProviderAttempt> recentProviderAttempts(int limit, int offset) {
+        return jdbc.query("""
+                SELECT id, execution_id, attempt_number, workflow, provider, started_at,
+                       completed_at, status, retry_after_at, source_observed_at, retrieved_at,
+                       failure_code, safe_failure_reason
+                FROM sync_attempt
+                WHERE execution_id IS NOT NULL
+                ORDER BY started_at DESC, id DESC
+                LIMIT ? OFFSET ?
+                """, ATTEMPT_ROW, limit, offset);
+    }
+
+    @Override
+    public List<ProviderAttempt> providerAttempts(UUID executionId) {
+        return jdbc.query("""
+                SELECT id, execution_id, attempt_number, workflow, provider, started_at,
+                       completed_at, status, retry_after_at, source_observed_at, retrieved_at,
+                       failure_code, safe_failure_reason
+                FROM sync_attempt
+                WHERE execution_id = ?
+                ORDER BY attempt_number
+                """, ATTEMPT_ROW, executionId);
+    }
+
+    @Override
+    public List<UUID> retentionCandidates(Instant now, int limit) {
+        if (now == null || limit < 1 || limit > 100) {
+            throw new IllegalArgumentException("Retention candidate queries require a timestamp and a limit from 1 to 100.");
+        }
+        return jdbc.query("""
+                SELECT e.id
+                FROM sync_execution e
+                WHERE e.retention_after IS NOT NULL
+                  AND e.retention_after <= ?
+                  AND e.status NOT IN ('QUEUED', 'RUNNING', 'RETRY_WAIT')
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM sync_execution newer
+                      WHERE newer.workflow = e.workflow
+                        AND newer.dataset_key = e.dataset_key
+                        AND (newer.queued_at > e.queued_at
+                             OR (newer.queued_at = e.queued_at AND newer.id > e.id))
+                  )
+                ORDER BY e.retention_after, e.queued_at, e.id
+                LIMIT ?
+                """,
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                timestamp(now),
+                limit);
+    }
+
+    @Override
+    public Optional<String> successfulFingerprint(SyncWorkflow workflow, String datasetKey) {
+        return jdbc.query("""
+                        SELECT content_fingerprint
+                        FROM sync_workflow
+                        WHERE workflow = ? AND dataset_key = ? AND fixture_backed = FALSE
+                        """,
+                        (rs, rowNum) -> rs.getString(1),
+                        workflow.key(),
+                        datasetKey)
+                .stream()
+                .filter(value -> value != null && !value.isBlank())
+                .findFirst();
+    }
+
+    private void updateWorkflow(
+            SyncWorkflow workflow,
+            String datasetKey,
+            String status,
+            Instant lastAttemptAt,
+            Instant lastSuccessAt,
+            Instant observedAt,
+            Instant retrievedAt,
+            Instant publishedAt,
+            String failureReason,
+            String fingerprint,
+            boolean cached) {
+        jdbc.update("""
+                INSERT INTO sync_workflow (
+                    workflow, dataset_key, status, last_attempt_at, last_success_at,
+                    observed_at, last_retrieved_at, last_published_at, failure_reason,
+                    content_fingerprint, source_cached, fixture_backed
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)
+                ON CONFLICT (workflow, dataset_key) DO UPDATE SET
+                    status = EXCLUDED.status,
+                    last_attempt_at = COALESCE(EXCLUDED.last_attempt_at, sync_workflow.last_attempt_at),
+                    last_success_at = COALESCE(EXCLUDED.last_success_at, sync_workflow.last_success_at),
+                    observed_at = COALESCE(EXCLUDED.observed_at, sync_workflow.observed_at),
+                    last_retrieved_at = COALESCE(EXCLUDED.last_retrieved_at, sync_workflow.last_retrieved_at),
+                    last_published_at = COALESCE(EXCLUDED.last_published_at, sync_workflow.last_published_at),
+                    failure_reason = EXCLUDED.failure_reason,
+                    content_fingerprint = COALESCE(EXCLUDED.content_fingerprint, sync_workflow.content_fingerprint),
+                    source_cached = CASE
+                        WHEN EXCLUDED.content_fingerprint IS NOT NULL THEN EXCLUDED.source_cached
+                        ELSE sync_workflow.source_cached
+                    END
+                """,
+                workflow.key(),
+                datasetKey,
+                status,
+                timestamp(lastAttemptAt),
+                timestamp(lastSuccessAt),
+                timestamp(observedAt),
+                timestamp(retrievedAt),
+                timestamp(publishedAt),
+                failureReason,
+                fingerprint,
+                cached);
+    }
+
+    private static Timestamp timestamp(Instant instant) {
+        return instant == null ? null : Timestamp.from(instant);
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp timestamp = rs.getTimestamp(column);
+        return timestamp == null ? null : timestamp.toInstant();
+    }
+
+    private static final RowMapper<Execution> EXECUTION_ROW = (rs, rowNum) -> new Execution(
+            rs.getObject("id", UUID.class),
+            SyncWorkflow.fromKey(rs.getString("workflow")),
+            rs.getString("dataset_key"),
+            SyncTriggerType.valueOf(rs.getString("trigger_type")),
+            rs.getString("provider"),
+            rs.getString("correlation_id"),
+            SyncExecutionStatus.valueOf(rs.getString("status")),
+            rs.getString("phase"),
+            nullableLong(rs, "progress_current"),
+            nullableLong(rs, "progress_total"),
+            instant(rs, "queued_at"),
+            instant(rs, "queue_deadline_at"),
+            instant(rs, "execution_deadline_at"),
+            instant(rs, "started_at"),
+            instant(rs, "completed_at"),
+            instant(rs, "next_attempt_at"),
+            instant(rs, "source_observed_at"),
+            instant(rs, "retrieved_at"),
+            instant(rs, "published_at"),
+            rs.getBoolean("source_cached"),
+            rs.getString("content_fingerprint"),
+            rs.getString("failure_code"),
+            rs.getString("failure_reason"),
+            rs.getString("previous_fingerprint"));
+
+    private static final RowMapper<ProviderAttempt> ATTEMPT_ROW = (rs, rowNum) -> {
+        UUID executionId = rs.getObject("execution_id", UUID.class);
+        Integer attemptNumber = (Integer) rs.getObject("attempt_number");
+        return new ProviderAttempt(
+                rs.getLong("id"),
+                executionId,
+                attemptNumber == null ? 0 : attemptNumber,
+                rs.getString("workflow"),
+                rs.getString("provider"),
+                instant(rs, "started_at"),
+                instant(rs, "completed_at"),
+                rs.getString("status"),
+                instant(rs, "retry_after_at"),
+                instant(rs, "source_observed_at"),
+                instant(rs, "retrieved_at"),
+                rs.getString("failure_code"),
+                rs.getString("safe_failure_reason"));
+    };
+
+    private static Long nullableLong(ResultSet rs, String column) throws SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
     }
 }

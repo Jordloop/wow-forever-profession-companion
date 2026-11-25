@@ -13,6 +13,7 @@ import com.wowcompanion.catalog.application.CatalogLookup;
 import com.wowcompanion.market.persistence.MarketRepository;
 import com.wowcompanion.shared.application.InvalidRequestException;
 import com.wowcompanion.shared.application.ResourceNotFoundException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,10 +21,17 @@ import org.springframework.transaction.annotation.Transactional;
 public class MarketService {
     private final MarketRepository repository;
     private final CatalogLookup catalog;
+    private final MarketScope defaultMarket;
 
-    public MarketService(MarketRepository repository, CatalogLookup catalog) {
+    public MarketService(
+            MarketRepository repository,
+            CatalogLookup catalog,
+            @Value("${app.market.region:US}") String region,
+            @Value("${app.market.ruleset:Normal}") String ruleset,
+            @Value("${app.market.faction:Alliance}") String faction) {
         this.repository = repository;
         this.catalog = catalog;
+        this.defaultMarket = new MarketScope(region, ruleset, faction);
     }
 
     public Map<String, Object> snapshot(long itemId) {
@@ -37,7 +45,7 @@ public class MarketService {
             throw new ResourceNotFoundException("MARKET_UNAVAILABLE",
                     "No market snapshot is available for this item.");
         }
-        Optional<Map<String, Object>> snapshot = repository.snapshot(internalId.get());
+        Optional<Map<String, Object>> snapshot = repository.snapshot(internalId.get(), defaultMarket);
         if (snapshot.isEmpty()) {
             throw new ResourceNotFoundException("MARKET_UNAVAILABLE",
                     "No market snapshot is available for this item.");
@@ -50,19 +58,21 @@ public class MarketService {
     }
 
     public List<Map<String, Object>> history(long itemId) {
-        return catalog.findInternalId(itemId)
-                .map(repository::history)
+        List<Map<String, Object>> history = catalog.findInternalId(itemId)
+                .map(internalId -> repository.history(internalId, defaultMarket))
                 .orElseGet(List::of);
+        return history;
     }
 
     public List<Map<String, Object>> watchlist() {
-        List<Map<String, Object>> rows = repository.watchlist();
+        List<Map<String, Object>> rows = repository.watchlist(defaultMarket);
         Set<Long> internalIds = new LinkedHashSet<>();
         for (Map<String, Object> row : rows) {
             Object id = row.get("internalItemId");
             if (id instanceof Number number) {
                 internalIds.add(number.longValue());
             }
+
         }
         Map<Long, CatalogLookup.Item> items = catalog.findByInternalIds(internalIds);
         List<Map<String, Object>> result = new ArrayList<>();
@@ -80,14 +90,37 @@ public class MarketService {
             entry.put("name", item.name());
             entry.put("minimumCopper", row.get("minimumCopper"));
             entry.put("medianCopper", row.get("medianCopper"));
+            entry.put("quantityWeightedMedianCopper", row.get("quantityWeightedMedianCopper"));
+            entry.put("supply", row.get("supply"));
+            entry.put("supplyComplete", row.get("supplyComplete"));
+            entry.put("listingCount", row.get("listingCount"));
+            entry.put("maximumCopper", row.get("maximumCopper"));
+            entry.put("maximumVerified", row.get("maximumVerified"));
+            entry.put("listingRecordsSupported", row.get("listingRecordsSupported"));
             entry.put("observedAt", row.get("observedAt"));
             entry.put("retrievedAt", row.get("retrievedAt"));
+            entry.put("publishedAt", row.get("publishedAt"));
             entry.put("provenance", row.get("provenance"));
             result.add(entry);
         }
         result.sort(Comparator.comparing(entry ->
                 String.valueOf(entry.get("name"))));
         return result;
+    }
+
+    public List<Map<String, Object>> listings(long itemId, int limit, int offset) {
+        if (limit < 1 || limit > 200 || offset < 0) {
+            throw new InvalidRequestException("MARKET_LISTING_PAGE_INVALID",
+                    "The listing page is outside the allowed range.");
+        }
+        Optional<Long> internalId = catalog.findInternalId(itemId);
+        if (internalId.isEmpty()) {
+            throw new ResourceNotFoundException("MARKET_UNAVAILABLE",
+                    "No market snapshot is available for this item.");
+        }
+        List<Map<String, Object>> listings =
+                repository.listings(internalId.get(), defaultMarket, limit, offset);
+        return listings;
     }
 
     @Transactional
@@ -105,4 +138,5 @@ public class MarketService {
     public void removeWatchlist(long itemId) {
         catalog.findInternalId(itemId).ifPresent(repository::removeWatchlist);
     }
+
 }

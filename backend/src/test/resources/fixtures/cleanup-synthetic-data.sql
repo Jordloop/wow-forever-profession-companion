@@ -1,6 +1,16 @@
 DELETE FROM reference_correction
 WHERE evidence_note = 'Synthetic persistence regression';
 
+DELETE FROM sync_execution
+WHERE trigger_type = 'MANUAL'
+  AND failure_code = 'PROVIDER_NOT_CONFIGURED';
+
+DELETE FROM sync_workflow
+WHERE workflow = 'current-market'
+  AND dataset_key = 'US|Normal|Alliance'
+  AND status = 'BLOCKED'
+  AND failure_reason = 'No provider is configured for this workflow.';
+
 DELETE FROM character_profile
 WHERE name IN ('Fixture Character', 'Bulk Rollback Character',
                'CP03 API Unknown', 'CP03 API Recorded');

@@ -1,10 +1,151 @@
 package com.wowcompanion.synchronization.persistence;
 
+import java.time.Instant;
 import java.util.List;
-import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import com.wowcompanion.synchronization.domain.SyncExecutionStatus;
+import com.wowcompanion.synchronization.domain.SyncTriggerType;
+import com.wowcompanion.synchronization.domain.SyncWorkflow;
 
 public interface SyncRepository {
-    List<Map<String, Object>> status();
+    record Execution(
+            UUID id,
+            SyncWorkflow workflow,
+            String datasetKey,
+            SyncTriggerType triggerType,
+            String provider,
+            String correlationId,
+            SyncExecutionStatus status,
+            String phase,
+            Long progressCurrent,
+            Long progressTotal,
+            Instant queuedAt,
+            Instant queueDeadlineAt,
+            Instant executionDeadlineAt,
+            Instant startedAt,
+            Instant completedAt,
+            Instant nextAttemptAt,
+            Instant sourceObservedAt,
+            Instant retrievedAt,
+            Instant publishedAt,
+            boolean cached,
+            String contentFingerprint,
+            String failureCode,
+            String failureReason,
+            String previousFingerprint) {}
 
-    List<Map<String, Object>> attempts();
+    record ProviderAttempt(
+            long id,
+            UUID executionId,
+            int attemptNumber,
+            String workflow,
+            String provider,
+            Instant startedAt,
+            Instant completedAt,
+            String status,
+            Instant retryAfterAt,
+            Instant sourceObservedAt,
+            Instant retrievedAt,
+            String failureCode,
+            String failureReason) {}
+
+    record WorkflowState(
+            String workflow,
+            String datasetKey,
+            String status,
+            Instant lastAttemptAt,
+            Instant lastSuccessAt,
+            Instant observedAt,
+            Instant retrievedAt,
+            Instant publishedAt,
+            Instant nextEligibleAt,
+            String failureReason,
+            String contentFingerprint,
+            boolean cached,
+            boolean fixtureBacked) {}
+
+    void createExecution(Execution execution);
+
+    Optional<Execution> activeExecution(SyncWorkflow workflow, String datasetKey);
+
+    Optional<Execution> execution(UUID executionId);
+
+    List<Execution> recentExecutions(
+            SyncWorkflow workflow, String datasetKey, int limit, int offset);
+
+    List<Execution> queuedExecutions(Instant now, int limit);
+
+    boolean markRunning(UUID executionId, Instant now);
+
+    void recordDispatchRejected(UUID executionId);
+
+    int expireQueued(Instant now);
+
+    int expireRetryWaits(Instant now);
+
+    List<Execution> interruptRunning(Instant now);
+
+    int nextAttemptNumber(UUID executionId);
+
+    void startProviderAttempt(UUID executionId, int attemptNumber, String provider, Instant startedAt);
+
+    void finishProviderAttempt(
+            UUID executionId,
+            int attemptNumber,
+            Instant completedAt,
+            String status,
+            Instant retryAfterAt,
+            Instant sourceObservedAt,
+            Instant retrievedAt,
+            String failureCode,
+            String failureReason);
+
+    void updateProgress(UUID executionId, String phase, Long current, Long total);
+
+    void setRetryWait(
+            UUID executionId,
+            Instant retryScheduledAt,
+            Instant nextAttemptAt,
+            String failureCode,
+            String failureReason);
+
+    void finishExecution(
+            UUID executionId,
+            SyncExecutionStatus status,
+            Instant completedAt,
+            String failureCode,
+            String failureReason);
+
+    void finishSuccess(
+            UUID executionId,
+            Instant sourceObservedAt,
+            Instant retrievedAt,
+            Instant publishedAt,
+            String fingerprint,
+            boolean cached,
+            Instant nextEligibleAt);
+
+    void finishUnchanged(
+            UUID executionId,
+            Instant sourceObservedAt,
+            Instant retrievedAt,
+            Instant completedAt,
+            String fingerprint,
+            boolean cached);
+
+    void finishSuperseded(UUID executionId, Instant completedAt, String safeReason);
+
+    List<WorkflowState> workflowStates();
+
+    Optional<WorkflowState> workflowState(SyncWorkflow workflow, String datasetKey);
+
+    List<ProviderAttempt> recentProviderAttempts(int limit, int offset);
+
+    List<ProviderAttempt> providerAttempts(UUID executionId);
+
+    List<UUID> retentionCandidates(Instant now, int limit);
+
+    Optional<String> successfulFingerprint(SyncWorkflow workflow, String datasetKey);
 }

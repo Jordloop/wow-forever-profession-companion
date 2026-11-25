@@ -75,6 +75,13 @@ class SyntheticFixtureMigrationTest {
                 "SELECT count(*) FROM sync_workflow WHERE workflow = 'manual-provider'"));
         assertEquals(1L, count(jdbc,
                 "SELECT count(*) FROM sync_attempt WHERE workflow = 'manual-provider' AND NOT fixture_backed"));
+        assertEquals(0L, count(jdbc, "SELECT count(*) FROM sync_execution"));
+        assertEquals("GLOBAL", jdbc.queryForObject("""
+                SELECT dataset_key FROM sync_workflow WHERE workflow = 'manual-provider'
+                """, String.class));
+        assertNull(jdbc.queryForObject("""
+                SELECT execution_id FROM sync_attempt WHERE workflow = 'manual-provider'
+                """, java.util.UUID.class));
         assertEquals(1L, count(jdbc,
                 "SELECT count(*) FROM profession_recipe WHERE canonical_id = 'MANUAL_RECIPE'"));
         assertEquals(1L, count(jdbc,
@@ -98,6 +105,23 @@ class SyntheticFixtureMigrationTest {
                 "SELECT verification_status FROM catalog_item WHERE canonical_id = 2770", String.class));
         assertNull(jdbc.queryForObject(
                 "SELECT vendor_sell_copper FROM catalog_item WHERE canonical_id = 2770", Integer.class));
+        assertEquals(120L, jdbc.queryForObject("""
+                SELECT minimum_copper FROM market_snapshot snapshot
+                JOIN catalog_item item ON item.id = snapshot.item_id
+                WHERE item.canonical_id = 2770 AND snapshot.provenance = 'BLIZZARD'
+                """, Long.class));
+        assertNull(jdbc.queryForObject("""
+                SELECT publication_id FROM market_snapshot snapshot
+                JOIN catalog_item item ON item.id = snapshot.item_id
+                WHERE item.canonical_id = 2770 AND snapshot.provenance = 'BLIZZARD'
+                """, java.util.UUID.class));
+        assertEquals(Boolean.FALSE, jdbc.queryForObject("""
+                SELECT maximum_verified FROM market_history history
+                JOIN catalog_item item ON item.id = history.item_id
+                WHERE item.canonical_id = 2770 AND history.provenance = 'TK'
+                """, Boolean.class));
+        assertEquals(0L, count(jdbc, "SELECT count(*) FROM market_publication"));
+        assertEquals(0L, count(jdbc, "SELECT count(*) FROM market_current_publication"));
         assertEquals("UNVERIFIED", jdbc.queryForObject(
                 "SELECT verification_status FROM catalog_item WHERE canonical_id = 2840", String.class));
         assertNull(jdbc.queryForObject(

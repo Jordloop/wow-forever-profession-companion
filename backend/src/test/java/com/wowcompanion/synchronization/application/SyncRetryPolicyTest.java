@@ -1,0 +1,68 @@
+package com.wowcompanion.synchronization.application;
+
+import java.time.Instant;
+
+import com.wowcompanion.synchronization.domain.FailureClassification;
+import com.wowcompanion.synchronization.domain.SyncExecutionStatus;
+import com.wowcompanion.synchronization.domain.SyncProviderException;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SyncRetryPolicyTest {
+    private static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
+    private static final Instant DEADLINE = NOW.plusSeconds(3600);
+
+    private final SyncRetryPolicy policy = new SyncRetryPolicy(4, 1, 1_000, 60_000);
+
+    @Test
+    void neverSchedulesBeforeProviderRetryAfter() {
+        Instant retryAfter = NOW.plusSeconds(300);
+
+        SyncRetryPolicy.Decision decision = policy.decide(
+                new SyncProviderException(FailureClassification.RATE_LIMITED, "HTTP_429", retryAfter),
+                1,
+                NOW,
+                DEADLINE);
+
+        assertTrue(decision.retry());
+        assertFalse(decision.nextAttemptAt().isBefore(retryAfter));
+    }
+
+    @Test
+    void explicitlyDefersWhenRetryAfterExceedsExecutionWindow() {
+        SyncRetryPolicy.Decision decision = policy.decide(
+                new SyncProviderException(
+                        FailureClassification.RATE_LIMITED,
+                        "HTTP_429",
+                        DEADLINE.plusSeconds(1)),
+                1,
+                NOW,
+                DEADLINE);
+
+        assertFalse(decision.retry());
+        assertEquals(SyncExecutionStatus.DEFERRED_RATE_LIMIT, decision.terminalStatus());
+        assertEquals("RETRY_AFTER_EXCEEDS_EXECUTION_WINDOW", decision.failureCode());
+    }
+
+    @Test
+    void doesNotRetryPermanentOrUnauthorizedFailures() {
+        SyncRetryPolicy.Decision permanent = policy.decide(
+                new SyncProviderException(FailureClassification.PERMANENT, "BAD_REQUEST", null),
+                1,
+                NOW,
+                DEADLINE);
+        SyncRetryPolicy.Decision unauthorized = policy.decide(
+                new SyncProviderException(FailureClassification.UNAUTHORIZED, "AUTH_FAILED", null),
+                1,
+                NOW,
+                DEADLINE);
+
+        assertFalse(permanent.retry());
+        assertEquals(SyncExecutionStatus.FAILED_PERMANENT, permanent.terminalStatus());
+        assertFalse(unauthorized.retry());
+        assertEquals(SyncExecutionStatus.BLOCKED, unauthorized.terminalStatus());
+    }
+}

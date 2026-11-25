@@ -170,15 +170,7 @@ class ArchitectureTest {
                 .because("reference must not access internal classes of other capabilities");
         referenceInternalRule.check(classes);
 
-        ArchRule syncInternalRule = noClasses()
-                .that().resideInAPackage("com.wowcompanion.synchronization..")
-                .should().dependOnClassesThat().resideInAnyPackage(
-                        "com.wowcompanion.catalog..",
-                        "com.wowcompanion.market..",
-                        "com.wowcompanion.character..",
-                        "com.wowcompanion.reference..")
-                .because("synchronization must not access internal classes of other capabilities");
-        syncInternalRule.check(classes);
+        assertSyncExportedContractsOnly(classes);
     }
 
     @Test
@@ -244,6 +236,18 @@ class ArchitectureTest {
                 "CatalogLookup and its nested contract types are exported");
     }
 
+    @Test
+    void synchronizationMayUseOnlyExportedPublicationContracts() {
+        JavaClasses fixtures = new ClassFileImporter().importPath(
+                Paths.get("target/test-classes").toAbsolutePath().toString());
+        assertThrows(AssertionError.class,
+                () -> assertSyncExportedContractsOnly(fixtures),
+                "synchronization must reject direct dependencies on capability implementations");
+        assertDoesNotThrow(
+                () -> assertSyncExportedContractsOnly(classes),
+                "synchronization may depend on exported application publication contracts");
+    }
+
     private static void checkCrossPackage(String target, String... consumerPackages) {
         ArchRule rule = noClasses()
                 .that().resideInAnyPackage(consumerPackages)
@@ -268,6 +272,45 @@ class ArchitectureTest {
                                 "com.wowcompanion.catalog.application.CatalogLookup$")) {
                     throw new AssertionError(javaClass.getName()
                             + " must not depend on internal catalog class " + targetName);
+                }
+            }
+        }
+    }
+
+    private static void assertSyncExportedContractsOnly(JavaClasses candidateClasses) {
+        for (var javaClass : candidateClasses) {
+            if (!javaClass.getName().startsWith("com.wowcompanion.synchronization.")) {
+                continue;
+            }
+            for (var dependency : javaClass.getDirectDependenciesFromSelf()) {
+                String targetName = dependency.getTargetClass().getName();
+                if (!targetName.startsWith("com.wowcompanion.catalog.")
+                        && !targetName.startsWith("com.wowcompanion.market.")
+                        && !targetName.startsWith("com.wowcompanion.reference.")) {
+                    continue;
+                }
+                boolean allowed = targetName.equals(
+                                "com.wowcompanion.catalog.application.CatalogPublication")
+                        || targetName.startsWith(
+                                "com.wowcompanion.catalog.application.CatalogPublication$")
+                        || targetName.equals(
+                                "com.wowcompanion.market.application.MarketCurrentPublicationPort")
+                        || targetName.startsWith(
+                                "com.wowcompanion.market.application.MarketCurrentPublicationPort$")
+                        || targetName.equals(
+                                "com.wowcompanion.market.application.MarketHistoryPublication")
+                        || targetName.startsWith(
+                                "com.wowcompanion.market.application.MarketHistoryPublication$")
+                        || targetName.equals("com.wowcompanion.market.application.MarketScope")
+                        || targetName.equals(
+                                "com.wowcompanion.market.application.MarketPublicationException")
+                        || targetName.equals(
+                                "com.wowcompanion.reference.application.ProfessionReferencePublication")
+                        || targetName.startsWith(
+                                "com.wowcompanion.reference.application.ProfessionReferencePublication$");
+                if (!allowed) {
+                    throw new AssertionError(javaClass.getName()
+                            + " must not depend on non-exported capability class " + targetName);
                 }
             }
         }

@@ -5,6 +5,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -13,7 +14,17 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.wowcompanion.market.application.MarketCurrentPublicationPort;
+import com.wowcompanion.market.application.MarketScope;
 import com.wowcompanion.security.SecurityProperties;
+import com.wowcompanion.synchronization.application.SyncPublicationCoordinator;
+import com.wowcompanion.synchronization.domain.MarketDataAggregator;
+import com.wowcompanion.synchronization.domain.MarketIdentity;
+import com.wowcompanion.synchronization.domain.NormalizedBatch;
+import com.wowcompanion.synchronization.domain.SyncExecutionStatus;
+import com.wowcompanion.synchronization.domain.SyncTriggerType;
+import com.wowcompanion.synchronization.domain.SyncWorkflow;
+import com.wowcompanion.synchronization.persistence.SyncRepository;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
@@ -49,6 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Testcontainers
@@ -70,6 +82,15 @@ class DatabaseIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private MarketCurrentPublicationPort marketPublication;
+
+    @Autowired
+    private SyncPublicationCoordinator syncPublication;
+
+    @Autowired
+    private SyncRepository syncRepository;
 
     @Autowired
     private SecurityProperties securityProperties;
@@ -109,8 +130,15 @@ class DatabaseIntegrationTest {
         assertEquals(1L, jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history WHERE version = '4' AND success",
                 Long.class));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE version = '6' AND success",
+                Long.class));
         for (String table : List.of("catalog_item", "provider_mapping", "market_snapshot",
-                "market_history", "sync_workflow", "sync_attempt", "character_profile",
+                "market_history", "sync_workflow", "sync_attempt", "sync_execution",
+                "market_publication", "market_current_publication", "market_listing",
+                "market_listing_stage", "market_snapshot_stage", "profession_reference_source",
+                "profession_reference_stage",
+                "character_profile",
                 "character_profession", "inventory_entry", "character_goal", "profession_recipe",
                 "recipe_material", "reference_correction", "profession_reference",
                 "market_watchlist")) {
@@ -126,8 +154,8 @@ class DatabaseIntegrationTest {
                 "/api/v1/catalog/items",
                 "/api/v1/catalog/recipes",
                 "/api/v1/markets/watchlist",
-                "/api/v1/sync/status",
                 "/api/v1/sync/attempts",
+                "/api/v1/sync/executions",
                 "/api/v1/reference/professions")) {
             HttpResponse<String> response = httpClient.send(
                     HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + serverPort + path))
@@ -137,6 +165,15 @@ class DatabaseIntegrationTest {
             assertEquals("[]", response.body(), path);
         }
 
+        HttpResponse<String> status = httpClient.send(
+                HttpRequest.newBuilder(URI.create(
+                                "http://127.0.0.1:" + serverPort + "/api/v1/sync/status"))
+                        .GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, status.statusCode());
+        assertTrue(status.body().contains("\"availability\":\"NOT_CONFIGURED\""));
+        assertTrue(status.body().contains("\"status\":\"NOT_RUN\""));
+
         HttpResponse<String> market = httpClient.send(
                 HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + serverPort + "/api/v1/markets/2770"))
                         .GET().build(),
@@ -145,7 +182,7 @@ class DatabaseIntegrationTest {
         assertTrue(market.body().contains("\"title\":\"MARKET_UNAVAILABLE\""));
 
         CsrfCredentials csrf = getCsrfCredentials(allowedOrigin());
-        HttpResponse<String> fixtureRun = httpClient.send(
+        HttpResponse<String> unconfiguredRun = httpClient.send(
                 HttpRequest.newBuilder(URI.create(
                                 "http://127.0.0.1:" + serverPort + "/api/v1/sync/current-market/run"))
                         .header("Origin", allowedOrigin())
@@ -154,7 +191,8 @@ class DatabaseIntegrationTest {
                         .POST(HttpRequest.BodyPublishers.noBody())
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
-        assertEquals(404, fixtureRun.statusCode());
+        assertEquals(202, unconfiguredRun.statusCode());
+        assertTrue(unconfiguredRun.body().contains("\"status\":\"BLOCKED\""));
     }
 
     @Sql(scripts = {"/fixtures/cleanup-synthetic-data.sql", "/fixtures/synthetic-data.sql"})
@@ -175,8 +213,8 @@ class DatabaseIntegrationTest {
                 .GET()
                 .build();
         HttpResponse<String> market = httpClient.send(marketRequest, HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, market.statusCode());
-        assertTrue(market.body().contains("\"provenance\":\"SYNTHETIC_FIXTURE\""));
+        assertEquals(404, market.statusCode());
+        assertTrue(market.body().contains("\"title\":\"MARKET_UNAVAILABLE\""));
 
         HttpRequest syncRequest = HttpRequest.newBuilder(URI.create(
                         "http://127.0.0.1:" + serverPort + "/api/v1/sync/status"))
@@ -184,7 +222,7 @@ class DatabaseIntegrationTest {
                 .build();
         HttpResponse<String> sync = httpClient.send(syncRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, sync.statusCode());
-        assertTrue(sync.body().contains("\"status\":\"FIXTURE_VERIFIED\""));
+        assertTrue(sync.body().contains("\"status\":\"LEGACY_UNVERIFIED\""));
 
         HttpRequest historyRequest = HttpRequest.newBuilder(URI.create(
                         "http://127.0.0.1:" + serverPort + "/api/v1/markets/2770/history"))
@@ -210,6 +248,321 @@ class DatabaseIntegrationTest {
         assertEquals(200, reference.statusCode());
         assertTrue(reference.body().contains("Apprentice Mining"));
         assertTrue(reference.body().contains("\"verificationStatus\":\"UNVERIFIED\""));
+    }
+
+    @Test
+    void publishesMarketGenerationsAtomicallyAndPreservesLegacyObservations()
+            throws IOException, InterruptedException {
+        long canonicalId = 991234567L;
+        long internalId = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status)
+                VALUES (?, 'Synchronization Test Ore', 'UNVERIFIED')
+                RETURNING id
+                """, Long.class, canonicalId);
+        MarketScope market = new MarketScope("US", "Normal", "Alliance");
+        MarketIdentity identity = new MarketIdentity("US", "Normal", "Alliance");
+        UUID initialExecution = UUID.randomUUID();
+        UUID failedExecution = UUID.randomUUID();
+        UUID emptyExecution = UUID.randomUUID();
+        Instant observedAt = Instant.parse("2026-01-01T10:00:00Z");
+        Instant retrievedAt = observedAt.plusSeconds(60);
+
+        try {
+            jdbcTemplate.update("INSERT INTO market_watchlist (item_id) VALUES (?)", internalId);
+            jdbcTemplate.update("""
+                    INSERT INTO market_snapshot (
+                        item_id, region, ruleset, faction, observed_at, retrieved_at,
+                        minimum_copper, median_copper, provenance
+                    ) VALUES (?, 'US', 'Normal', 'Alliance', ?, ?, 9, 10, 'LEGACY_UNVERIFIED')
+                    """, internalId,
+                    java.sql.Timestamp.from(observedAt),
+                    java.sql.Timestamp.from(retrievedAt));
+
+            createRunningExecution(initialExecution, market.key(), Instant.now());
+            List<NormalizedBatch.MarketListing> listings = List.of(
+                    new NormalizedBatch.MarketListing(
+                            canonicalId, "listing-1", 100, 4L, "SHORT", "test-source"),
+                    new NormalizedBatch.MarketListing(
+                            canonicalId, "listing-2", 300, null, "LONG", "test-source"));
+            stageMarketBatch(initialExecution, market, observedAt, listings);
+            NormalizedBatch.CurrentMarketBatch initialBatch = marketBatch(
+                    identity, observedAt, retrievedAt, listings);
+            syncPublication.publishCurrentMarket(
+                    initialExecution, initialBatch, "initial-generation", Instant.now().plusSeconds(3600));
+
+            HttpResponse<String> current = getMarket(canonicalId);
+            assertEquals(200, current.statusCode());
+            assertTrue(current.body().contains("\"listingCount\":2"));
+            assertTrue(current.body().contains("\"supply\":null"));
+            assertTrue(current.body().contains("\"supplyComplete\":false"));
+            assertTrue(current.body().contains("\"listingRecordsSupported\":true"));
+            assertTrue(current.body().contains("\"observedAt\":\"2026-01-01T10:00:00Z\""));
+            assertTrue(current.body().contains("\"retrievedAt\":\"2026-01-01T10:01:00Z\""));
+            HttpResponse<String> currentWatchlist = getWatchlist();
+            assertEquals(200, currentWatchlist.statusCode());
+            assertTrue(currentWatchlist.body().contains("\"listingCount\":2"));
+            assertTrue(currentWatchlist.body().contains("\"supply\":null"));
+            assertTrue(currentWatchlist.body().contains("\"observedAt\":\"2026-01-01T10:00:00Z\""));
+            HttpResponse<String> currentListings = getMarketListings(canonicalId);
+            assertEquals(200, currentListings.statusCode());
+            assertTrue(currentListings.body().contains("\"providerListingId\":\"listing-1\""));
+            assertTrue(currentListings.body().contains("\"availableQuantity\":null"));
+            assertTrue(currentListings.body().contains("\"unitPriceCopper\":100"));
+            SyncRepository.Execution successful = syncRepository.execution(initialExecution).orElseThrow();
+            assertEquals(SyncExecutionStatus.SUCCEEDED, successful.status());
+            assertEquals(observedAt, successful.sourceObservedAt());
+            assertEquals(retrievedAt, successful.retrievedAt());
+            assertNotNull(successful.publishedAt());
+            assertNotEquals(retrievedAt, successful.publishedAt());
+
+            createExecution(failedExecution, market.key(), SyncExecutionStatus.INTERRUPTED, Instant.now());
+            Instant failedObservedAt = observedAt.plusSeconds(120);
+            List<NormalizedBatch.MarketListing> failedListings = List.of(
+                    new NormalizedBatch.MarketListing(
+                            canonicalId, "replacement", 50, 1L, null, "test-source"));
+            stageMarketBatch(failedExecution, market, failedObservedAt, failedListings);
+            NormalizedBatch.CurrentMarketBatch failedBatch = marketBatch(
+                    identity,
+                    failedObservedAt,
+                    failedObservedAt.plusSeconds(60),
+                    failedListings);
+            assertThrows(org.springframework.dao.DataAccessException.class,
+                    () -> syncPublication.publishCurrentMarket(
+                    failedExecution,
+                    failedBatch,
+                    "failed-generation",
+                    Instant.now().plusSeconds(3600)));
+            assertTrue(getMarketListings(canonicalId).body().contains("\"providerListingId\":\"listing-1\""));
+            assertTrue(getWatchlist().body().contains("\"listingCount\":2"));
+            assertNull(syncRepository.execution(failedExecution).orElseThrow().publishedAt());
+
+            createRunningExecution(emptyExecution, market.key(), Instant.now());
+            Instant emptyObservedAt = observedAt.plusSeconds(240);
+            NormalizedBatch.CurrentMarketBatch emptyBatch = marketBatch(
+                    identity,
+                    emptyObservedAt,
+                    emptyObservedAt.plusSeconds(60),
+                    List.of());
+            syncPublication.publishCurrentMarket(
+                    emptyExecution,
+                    emptyBatch,
+                    "empty-generation",
+                    Instant.now().plusSeconds(3600));
+
+            HttpResponse<String> emptySnapshot = getMarket(canonicalId);
+            assertEquals(200, emptySnapshot.statusCode());
+            assertTrue(emptySnapshot.body().contains("\"listingCount\":0"));
+            assertTrue(emptySnapshot.body().contains("\"supply\":0"));
+            assertTrue(emptySnapshot.body().contains("\"supplyComplete\":true"));
+            assertEquals("[]", getMarketListings(canonicalId).body());
+            HttpResponse<String> emptyWatchlist = getWatchlist();
+            assertTrue(emptyWatchlist.body().contains("\"listingCount\":0"));
+            assertTrue(emptyWatchlist.body().contains("\"supply\":0"));
+            assertTrue(emptyWatchlist.body().contains("\"observedAt\":\"2026-01-01T10:04:00Z\""));
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM market_snapshot
+                    WHERE item_id = ? AND publication_id IS NULL
+                    """, Long.class, internalId));
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM market_publication WHERE market_key = ?
+                    """, Long.class, market.key()));
+        } finally {
+            jdbcTemplate.update("DELETE FROM market_watchlist WHERE item_id = ?", internalId);
+            jdbcTemplate.update("DELETE FROM market_current_publication WHERE market_key = ?", market.key());
+            jdbcTemplate.update("DELETE FROM market_snapshot WHERE item_id = ?", internalId);
+            jdbcTemplate.update("DELETE FROM market_publication WHERE execution_id IN (?, ?, ?)",
+                    initialExecution, failedExecution, emptyExecution);
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id IN (?, ?, ?)",
+                    initialExecution, failedExecution, emptyExecution);
+            jdbcTemplate.update("""
+                    DELETE FROM sync_workflow
+                    WHERE workflow = 'current-market' AND dataset_key = ?
+                      AND content_fingerprint IN ('initial-generation', 'empty-generation')
+                    """, market.key());
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE id = ?", internalId);
+        }
+    }
+
+    @Test
+    void publishesLargeDeterministicMarketGenerationWithBoundedStaging()
+            throws IOException, InterruptedException {
+        int listingCount = 10000;
+        int itemCount = 500;
+        long firstCanonicalId = 900000000L;
+        List<Long> canonicalIds = java.util.stream.LongStream.range(
+                        firstCanonicalId, firstCanonicalId + itemCount)
+                .boxed()
+                .toList();
+        MarketScope market = new MarketScope("US", "Normal", "Alliance");
+        MarketIdentity identity = new MarketIdentity("US", "Normal", "Alliance");
+        UUID executionId = UUID.randomUUID();
+        Instant observedAt = Instant.now().minusSeconds(2);
+        Instant retrievedAt = observedAt.plusSeconds(1);
+
+        try {
+            jdbcTemplate.batchUpdate("""
+                    INSERT INTO catalog_item (canonical_id, name, verification_status)
+                    VALUES (?, ?, 'UNVERIFIED')
+                    """, canonicalIds, 500, (statement, canonicalId) -> {
+                statement.setLong(1, canonicalId);
+                statement.setString(2, "Deterministic Market Item " + canonicalId);
+            });
+            createRunningExecution(executionId, market.key(), Instant.now());
+            List<NormalizedBatch.MarketListing> listings =
+                    java.util.stream.IntStream.range(0, listingCount)
+                            .mapToObj(index -> new NormalizedBatch.MarketListing(
+                                    canonicalIds.get(index % itemCount),
+                                    "large-listing-" + index,
+                                    100L + index % 5000,
+                                    1L + index % 8,
+                                    null,
+                                    "test-source"))
+                            .toList();
+
+            stageMarketBatch(executionId, market, observedAt, listings);
+            assertEquals(listingCount + itemCount,
+                    jdbcTemplate.queryForObject("""
+                            SELECT (SELECT count(*) FROM market_listing_stage WHERE execution_id = ?)
+                                 + (SELECT count(*) FROM market_snapshot_stage WHERE execution_id = ?)
+                            """, Long.class, executionId, executionId));
+
+            NormalizedBatch.CurrentMarketBatch batch = marketBatch(
+                    identity, observedAt, retrievedAt, listings);
+            syncPublication.publishCurrentMarket(
+                    executionId, batch, "large-deterministic-generation", Instant.now().plusSeconds(3600));
+
+            UUID publicationId = marketPublication.currentPublication(market).orElseThrow().publicationId();
+            assertEquals(listingCount, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_listing WHERE publication_id = ?",
+                    Long.class, publicationId));
+            assertEquals(itemCount, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_snapshot WHERE publication_id = ?",
+                    Long.class, publicationId));
+            assertEquals(0L, jdbcTemplate.queryForObject("""
+                    SELECT (SELECT count(*) FROM market_listing_stage WHERE execution_id = ?)
+                         + (SELECT count(*) FROM market_snapshot_stage WHERE execution_id = ?)
+                    """, Long.class, executionId, executionId));
+            assertEquals(SyncExecutionStatus.SUCCEEDED,
+                    syncRepository.execution(executionId).orElseThrow().status());
+            assertEquals(200, getMarket(canonicalIds.get(0)).statusCode());
+            assertEquals(200, getMarketListings(canonicalIds.get(0)).statusCode());
+        } finally {
+            jdbcTemplate.update("DELETE FROM market_current_publication WHERE market_key = ?", market.key());
+            jdbcTemplate.update("""
+                    DELETE FROM market_snapshot
+                    WHERE publication_id IN (
+                        SELECT id FROM market_publication WHERE execution_id = ?)
+                    """, executionId);
+            jdbcTemplate.update("""
+                    DELETE FROM market_listing
+                    WHERE publication_id IN (
+                        SELECT id FROM market_publication WHERE execution_id = ?)
+                    """, executionId);
+            jdbcTemplate.update("DELETE FROM market_publication WHERE execution_id = ?", executionId);
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id = ?", executionId);
+            jdbcTemplate.update("""
+                    DELETE FROM sync_workflow
+                    WHERE workflow = 'current-market' AND dataset_key = ?
+                    """, market.key());
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE canonical_id BETWEEN ? AND ?",
+                    firstCanonicalId, firstCanonicalId + itemCount - 1);
+        }
+    }
+
+    @Test
+    void persistsQueueRetryAndInterruptedRunOutcomesAcrossRecoveryScans() {
+        String datasetKey = "TEST|Normal|Recovery-" + UUID.randomUUID();
+        Instant now = Instant.now();
+        UUID queuedId = UUID.randomUUID();
+        UUID retryId = UUID.randomUUID();
+        UUID expiredId = UUID.randomUUID();
+
+        try {
+            createExecution(queuedId, datasetKey, SyncExecutionStatus.QUEUED, now);
+            syncRepository.recordDispatchRejected(queuedId);
+            assertEquals(SyncExecutionStatus.QUEUED,
+                    syncRepository.execution(queuedId).orElseThrow().status());
+            assertTrue(syncRepository.queuedExecutions(now, 10).stream()
+                    .anyMatch(execution -> execution.id().equals(queuedId)));
+            assertTrue(syncRepository.markRunning(queuedId, now));
+            syncRepository.interruptRunning(now.plusSeconds(1));
+            assertEquals(SyncExecutionStatus.INTERRUPTED,
+                    syncRepository.execution(queuedId).orElseThrow().status());
+            assertTrue(syncRepository.activeExecution(
+                    SyncWorkflow.CURRENT_MARKET, datasetKey).isEmpty());
+
+            createExecution(retryId, datasetKey + "-retry", SyncExecutionStatus.QUEUED, now);
+            assertTrue(syncRepository.markRunning(retryId, now));
+            syncRepository.startProviderAttempt(
+                    retryId, 1, "test-provider", now);
+            Instant retryAt = now.plusSeconds(60);
+            syncRepository.setRetryWait(
+                    retryId,
+                    now,
+                    retryAt,
+                    "HTTP_429",
+                    "The provider rate limit prevented synchronization.");
+            assertEquals(SyncExecutionStatus.RETRY_WAIT,
+                    syncRepository.execution(retryId).orElseThrow().status());
+            assertTrue(syncRepository.queuedExecutions(now.plusSeconds(30), 10).stream()
+                    .noneMatch(execution -> execution.id().equals(retryId)));
+            assertTrue(syncRepository.queuedExecutions(retryAt, 10).stream()
+                    .anyMatch(execution -> execution.id().equals(retryId)));
+            assertTrue(syncRepository.markRunning(retryId, retryAt));
+            syncRepository.interruptRunning(retryAt.plusSeconds(1));
+            assertEquals(SyncExecutionStatus.INTERRUPTED,
+                    syncRepository.execution(retryId).orElseThrow().status());
+
+            createExecution(
+                    expiredId,
+                    datasetKey + "-expired",
+                    SyncExecutionStatus.QUEUED,
+                    now.minusSeconds(1200));
+            assertEquals(1, syncRepository.expireQueued(now));
+            assertEquals(SyncExecutionStatus.QUEUE_EXPIRED,
+                    syncRepository.execution(expiredId).orElseThrow().status());
+        } finally {
+            jdbcTemplate.update("DELETE FROM sync_attempt WHERE execution_id IN (?, ?, ?)",
+                    queuedId, retryId, expiredId);
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id IN (?, ?, ?)",
+                    queuedId, retryId, expiredId);
+            jdbcTemplate.update("""
+                    DELETE FROM sync_workflow
+                    WHERE workflow = 'current-market' AND dataset_key LIKE ?
+                    """, datasetKey + "%");
+        }
+    }
+
+    @Test
+    void selectsBoundedHistoryRetentionCandidatesWithoutDeletingOrRemovingLatestRuns() {
+        String datasetKey = "TEST|Normal|Retention-" + UUID.randomUUID();
+        Instant now = Instant.now();
+        UUID olderId = UUID.randomUUID();
+        UUID latestId = UUID.randomUUID();
+        UUID independentId = UUID.randomUUID();
+
+        try {
+            createExecution(olderId, datasetKey, SyncExecutionStatus.INTERRUPTED, now.minusSeconds(20));
+            createExecution(latestId, datasetKey, SyncExecutionStatus.QUEUED, now.minusSeconds(10));
+            createExecution(
+                    independentId, datasetKey + "-other", SyncExecutionStatus.FAILED_PERMANENT, now);
+            jdbcTemplate.update("UPDATE sync_execution SET retention_after = ? WHERE id IN (?, ?, ?)",
+                    java.sql.Timestamp.from(now.minusSeconds(1)), olderId, latestId, independentId);
+
+            List<UUID> candidates = syncRepository.retentionCandidates(now, 1);
+            assertEquals(1, candidates.size());
+            assertEquals(independentId, candidates.get(0));
+            assertEquals(3L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM sync_execution WHERE id IN (?, ?, ?)",
+                    Long.class, olderId, latestId, independentId));
+        } finally {
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id IN (?, ?, ?)",
+                    olderId, latestId, independentId);
+            jdbcTemplate.update("""
+                    DELETE FROM sync_workflow
+                    WHERE workflow = 'current-market' AND dataset_key LIKE ?
+                    """, datasetKey + "%");
+        }
     }
 
     @Sql(scripts = {"/fixtures/cleanup-synthetic-data.sql", "/fixtures/synthetic-data.sql"})
@@ -610,6 +963,130 @@ class DatabaseIntegrationTest {
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
 
         assertForbiddenProblem(response);
+    }
+
+    private void stageMarketBatch(
+            UUID executionId,
+            MarketScope market,
+            Instant observedAt,
+            List<NormalizedBatch.MarketListing> listings) {
+        for (int start = 0; start < listings.size(); start += 500) {
+            List<MarketCurrentPublicationPort.Listing> stagedListings = listings
+                    .subList(start, Math.min(start + 500, listings.size()))
+                    .stream()
+                    .map(listing -> new MarketCurrentPublicationPort.Listing(
+                            listing.canonicalItemId(),
+                            "test-provider",
+                            listing.providerListingId(),
+                            listing.unitPriceCopper(),
+                            listing.availableQuantity(),
+                            listing.timeLeft(),
+                            listing.provenance()))
+                    .toList();
+            marketPublication.stageListings(executionId, market, stagedListings);
+        }
+        List<MarketCurrentPublicationPort.ItemAggregate> aggregates =
+                MarketDataAggregator.aggregate(listings, true, false, "test-source").stream()
+                        .map(aggregate -> new MarketCurrentPublicationPort.ItemAggregate(
+                                aggregate.canonicalItemId(),
+                                aggregate.minimumUnitPriceCopper(),
+                                aggregate.listingWeightedMedianCopper(),
+                                aggregate.quantityWeightedMedianCopper(),
+                                aggregate.verifiedMaximumUnitPriceCopper(),
+                                aggregate.listingCount(),
+                                aggregate.totalSupply(),
+                                aggregate.supplyComplete(),
+                                aggregate.itemCoverageComplete(),
+                                aggregate.medianMethod(),
+                                aggregate.provenance()))
+                        .toList();
+        for (int start = 0; start < aggregates.size(); start += 500) {
+            marketPublication.stageAggregates(
+                    executionId,
+                    market,
+                    observedAt,
+                    aggregates.subList(start, Math.min(start + 500, aggregates.size())));
+        }
+    }
+
+    private static NormalizedBatch.CurrentMarketBatch marketBatch(
+            MarketIdentity market,
+            Instant observedAt,
+            Instant retrievedAt,
+            List<NormalizedBatch.MarketListing> listings) {
+        List<NormalizedBatch.MarketAggregate> aggregates =
+                MarketDataAggregator.aggregate(listings, true, false, "test-source");
+        return new NormalizedBatch.CurrentMarketBatch(
+                "test-provider",
+                "test-source",
+                observedAt,
+                retrievedAt,
+                true,
+                false,
+                market,
+                true,
+                false,
+                listings,
+                aggregates);
+    }
+
+    private void createRunningExecution(UUID id, String datasetKey, Instant now) {
+        createExecution(id, datasetKey, SyncExecutionStatus.RUNNING, now);
+    }
+
+    private void createExecution(
+            UUID id, String datasetKey, SyncExecutionStatus status, Instant now) {
+        syncRepository.createExecution(new SyncRepository.Execution(
+                id,
+                SyncWorkflow.CURRENT_MARKET,
+                datasetKey,
+                SyncTriggerType.MANUAL,
+                "test-provider",
+                "test-correlation-" + id,
+                status,
+                status == SyncExecutionStatus.RUNNING ? "PUBLISHING" : "COMPLETE",
+                null,
+                null,
+                now.minusSeconds(10),
+                now.plusSeconds(600),
+                now.plusSeconds(3600),
+                status == SyncExecutionStatus.RUNNING ? now : null,
+                status.isTerminal() ? now : null,
+                null,
+                null,
+                null,
+                null,
+                false,
+                null,
+                null,
+                null,
+                null));
+    }
+
+    private HttpResponse<String> getMarket(long itemId) throws IOException, InterruptedException {
+        return httpClient.send(
+                HttpRequest.newBuilder(URI.create(
+                                "http://127.0.0.1:" + serverPort + "/api/v1/markets/" + itemId))
+                        .GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> getMarketListings(long itemId)
+            throws IOException, InterruptedException {
+        return httpClient.send(
+                HttpRequest.newBuilder(URI.create(
+                                "http://127.0.0.1:" + serverPort
+                                        + "/api/v1/markets/" + itemId + "/listings"))
+                        .GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> getWatchlist() throws IOException, InterruptedException {
+        return httpClient.send(
+                HttpRequest.newBuilder(URI.create(
+                                "http://127.0.0.1:" + serverPort + "/api/v1/markets/watchlist"))
+                        .GET().build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     private CsrfCredentials getCsrfCredentials(String origin) throws IOException, InterruptedException {

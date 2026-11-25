@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import com.wowcompanion.catalog.application.CatalogLookup;
+import com.wowcompanion.catalog.application.CatalogPublication;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -23,7 +24,7 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
     public List<Map<String, Object>> searchItems(String query) {
         return jdbc.queryForList("""
             SELECT canonical_id AS "id", name, vendor_sell_copper AS "vendorSellCopper",
-                   retrieval_observed_at AS "retrievedAt", verification_status AS "verificationStatus"
+                   retrieved_at AS "retrievedAt", verification_status AS "verificationStatus"
             FROM catalog_item
             WHERE LOWER(name) LIKE LOWER(?)
             ORDER BY name
@@ -54,6 +55,46 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
             WHERE r.canonical_id = ?
             ORDER BY i.name
             """, recipeId);
+    }
+
+    @Override
+    public void publish(CatalogPublication.Batch batch) {
+        for (CatalogPublication.Item item : batch.items()) {
+            jdbc.update("""
+                INSERT INTO catalog_item
+                    (canonical_id, name, vendor_sell_copper, retrieval_observed_at,
+                     verification_status, source_observed_at, retrieved_at, source_provider)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (canonical_id) DO UPDATE
+                  SET name = EXCLUDED.name,
+                      vendor_sell_copper = EXCLUDED.vendor_sell_copper,
+                      retrieval_observed_at = EXCLUDED.retrieval_observed_at,
+                      verification_status = EXCLUDED.verification_status,
+                      source_observed_at = EXCLUDED.source_observed_at,
+                      retrieved_at = EXCLUDED.retrieved_at,
+                      source_provider = EXCLUDED.source_provider
+                """, item.canonicalId(), item.name(), item.vendorSellCopper(),
+                    batch.retrievedAt(), item.verificationStatus(),
+                    batch.sourceObservedAt(), batch.retrievedAt(), batch.provider());
+
+            Long internalId = jdbc.queryForObject(
+                    "SELECT id FROM catalog_item WHERE canonical_id = ?",
+                    Long.class, item.canonicalId());
+            int inserted = jdbc.update("""
+                INSERT INTO provider_mapping (item_id, provider, provider_item_id)
+                VALUES (?, ?, ?)
+                ON CONFLICT (provider, provider_item_id) DO NOTHING
+                """, internalId, batch.provider(), item.providerItemId());
+            if (inserted == 0) {
+                Long mappedItemId = jdbc.queryForObject("""
+                    SELECT item_id FROM provider_mapping
+                    WHERE provider = ? AND provider_item_id = ?
+                    """, Long.class, batch.provider(), item.providerItemId());
+                if (!internalId.equals(mappedItemId)) {
+                    throw new IllegalStateException("Provider item mapping conflicts with catalog identity.");
+                }
+            }
+        }
     }
 
     @Override
