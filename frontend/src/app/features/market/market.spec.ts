@@ -266,6 +266,58 @@ describe('MarketPage', () => {
     );
   });
 
+  it('uses a fresh seven-day window on delayed retry and ignores older success and failure', async () => {
+    const firstRequest = new Subject<MarketHistoryObservation[]>();
+    const retryRequest = new Subject<MarketHistoryObservation[]>();
+    const initialEnd = Date.parse('2026-01-08T00:00:00Z');
+    const retryEnd = Date.parse('2026-01-09T00:00:00Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(initialEnd);
+    api.history.mockReturnValueOnce(firstRequest).mockReturnValueOnce(retryRequest);
+    fixture = await mount();
+    const component = fixture.componentInstance;
+    component.select(catalogItem);
+    expect(component.historyWindowEnd()).toBe(initialEnd);
+
+    clock.mockReturnValue(retryEnd);
+    component.retryHistory();
+    expect(component.historyWindowEnd()).toBe(retryEnd);
+    expect(component.chartModel().start).toBe(retryEnd - 7 * 24 * 60 * 60 * 1000);
+
+    firstRequest.next([historyPoint('2026-01-07T12:00:00Z', 10, 20, 30)]);
+    firstRequest.error(new Error('superseded history failure'));
+    fixture.detectChanges();
+    expect(component.history()).toEqual([]);
+    expect(component.historyLoading()).toBe(true);
+    expect(component.historyError()).toBeNull();
+
+    retryRequest.next([historyPoint('2026-01-08T12:00:00Z', 40, 50, 60)]);
+    await settle();
+    expect(component.history().map((point) => point.observedAt)).toEqual(['2026-01-08T12:00:00Z']);
+    expect(component.historyLoading()).toBe(false);
+    expect(component.historyError()).toBeNull();
+  });
+
+  it('keeps a current retry failure when an older history success arrives late', async () => {
+    const firstRequest = new Subject<MarketHistoryObservation[]>();
+    const retryRequest = new Subject<MarketHistoryObservation[]>();
+    api.history.mockReturnValueOnce(firstRequest).mockReturnValueOnce(retryRequest);
+    fixture = await mount();
+    const component = fixture.componentInstance;
+    component.select(catalogItem);
+    component.retryHistory();
+
+    retryRequest.error(new Error('current history failure'));
+    fixture.detectChanges();
+    const currentError = component.historyError();
+    firstRequest.next([historyPoint('2026-01-07T12:00:00Z', 10, 20, 30)]);
+    await settle();
+
+    expect(component.history()).toEqual([]);
+    expect(component.historyError()).toBe(currentError);
+    expect(component.historyError()).toContain('Retry');
+    expect(component.historyLoading()).toBe(false);
+  });
+
   it('keeps only the latest catalog search result and ignores stale failures', async () => {
     fixture = await mount();
     const older = new Subject<CatalogItem[]>();

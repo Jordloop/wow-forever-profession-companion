@@ -459,6 +459,7 @@ export class MarketPage {
   private previousSearchQuery: string | null = null;
   private catalogLookupId = 0;
   private selectionGeneration = 0;
+  private historyRequestSequence = 0;
   private activeSelection: {
     itemId: number;
     generation: number;
@@ -538,8 +539,6 @@ export class MarketPage {
     this.nextListingRequestOffset = LISTING_PAGE_SIZE;
     this.history.set([]);
     this.historyError.set(null);
-    this.historyLoading.set(true);
-    this.historyWindowEnd.set(Date.now());
     this.marketLoading.set(true);
     this.api.market(item.id).subscribe({
       next: (value) => {
@@ -558,19 +557,7 @@ export class MarketPage {
         }
       },
     });
-    this.api.history(item.id).subscribe({
-      next: (value) => {
-        if (!this.isActiveSelection(item.id, generation, marketKey)) return;
-        this.history.set(value);
-        this.historyLoading.set(false);
-        this.historyError.set(null);
-      },
-      error: () => {
-        if (!this.isActiveSelection(item.id, generation, marketKey)) return;
-        this.historyLoading.set(false);
-        this.historyError.set('Could not load seven-day market history. Retry the request.');
-      },
-    });
+    this.requestHistory(item.id, generation, marketKey);
   }
 
   retrySelected() {
@@ -581,17 +568,24 @@ export class MarketPage {
   retryHistory() {
     const selected = this.selected();
     const active = this.activeSelection;
-    if (!selected || !active) return;
+    if (!selected || !active || selected.id !== active.itemId) return;
+    this.requestHistory(selected.id, active.generation, active.marketKey);
+  }
+
+  private requestHistory(itemId: number, generation: number, marketKey: string) {
+    const requestId = ++this.historyRequestSequence;
     this.historyLoading.set(true);
     this.historyError.set(null);
-    this.api.history(selected.id).subscribe({
+    this.historyWindowEnd.set(Date.now());
+    this.api.history(itemId).subscribe({
       next: (value) => {
-        if (!this.isActiveSelection(active.itemId, active.generation, active.marketKey)) return;
+        if (!this.isCurrentHistoryRequest(itemId, generation, marketKey, requestId)) return;
         this.history.set(value);
         this.historyLoading.set(false);
+        this.historyError.set(null);
       },
       error: () => {
-        if (!this.isActiveSelection(active.itemId, active.generation, active.marketKey)) return;
+        if (!this.isCurrentHistoryRequest(itemId, generation, marketKey, requestId)) return;
         this.historyLoading.set(false);
         this.historyError.set('Could not load seven-day market history. Retry the request.');
       },
@@ -747,6 +741,18 @@ export class MarketPage {
       this.activeSelection.generation === generation &&
       this.activeSelection.marketKey === marketKey &&
       this.marketKey(this.context.market()) === marketKey
+    );
+  }
+
+  private isCurrentHistoryRequest(
+    itemId: number,
+    generation: number,
+    marketKey: string,
+    requestId: number,
+  ) {
+    return (
+      requestId === this.historyRequestSequence &&
+      this.isActiveSelection(itemId, generation, marketKey)
     );
   }
 

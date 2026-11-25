@@ -7,6 +7,13 @@ const history = [
   observation('2026-01-01T12:00:00Z', 10, 100, 900),
 ];
 
+interface SearchTiming {
+  inputAt: number;
+  requestStart: number;
+  responseEnd: number;
+  renderedAt: number;
+}
+
 test('shows observed market history on the full seven-day UTC domain', async ({ page }) => {
   await page.addInitScript((end) => {
     Date.now = () => Date.parse(end);
@@ -102,57 +109,94 @@ test('debounces catalog search and records the three BA-R006 latency components'
     inputToResultsMs: number;
   }> = [];
   const catalogQueries: string[] = [];
-  const inputTimes = new Map<string, number>();
-  const requestTimes = new Map<string, { inputAt: number; requestAt: number }>();
-  const responseTimes = new Map<string, number>();
-  const resultTimes = new Map<string, number>();
-  await page.exposeFunction('__cp05MarketInput', (query: string, timestamp: number) => {
-    inputTimes.set(query, timestamp);
-  });
-  await page.exposeFunction('__cp05MarketResult', (query: string, timestamp: number) => {
-    resultTimes.set(query, timestamp);
-  });
   await page.addInitScript(() => {
+    const observedWindow = window as Window & {
+      __cp05InputTimes: Record<string, number>;
+      __cp05RequestTimings: Record<string, { requestStart: number; responseEnd: number }>;
+      __cp05SearchTimings: Record<string, SearchTiming>;
+      __cp05RecordRenderedResult: (query: string) => SearchTiming | null;
+    };
+    observedWindow.__cp05InputTimes = {};
+    observedWindow.__cp05RequestTimings = {};
+    observedWindow.__cp05SearchTimings = {};
+    const expectedResults: Record<string, string[]> = {
+      Copper: ['Copper Bar', 'Copper Ore'],
+      'Copper Ore': ['Copper Ore'],
+      'Copper Bar': ['Copper Bar'],
+    };
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const requestUrl = args[0] instanceof Request ? args[0].url : String(args[0]);
+      const url = new URL(requestUrl, location.href);
+      const query = url.pathname === '/api/v1/catalog/items' ? url.searchParams.get('q') : null;
+      const inputAt = query == null ? null : observedWindow.__cp05InputTimes[query];
+      const requestStart = performance.now();
+      const response = await originalFetch(...args);
+      if (query != null && inputAt != null) {
+        observedWindow.__cp05RequestTimings[query] = {
+          requestStart,
+          responseEnd: performance.now(),
+        };
+      }
+      return response;
+    };
+    const recordRenderedResult = (query: string) => {
+      const input = document.querySelector('input[placeholder="Copper"]');
+      if (!(input instanceof HTMLInputElement) || input.value.trim() !== query) return null;
+      const existingTiming = observedWindow.__cp05SearchTimings[query];
+      if (existingTiming != null) return existingTiming;
+      const inputAt = observedWindow.__cp05InputTimes[query];
+      const request = observedWindow.__cp05RequestTimings[query];
+      if (inputAt == null || request == null || !expectedResults[query]) {
+        return null;
+      }
+
+      const list = input.closest('label')?.parentElement?.querySelector('.list');
+      if (!list || list.querySelector('[role="status"], [role="alert"]')) return null;
+      const names = Array.from(list.querySelectorAll('button'))
+        .map((button) => button.textContent?.trim() ?? '')
+        .sort();
+      if (
+        names.join('|') !== expectedResults[query].join('|') ||
+        request.requestStart <= inputAt ||
+        request.responseEnd < request.requestStart
+      ) {
+        return null;
+      }
+
+      const timing = {
+        inputAt,
+        requestStart: request.requestStart,
+        responseEnd: request.responseEnd,
+        renderedAt: performance.now(),
+      };
+      observedWindow.__cp05SearchTimings[query] = timing;
+      return timing;
+    };
+    observedWindow.__cp05RecordRenderedResult = recordRenderedResult;
+    new MutationObserver(() => {
+      const input = document.querySelector('input[placeholder="Copper"]');
+      if (input instanceof HTMLInputElement) {
+        recordRenderedResult(input.value.trim());
+      }
+    }).observe(document, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+
     document.addEventListener('input', (event) => {
       const input = event.target;
-      if (input instanceof HTMLInputElement && input.placeholder === 'Copper') {
-        const query = input.value;
-        (
-          window as Window & {
-            __cp05MarketInput?: (query: string, timestamp: number) => Promise<void>;
-          }
-        ).__cp05MarketInput?.(query, Date.now());
-        const list = input.closest('label')?.parentElement?.querySelector('.list');
-        if (!list) return;
-        const observer = new MutationObserver(() => {
-          if (list.querySelector('[role="status"], [role="alert"]')) return;
-          if (!list.querySelector('button')) return;
-          (
-            window as Window & {
-              __cp05MarketResult?: (query: string, timestamp: number) => Promise<void>;
-            }
-          ).__cp05MarketResult?.(query, Date.now());
-          observer.disconnect();
-        });
-        observer.observe(list, { childList: true, subtree: true });
-      }
+      if (!(input instanceof HTMLInputElement) || input.placeholder !== 'Copper') return;
+
+      const query = input.value.trim();
+      observedWindow.__cp05InputTimes[query] = performance.now();
     });
   });
   page.on('request', (request) => {
     const url = new URL(request.url());
     if (url.pathname === '/api/v1/catalog/items') {
-      const query = url.searchParams.get('q') ?? '';
-      catalogQueries.push(query);
-      const inputAt = inputTimes.get(query);
-      if (inputAt != null) {
-        requestTimes.set(query, { inputAt, requestAt: Date.now() });
-      }
-    }
-  });
-  page.on('response', (response) => {
-    const url = new URL(response.url());
-    if (url.pathname === '/api/v1/catalog/items') {
-      responseTimes.set(url.searchParams.get('q') ?? '', Date.now());
+      catalogQueries.push(url.searchParams.get('q') ?? '');
     }
   });
   await page.goto('/market');
@@ -190,26 +234,34 @@ test('debounces catalog search and records the three BA-R006 latency components'
       await expect(page.getByRole('button', { name: 'Copper Bar', exact: true })).toBeVisible();
     }
 
-    const request = requestTimes.get(query);
-    const responseAt = responseTimes.get(query);
-    const inputAt = inputTimes.get(query);
-    await expect.poll(() => resultTimes.get(query)).toBeDefined();
-    const resultsAt = resultTimes.get(query);
-    expect(request).toBeDefined();
-    expect(responseAt).toBeDefined();
-    expect(inputAt).toBeDefined();
-    expect(resultsAt).toBeDefined();
-    metrics.push({
+    const timing = await page.evaluate(
+      (measuredQuery) =>
+        (
+          window as Window & {
+            __cp05RecordRenderedResult?: (value: string) => SearchTiming | null;
+          }
+        ).__cp05RecordRenderedResult?.(measuredQuery) ?? null,
       query,
-      debounceMs: request!.requestAt - request!.inputAt,
-      requestLatencyMs: responseAt! - request!.requestAt,
-      inputToResultsMs: resultsAt! - inputAt!,
-    });
+    );
+    expect(timing).not.toBeNull();
+    const measurement = {
+      query,
+      debounceMs: timing!.requestStart - timing!.inputAt,
+      requestLatencyMs: timing!.responseEnd - timing!.requestStart,
+      inputToResultsMs: timing!.renderedAt - timing!.inputAt,
+    };
+    expect(measurement.inputToResultsMs).toBeGreaterThanOrEqual(
+      measurement.debounceMs + measurement.requestLatencyMs - 1,
+    );
+    metrics.push(measurement);
   }
 
   expect(catalogQueries).not.toContain('Cop');
-  expect(metrics.every((measurement) => measurement.inputToResultsMs < 300)).toBe(true);
   console.info(`CP-05 search timings: ${JSON.stringify(metrics)}`);
+  expect(
+    metrics.every((measurement) => measurement.inputToResultsMs < 300),
+    JSON.stringify(metrics),
+  ).toBe(true);
 });
 
 function observation(
