@@ -8,9 +8,13 @@ import { ErrorNoticeService } from '../core/error-handling';
       <section class="error-notice" role="alert">
         <div>
           <p>{{ notice.message }}</p>
-          <small>Diagnostic ID: <code>{{ notice.diagnosticId }}</code></small>
+          <small
+            >Diagnostic ID: <code>{{ notice.diagnosticId }}</code></small
+          >
         </div>
-        <button type="button" aria-label="Dismiss error message" (click)="dismiss()">Dismiss</button>
+        <button type="button" aria-label="Dismiss error message" (click)="dismiss()">
+          Dismiss
+        </button>
       </section>
     }
   `,

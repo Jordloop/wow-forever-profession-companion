@@ -31,9 +31,10 @@ Herbalism on the US Normal Alliance market.
 
 ## Project Status
 
-Application development is underway. The initial development
-milestone focuses on application infrastructure, persistence,
-logging, diagnostics, security, and automated testing.
+The M01 application foundation is complete. Corrective development for
+M02–M05 is ongoing; provider access, reference-data coverage, licensing,
+retention, deployment verification, and formal milestone acceptance remain
+open. No verified live profession dataset is currently promised.
 
 Installation and configuration instructions will be added as
 the application becomes operational.

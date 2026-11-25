@@ -1,7 +1,14 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiService, type EffectiveReferenceField } from '../../core/api.service';
+import {
+  ApiService,
+  type EffectiveReferenceField,
+  type ProfessionReference,
+  type ProfessionRecipe,
+  type RecipeMaterial,
+} from '../../core/api.service';
+import { ApplicationContext } from '../../core/application-context';
 import { ProfessionsPage } from './professions';
 
 describe('ProfessionsPage effective reference consumption', () => {
@@ -38,6 +45,36 @@ describe('ProfessionsPage effective reference consumption', () => {
     correctionEvidenceUrl: null,
     correctionEvidenceNote: null,
     unresolved: false,
+  });
+
+  const recipe = (id: string, profession: string): ProfessionRecipe => ({
+    id,
+    profession,
+    name: id,
+    learnedSkill: 1,
+    outputQuantity: 1,
+    outputItemId: null,
+    outputItemName: null,
+    outputItemSourceProvider: null,
+    outputItemSourceObservedAt: null,
+    outputItemRetrievedAt: null,
+    verificationStatus: null,
+    provenance: null,
+    effectiveFields: {},
+  });
+
+  const material = (recipeId: string): RecipeMaterial => ({
+    recipeId,
+    profession: 'Mining',
+    itemId: 2770,
+    name: `${recipeId} material`,
+    itemSourceProvider: 'FOREVERDB',
+    itemSourceObservedAt: null,
+    itemRetrievedAt: null,
+    quantity: 1,
+    verificationStatus: 'UNVERIFIED',
+    provenance: 'ForeverDB',
+    effectiveFields: {},
   });
 
   beforeEach(async () => {
@@ -90,6 +127,7 @@ describe('ProfessionsPage effective reference consumption', () => {
       imports: [ProfessionsPage],
       providers: [{ provide: ApiService, useValue: api }],
     }).compileComponents();
+    TestBed.inject(ApplicationContext).selectCharacter('test-character');
     fixture = TestBed.createComponent(ProfessionsPage);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -115,5 +153,126 @@ describe('ProfessionsPage effective reference consumption', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('8 × Copper Ore');
+  });
+
+  it('hides profession data when no character is selected', async () => {
+    TestBed.inject(ApplicationContext).selectCharacter(null);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain(
+      'Select a character before opening profession features.',
+    );
+    expect(fixture.nativeElement.textContent).not.toContain('Corrected recipe name');
+    expect(fixture.componentInstance.recipes()).toEqual([]);
+    expect(fixture.componentInstance.referenceData()).toEqual([]);
+  });
+
+  it('ignores profession data responses from a previous character selection', () => {
+    const oldRecipes = new Subject<ProfessionRecipe[]>();
+    const oldReferences = new Subject<ProfessionReference[]>();
+    const oldRecipe = recipe('OLD_HERBALISM_RECIPE', 'Herbalism');
+    api.recipes.mockReturnValueOnce(oldRecipes);
+    api.professionReference.mockReturnValueOnce(oldReferences);
+
+    fixture.componentInstance.choose('Herbalism');
+    fixture.detectChanges();
+    TestBed.inject(ApplicationContext).selectCharacter('another-character');
+    fixture.detectChanges();
+    oldRecipes.next([oldRecipe]);
+    oldReferences.next([
+      {
+        profession: 'Herbalism',
+        subjectType: 'training',
+        contextKey: '',
+        subjectKey: 'old-herbalism-training',
+        displayName: null,
+        sourceDisplayName: null,
+        minimumSkill: null,
+        rankCap: null,
+        eligibilityStatus: 'UNKNOWN',
+        verificationStatus: null,
+        provenance: null,
+        fields: {},
+      },
+    ]);
+
+    expect(fixture.componentInstance.recipes()).not.toContain(oldRecipe);
+    expect(fixture.componentInstance.referenceData()).toEqual([]);
+  });
+
+  it('keeps only the latest profession load after stale success and failure responses', () => {
+    const oldRecipes = new Subject<ProfessionRecipe[]>();
+    const oldReference = new Subject<ProfessionReference[]>();
+    const currentRecipe = recipe('HERBALISM_RECIPE', 'Herbalism');
+    const currentReference = {
+      profession: 'Herbalism',
+      subjectType: 'training',
+      contextKey: '',
+      subjectKey: 'herbalism-training',
+      displayName: 'Herbalism Training',
+      sourceDisplayName: null,
+      minimumSkill: 1,
+      rankCap: 75,
+      eligibilityStatus: 'UNKNOWN',
+      verificationStatus: 'UNVERIFIED',
+      provenance: null,
+      fields: {},
+    };
+    api.recipes.mockReturnValueOnce(oldRecipes).mockReturnValueOnce(of([currentRecipe]));
+    api.professionReference
+      .mockReturnValueOnce(oldReference)
+      .mockReturnValueOnce(of([currentReference]));
+
+    fixture.componentInstance.load('Mining');
+    fixture.detectChanges();
+    fixture.componentInstance.choose('Herbalism');
+    fixture.detectChanges();
+    oldRecipes.next([recipe('MINING_RECIPE', 'Mining')]);
+    oldReference.error(new Error('stale failure'));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.profession()).toBe('Herbalism');
+    expect(fixture.componentInstance.recipes()).toEqual([currentRecipe]);
+    expect(fixture.componentInstance.referenceData()).toEqual([currentReference]);
+    expect(fixture.componentInstance.error()).toBeNull();
+    expect(fixture.componentInstance.loading()).toBe(false);
+  });
+
+  it('does not let an older recipe-material success replace the selected recipe', () => {
+    const oldMaterials = new Subject<RecipeMaterial[]>();
+    const first = recipe('MINING_RECIPE_A', 'Mining');
+    const second = recipe('MINING_RECIPE_B', 'Mining');
+    api.recipeMaterials
+      .mockReturnValueOnce(oldMaterials)
+      .mockReturnValueOnce(of([material(second.id)]));
+    fixture.componentInstance.recipes.set([first, second]);
+
+    fixture.componentInstance.showMaterials(first.id);
+    fixture.componentInstance.showMaterials(second.id);
+    oldMaterials.next([material(first.id)]);
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.selectedRecipe()).toBe(second.id);
+    expect(fixture.componentInstance.materials()).toEqual([material(second.id)]);
+  });
+
+  it('ignores an older recipe-material failure after a newer selection succeeds', () => {
+    const oldMaterials = new Subject<RecipeMaterial[]>();
+    const first = recipe('MINING_RECIPE_A', 'Mining');
+    const second = recipe('MINING_RECIPE_B', 'Mining');
+    api.recipeMaterials
+      .mockReturnValueOnce(oldMaterials)
+      .mockReturnValueOnce(of([material(second.id)]));
+    fixture.componentInstance.recipes.set([first, second]);
+
+    fixture.componentInstance.showMaterials(first.id);
+    fixture.componentInstance.showMaterials(second.id);
+    oldMaterials.error(new Error('stale failure'));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.materials()).toEqual([material(second.id)]);
+    expect(fixture.componentInstance.error()).toBeNull();
   });
 });

@@ -345,7 +345,7 @@ class DatabaseIntegrationTest {
                     failedObservedAt,
                     failedObservedAt.plusSeconds(60),
                     failedListings);
-            assertThrows(org.springframework.dao.DataAccessException.class,
+            assertThrows(IllegalStateException.class,
                     () -> syncPublication.publishCurrentMarket(
                     failedExecution,
                     failedBatch,

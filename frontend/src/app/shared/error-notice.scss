@@ -1,4 +1,6 @@
-:host { display: block; }
+:host {
+  display: block;
+}
 .error-notice {
   display: flex;
   align-items: center;
@@ -11,8 +13,14 @@
   border-left-width: 4px;
   border-radius: 4px;
 }
-.error-notice p { margin: 0 0 4px; }
-.error-notice code { overflow-wrap: anywhere; }
+.error-notice p {
+  margin: 0 0 4px;
+}
+.error-notice code {
+  overflow-wrap: anywhere;
+}
 @media (max-width: 480px) {
-  .error-notice { align-items: flex-start; }
+  .error-notice {
+    align-items: flex-start;
+  }
 }

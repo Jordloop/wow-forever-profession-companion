@@ -46,6 +46,9 @@
         <option [ngValue]="character.id">{{ character.name }}</option>
       }
     </select>
+    @if (context.characterListError()) {
+      <small role="alert">{{ context.characterListError() }}</small>
+    }
   </header>
   <app-error-notice />
   <div id="workspace" tabindex="-1"><router-outlet /></div>

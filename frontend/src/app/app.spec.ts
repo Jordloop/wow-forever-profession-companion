@@ -9,7 +9,7 @@ import { ApplicationContext } from './core/application-context';
 import { ApiService, SyncExecution, SyncWorkflowStatus } from './core/api.service';
 import { SynchronizationCoordinator } from './core/synchronization-coordinator';
 import { SourceAttribution } from './shared/source-attribution';
-import { of } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 
 const currentMarketStatus: SyncWorkflowStatus = {
   workflow: 'current-market',
@@ -151,6 +151,45 @@ describe('Frontend foundation', () => {
     expect(context.market()).toEqual({ region: 'US', ruleset: 'Normal', faction: 'Alliance' });
     context.selectCharacter(null);
     expect(context.characterId()).toBeNull();
+  });
+
+  it('ignores a stale startup character list response', async () => {
+    const api = apiStub();
+    const pending = new Subject<never[]>();
+    vi.spyOn(api, 'characters').mockReturnValueOnce(pending);
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [provideRouter(routes), { provide: ApiService, useValue: api }],
+    }).compileComponents();
+    const context = TestBed.inject(ApplicationContext);
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+
+    const request = context.beginCharacterListRequest();
+    context.setCharacters([{ id: 'current', name: 'Current Character' }], request);
+    pending.next([]);
+    fixture.detectChanges();
+
+    expect(context.characters()).toEqual([{ id: 'current', name: 'Current Character' }]);
+  });
+
+  it('reports a startup character-list failure without clearing existing state', async () => {
+    const api = apiStub();
+    vi.spyOn(api, 'characters').mockReturnValueOnce(throwError(() => new Error('unavailable')));
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [provideRouter(routes), { provide: ApiService, useValue: api }],
+    }).compileComponents();
+    const context = TestBed.inject(ApplicationContext);
+    const request = context.beginCharacterListRequest();
+    context.setCharacters([{ id: 'current', name: 'Current Character' }], request);
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+
+    expect(context.characters()).toEqual([{ id: 'current', name: 'Current Character' }]);
+    expect(fixture.nativeElement.textContent).toContain(
+      'Characters could not be loaded. Try again.',
+    );
   });
 
   it('shows a visible ForeverDB link when that source is used', () => {

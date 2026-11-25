@@ -6,26 +6,17 @@ import {
   ApiService,
   type EffectiveReferenceField,
   type ProfessionRecipe,
+  type ProfessionReference,
   type RecipeMaterial,
   type ReferenceCorrection,
 } from '../../core/api.service';
 import { workspaces } from '../../core/workspaces';
-import { SourceAttribution, type DataSource } from '../../shared/source-attribution';
-
-type ReferenceRow = {
-  profession: string;
-  subjectType: string;
-  contextKey: string;
-  subjectKey: string;
-  displayName: string | null;
-  sourceDisplayName: string | null;
-  minimumSkill: number | null;
-  rankCap: number | null;
-  eligibilityStatus: string;
-  verificationStatus: string | null;
-  provenance: string | null;
-  fields: Record<string, EffectiveReferenceField>;
-};
+import {
+  SourceAttribution,
+  sourceAttribution,
+  sourceAttributionForSources,
+  type DataSource,
+} from '../../shared/source-attribution';
 
 type GatheringAssertion = {
   id: number;
@@ -137,7 +128,7 @@ type GatheringAssertion = {
         <label
           >Corrected value
           @if (fieldName === 'eligibilityStatus') {
-            <select [(ngModel)]="correctedValue">
+            <select [(ngModel)]="correctedValue" [disabled]="saving()">
               <option value="UNKNOWN">UNKNOWN</option>
               <option value="ELIGIBLE">ELIGIBLE</option>
               <option value="INELIGIBLE">INELIGIBLE</option>
@@ -145,6 +136,7 @@ type GatheringAssertion = {
           } @else {
             <input
               [(ngModel)]="correctedValue"
+              [disabled]="saving()"
               [attr.inputmode]="
                 fieldName === 'name' || fieldName === 'displayName' ? null : 'numeric'
               "
@@ -153,7 +145,7 @@ type GatheringAssertion = {
         </label>
         <label
           >Evidence type
-          <select [(ngModel)]="evidenceKind">
+          <select [(ngModel)]="evidenceKind" [disabled]="saving()">
             <option value="">No evidence recorded</option>
             <option value="IN_GAME_OBSERVATION">In-game observation</option>
             <option value="EXTERNAL_REFERENCE">External reference</option>
@@ -163,20 +155,20 @@ type GatheringAssertion = {
         @if (evidenceKind === 'EXTERNAL_REFERENCE') {
           <label
             >Evidence URL
-            <input [(ngModel)]="evidenceUrl" type="url" autocomplete="url" />
+            <input [(ngModel)]="evidenceUrl" type="url" autocomplete="url" [disabled]="saving()" />
           </label>
         }
         @if (evidenceKind === 'IN_GAME_OBSERVATION' || evidenceKind === 'MANUAL_NOTE') {
           <label
             >Evidence note
-            <textarea [(ngModel)]="evidenceNote"></textarea>
+            <textarea [(ngModel)]="evidenceNote" [disabled]="saving()"></textarea>
           </label>
         }
       </div>
       <div class="actions">
         <button (click)="saveCorrection()" [disabled]="saving()">Save correction</button>
         @if (editingCorrectionId() || reviewingCorrectionId()) {
-          <button class="secondary" (click)="resetCorrectionForm()">
+          <button class="secondary" (click)="resetCorrectionForm()" [disabled]="saving()">
             {{ reviewingCorrectionId() ? 'Cancel review' : 'Cancel edit' }}
           </button>
         }
@@ -193,22 +185,26 @@ type GatheringAssertion = {
       <div class="form-grid">
         <label
           >Profession
-          <select [(ngModel)]="assertionProfession" (ngModelChange)="onProfessionChange($event)">
+          <select
+            [(ngModel)]="assertionProfession"
+            (ngModelChange)="onProfessionChange($event)"
+            [disabled]="saving()"
+          >
             <option value="Mining">Mining</option>
             <option value="Herbalism">Herbalism</option>
           </select>
         </label>
         <label
           >Canonical item ID
-          <input [(ngModel)]="assertionItemId" inputmode="numeric" />
+          <input [(ngModel)]="assertionItemId" inputmode="numeric" [disabled]="saving()" />
         </label>
         <label
           >Minimum skill (optional)
-          <input [(ngModel)]="assertionMinimumSkill" inputmode="numeric" />
+          <input [(ngModel)]="assertionMinimumSkill" inputmode="numeric" [disabled]="saving()" />
         </label>
         <label
           >Eligibility
-          <select [(ngModel)]="assertionEligibility">
+          <select [(ngModel)]="assertionEligibility" [disabled]="saving()">
             <option value="UNKNOWN">UNKNOWN</option>
             <option value="ELIGIBLE">ELIGIBLE</option>
             <option value="INELIGIBLE">INELIGIBLE</option>
@@ -216,7 +212,7 @@ type GatheringAssertion = {
         </label>
         <label
           >Evidence type
-          <select [(ngModel)]="assertionEvidenceKind">
+          <select [(ngModel)]="assertionEvidenceKind" [disabled]="saving()">
             <option value="">No evidence recorded</option>
             <option value="IN_GAME_OBSERVATION">In-game observation</option>
             <option value="EXTERNAL_REFERENCE">External reference</option>
@@ -226,7 +222,12 @@ type GatheringAssertion = {
         @if (assertionEvidenceKind === 'EXTERNAL_REFERENCE') {
           <label
             >Evidence URL
-            <input [(ngModel)]="assertionEvidenceUrl" type="url" autocomplete="url" />
+            <input
+              [(ngModel)]="assertionEvidenceUrl"
+              type="url"
+              autocomplete="url"
+              [disabled]="saving()"
+            />
           </label>
         }
         @if (
@@ -234,7 +235,7 @@ type GatheringAssertion = {
         ) {
           <label
             >Evidence note
-            <textarea [(ngModel)]="assertionEvidenceNote"></textarea>
+            <textarea [(ngModel)]="assertionEvidenceNote" [disabled]="saving()"></textarea>
           </label>
         }
       </div>
@@ -288,7 +289,7 @@ type GatheringAssertion = {
                 @if (source.provenance) {
                   · {{ source.provenance }}
                 }
-                <app-source-attribution [sources]="sourceNames([source])" />
+                <app-source-attribution [sources]="attributionForSources([source])" />
               </div>
             }
             @for (assertion of field.value.assertions; track assertionKey(assertion)) {
@@ -351,7 +352,9 @@ type GatheringAssertion = {
         @if (recipe.outputItemName) {
           <div>
             Output item: {{ recipe.outputItemName }}
-            <app-source-attribution [sources]="providerSources(recipe.outputItemSourceProvider)" />
+            <app-source-attribution
+              [sources]="attributionForProvider(recipe.outputItemSourceProvider)"
+            />
           </div>
           <small>
             Item source {{ recipe.outputItemSourceProvider || 'unknown' }} · Observed
@@ -377,7 +380,7 @@ type GatheringAssertion = {
                 @if (source.provenance) {
                   · {{ source.provenance }}
                 }
-                <app-source-attribution [sources]="sourceNames([source])" />
+                <app-source-attribution [sources]="attributionForSources([source])" />
               </div>
             }
             @if (field.value.correctionEvidenceUrl) {
@@ -405,7 +408,11 @@ type GatheringAssertion = {
             }
           </div>
         }
-        <button class="secondary" (click)="selectRecipe(recipe)" [disabled]="loadingMaterials()">
+        <button
+          class="secondary"
+          (click)="selectRecipe(recipe)"
+          [disabled]="saving() || loadingMaterials()"
+        >
           {{
             selectedRecipeId() === recipe.id ? 'Selected for material review' : 'Review materials'
           }}
@@ -428,7 +435,7 @@ type GatheringAssertion = {
         <section class="panel">
           <strong>{{ material.name }} ({{ material.itemId }})</strong>
           <small>Recipe {{ material.recipeId }} · {{ material.profession }}</small>
-          <app-source-attribution [sources]="providerSources(material.itemSourceProvider)" />
+          <app-source-attribution [sources]="attributionForProvider(material.itemSourceProvider)" />
           <small>
             Item source {{ material.itemSourceProvider || 'unknown' }} · Observed
             {{ material.itemSourceObservedAt || 'unknown' }} · Retrieved
@@ -452,7 +459,7 @@ type GatheringAssertion = {
                   @if (source.provenance) {
                     · {{ source.provenance }}
                   }
-                  <app-source-attribution [sources]="sourceNames([source])" />
+                  <app-source-attribution [sources]="attributionForSources([source])" />
                 </div>
               }
               @if (field.value.correctionEvidenceUrl) {
@@ -517,7 +524,9 @@ type GatheringAssertion = {
         }
         <div class="actions">
           @if (correction.state === 'ACTIVE') {
-            <button class="secondary" (click)="editCorrection(correction)">Edit</button>
+            <button class="secondary" (click)="editCorrection(correction)" [disabled]="saving()">
+              Edit
+            </button>
             @if (correction.verificationStatus === 'UNVERIFIED') {
               <button
                 class="secondary"
@@ -528,7 +537,7 @@ type GatheringAssertion = {
               </button>
             }
           } @else {
-            <button class="secondary" (click)="reviewCorrection(correction)">
+            <button class="secondary" (click)="reviewCorrection(correction)" [disabled]="saving()">
               Resolve review item
             </button>
           }
@@ -659,12 +668,14 @@ type GatheringAssertion = {
 export class ReferenceDataPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'reference-data')!;
   private readonly api = inject(ApiService);
+  readonly attributionForProvider = sourceAttribution;
+  readonly attributionForSources = sourceAttributionForSources;
   readonly loading = signal(false);
   readonly loaded = signal(false);
   readonly saving = signal(false);
   readonly error = signal<string | null>(null);
   readonly notice = signal<string | null>(null);
-  readonly referenceRows = signal<ReferenceRow[]>([]);
+  readonly referenceRows = signal<ProfessionReference[]>([]);
   readonly corrections = signal<ReferenceCorrection[]>([]);
   readonly assertions = signal<GatheringAssertion[]>([]);
   readonly recipes = signal<ProfessionRecipe[]>([]);
@@ -672,6 +683,9 @@ export class ReferenceDataPage {
   readonly selectedRecipeId = signal<string | null>(null);
   readonly materialsForRecipeId = signal<string | null>(null);
   readonly loadingMaterials = signal(false);
+  private loadRequest = 0;
+  private materialsRequest = 0;
+  private mutationRequest = 0;
 
   profession = 'Mining';
   subjectType = 'training';
@@ -698,30 +712,7 @@ export class ReferenceDataPage {
   }
 
   supportedFields() {
-    switch (this.subjectType) {
-      case 'training':
-        return [
-          { value: 'displayName', label: 'Display name' },
-          { value: 'minimumSkill', label: 'Minimum skill' },
-          { value: 'rankCap', label: 'Rank cap' },
-        ];
-      case 'recipe':
-        return [
-          { value: 'name', label: 'Recipe name' },
-          { value: 'learnedSkill', label: 'Learned skill' },
-          { value: 'outputQuantity', label: 'Output quantity' },
-          { value: 'outputItemId', label: 'Output item ID' },
-        ];
-      case 'recipe_material':
-        return [{ value: 'quantity', label: 'Material quantity' }];
-      case 'gathering':
-        return [
-          { value: 'eligibilityStatus', label: 'Eligibility' },
-          { value: 'minimumSkill', label: 'Minimum skill' },
-        ];
-      default:
-        return [];
-    }
+    return this.fieldOptionsFor(this.subjectType);
   }
 
   subjectKeyLabel() {
@@ -739,17 +730,20 @@ export class ReferenceDataPage {
   }
 
   load() {
+    const request = ++this.loadRequest;
+    const profession = this.profession;
     const hadLoaded = this.loaded();
     this.loading.set(true);
     this.error.set(null);
     forkJoin({
-      reference: this.api.professionReference(this.profession),
+      reference: this.api.professionReference(profession),
       corrections: this.api.corrections(),
-      assertions: this.api.gatheringAssertions(this.profession),
-      recipes: this.api.recipes(this.profession),
+      assertions: this.api.gatheringAssertions(profession),
+      recipes: this.api.recipes(profession),
     }).subscribe({
       next: (value) => {
-        this.referenceRows.set(value.reference as ReferenceRow[]);
+        if (request !== this.loadRequest || profession !== this.profession) return;
+        this.referenceRows.set(value.reference);
         this.corrections.set(value.corrections);
         this.assertions.set(value.assertions);
         this.recipes.set(value.recipes);
@@ -757,6 +751,7 @@ export class ReferenceDataPage {
         this.loading.set(false);
       },
       error: () => {
+        if (request !== this.loadRequest || profession !== this.profession) return;
         this.loading.set(false);
         this.error.set(
           hadLoaded
@@ -768,11 +763,20 @@ export class ReferenceDataPage {
   }
 
   onProfessionChange(profession: string) {
+    this.mutationRequest += 1;
+    this.saving.set(false);
     this.profession = profession;
     this.assertionProfession = profession;
+    this.referenceRows.set([]);
+    this.corrections.set([]);
+    this.assertions.set([]);
+    this.recipes.set([]);
     this.selectedRecipeId.set(null);
     this.materialsForRecipeId.set(null);
     this.materials.set([]);
+    this.loadingMaterials.set(false);
+    this.materialsRequest += 1;
+    this.loaded.set(false);
     this.load();
   }
 
@@ -955,20 +959,6 @@ export class ReferenceDataPage {
     return value === null || value === undefined || value === '' ? 'Unknown' : String(value);
   }
 
-  sourceNames(sources: EffectiveReferenceField['sources']): readonly DataSource[] {
-    return sources.some(
-      (source) =>
-        source.provider?.toUpperCase() === 'FOREVERDB' ||
-        source.provenance?.toUpperCase().includes('FOREVERDB'),
-    )
-      ? ['foreverdb']
-      : [];
-  }
-
-  providerSources(provider: string | null): readonly DataSource[] {
-    return provider?.toUpperCase() === 'FOREVERDB' ? ['foreverdb'] : [];
-  }
-
   evidenceSources(url: string | null): readonly DataSource[] {
     if (!url) return [];
     try {
@@ -1000,7 +990,7 @@ export class ReferenceDataPage {
     this.evidenceNote = '';
   }
 
-  canCorrect(record: ReferenceRow | ProfessionRecipe | RecipeMaterial, fieldName: string) {
+  canCorrect(record: ProfessionReference | ProfessionRecipe | RecipeMaterial, fieldName: string) {
     if ('subjectType' in record) {
       return this.supportedFieldsFor(record.subjectType).includes(fieldName);
     }
@@ -1010,7 +1000,7 @@ export class ReferenceDataPage {
     return fieldName === 'quantity';
   }
 
-  beginCorrection(reference: ReferenceRow, fieldName: string) {
+  beginCorrection(reference: ProfessionReference, fieldName: string) {
     this.editingCorrectionId.set(null);
     this.reviewingCorrectionId.set(null);
     this.profession = reference.profession;
@@ -1059,16 +1049,34 @@ export class ReferenceDataPage {
   }
 
   selectRecipe(recipe: ProfessionRecipe) {
+    if (recipe.profession !== this.profession) return;
+    const request = ++this.materialsRequest;
     this.selectedRecipeId.set(recipe.id);
+    this.materials.set([]);
+    this.materialsForRecipeId.set(null);
     this.loadingMaterials.set(true);
     this.error.set(null);
     this.api.recipeMaterials(recipe.id).subscribe({
       next: (materials) => {
+        if (
+          request !== this.materialsRequest ||
+          this.selectedRecipeId() !== recipe.id ||
+          this.profession !== recipe.profession
+        ) {
+          return;
+        }
         this.materials.set(materials);
         this.materialsForRecipeId.set(recipe.id);
         this.loadingMaterials.set(false);
       },
       error: () => {
+        if (
+          request !== this.materialsRequest ||
+          this.selectedRecipeId() !== recipe.id ||
+          this.profession !== recipe.profession
+        ) {
+          return;
+        }
         this.loadingMaterials.set(false);
         this.error.set('Recipe materials could not be loaded. Try again.');
       },
@@ -1076,11 +1084,31 @@ export class ReferenceDataPage {
   }
 
   private supportedFieldsFor(subjectType: string) {
+    return this.fieldOptionsFor(subjectType).map((field) => field.value);
+  }
+
+  private fieldOptionsFor(subjectType: string) {
     switch (subjectType) {
       case 'training':
-        return ['displayName', 'minimumSkill', 'rankCap'];
+        return [
+          { value: 'displayName', label: 'Display name' },
+          { value: 'minimumSkill', label: 'Minimum skill' },
+          { value: 'rankCap', label: 'Rank cap' },
+        ];
+      case 'recipe':
+        return [
+          { value: 'name', label: 'Recipe name' },
+          { value: 'learnedSkill', label: 'Learned skill' },
+          { value: 'outputQuantity', label: 'Output quantity' },
+          { value: 'outputItemId', label: 'Output item ID' },
+        ];
+      case 'recipe_material':
+        return [{ value: 'quantity', label: 'Material quantity' }];
       case 'gathering':
-        return ['eligibilityStatus', 'minimumSkill'];
+        return [
+          { value: 'eligibilityStatus', label: 'Eligibility' },
+          { value: 'minimumSkill', label: 'Minimum skill' },
+        ];
       default:
         return [];
     }
@@ -1106,16 +1134,22 @@ export class ReferenceDataPage {
   }
 
   private saveWith<T>(request: Observable<T>, success: string, afterSuccess?: () => void) {
+    const mutationRequest = ++this.mutationRequest;
     this.saving.set(true);
     this.error.set(null);
     request.subscribe({
       next: () => {
+        if (mutationRequest !== this.mutationRequest) {
+          this.load();
+          return;
+        }
         this.saving.set(false);
         this.notice.set(success);
         afterSuccess?.();
         this.load();
       },
       error: () => {
+        if (mutationRequest !== this.mutationRequest) return;
         this.saving.set(false);
         this.error.set(
           'The reference change could not be saved. Check the identity, value and evidence, then try again.',

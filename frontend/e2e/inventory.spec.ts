@@ -46,9 +46,30 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
 
     await page.getByLabel('Character').selectOption({ label: firstName });
     await page.getByLabel('Inventory item', { exact: true }).selectOption({ label: 'Copper Ore' });
-    await expect(page.getByLabel('Quantity (blank means unknown)')).toHaveValue('5');
+    const switchStartedAt = await page.evaluate(() => performance.now());
+    await page.getByLabel('Character').selectOption({ label: secondName });
+    await page.getByLabel('Inventory item', { exact: true }).selectOption({ label: 'Copper Ore' });
+    await expect(page.getByLabel('Quantity (blank means unknown)')).toHaveValue('7');
+    const characterSwitchMs = await page.evaluate(
+      (startedAt) => performance.now() - startedAt,
+      switchStartedAt,
+    );
+    console.info(
+      `[BA-R006] character switch and inventory load: ${characterSwitchMs.toFixed(1)} ms`,
+    );
+    expect(characterSwitchMs).toBeLessThan(200);
 
-    await selectCharacter(page, secondName);
+    const editStartedAt = await page.evaluate(() => performance.now());
+    await page.getByLabel('Quantity (blank means unknown)').fill('8');
+    await page.getByRole('button', { name: 'Save quantity' }).click();
+    await expect(page.getByRole('status').getByText('Copper Ore quantity saved.')).toBeVisible();
+    const inventoryEditMs = await page.evaluate(
+      (startedAt) => performance.now() - startedAt,
+      editStartedAt,
+    );
+    console.info(`[BA-R006] inventory edit and save: ${inventoryEditMs.toFixed(1)} ms`);
+    expect(inventoryEditMs).toBeLessThan(200);
+
     await page.getByLabel('Inventory item', { exact: true }).selectOption({ label: 'Copper Bar' });
     await page.getByRole('button', { name: 'Set unknown' }).click();
     await expect(page.getByRole('status').getByText('Copper Bar quantity saved.')).toBeVisible();
@@ -118,6 +139,7 @@ async function expectTotal(
 async function createCharacter(page: Page, name: string): Promise<void> {
   await page.goto('/characters');
   await page.getByLabel('Name').fill(name);
+  await page.getByLabel('Include Mining').check();
   await page.getByRole('button', { name: 'Create', exact: true }).click();
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
 }

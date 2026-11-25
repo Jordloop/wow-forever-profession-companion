@@ -76,11 +76,24 @@ test('shows catalog items without inventing market or synchronization data', asy
   await expect(page.getByText('No provider attempts recorded.')).toBeVisible();
 });
 
-test('creates and selects a character through the user workflow', async ({ page }, testInfo) => {
+test('requires a selected character before opening profession features', async ({ page }) => {
+  await page.goto('/professions');
+
+  await expect(
+    page.getByText('Select a character before opening profession features.'),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Mining' })).toHaveCount(0);
+});
+
+test('creates a selected profession, edits its goal, and confirms destructive removal', async ({
+  page,
+}, testInfo) => {
   const fixtureName = `Browser Fixture ${testInfo.project.name}-${testInfo.workerIndex}-${randomUUID().slice(0, 8)}`;
 
   await page.goto('/characters');
   await page.getByLabel('Name').fill(fixtureName);
+  await page.getByLabel('Include Mining').check();
+  await page.getByLabel('Mining skill').fill('45');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
 
   const characterHeading = page.getByRole('heading', {
@@ -95,6 +108,24 @@ test('creates and selects a character through the user workflow', async ({ page 
     await expect(
       page.getByRole('combobox', { name: 'Character' }).locator('option:checked'),
     ).toHaveText(fixtureName);
+
+    await characterCard.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(characterCard.getByText('Mining · skill 45 · rank cap Unknown')).toBeVisible();
+    await characterCard.getByLabel('Target skill').fill('75');
+    await characterCard.getByRole('button', { name: 'Save Mining goal' }).click();
+    await expect(characterCard.getByRole('status')).toContainText('Mining goal saved.');
+
+    page.once('dialog', async (dialog) => {
+      expect(dialog.message()).toContain("deletes this character's Mining goal");
+      await dialog.dismiss();
+    });
+    await characterCard.getByRole('button', { name: 'Remove Mining' }).click();
+    await expect(characterCard.getByRole('heading', { name: 'Mining goal' })).toBeVisible();
+
+    page.once('dialog', (dialog) => dialog.accept());
+    await characterCard.getByRole('button', { name: 'Remove Mining' }).click();
+    await expect(characterCard.getByRole('button', { name: 'Add Mining' })).toBeVisible();
+    await expect(characterCard.getByRole('heading', { name: 'Mining goal' })).toHaveCount(0);
   } finally {
     page.once('dialog', (dialog) => dialog.accept());
     await characterCard.getByRole('button', { name: 'Delete', exact: true }).click();

@@ -55,9 +55,10 @@ export class App {
   readonly refreshMessage = computed(() => this.currentMarketMessage());
 
   constructor() {
+    const request = this.context.beginCharacterListRequest();
     this.api.characters().subscribe({
-      next: (value) => this.context.setCharacters(value),
-      error: () => this.context.setCharacters([]),
+      next: (value) => this.context.setCharacters(value, request),
+      error: () => this.context.failCharacterListRequest(request),
     });
   }
 

@@ -14,6 +14,9 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -29,6 +32,28 @@ class CharacterServiceTest {
     @BeforeEach
     void characterExists() {
         when(repository.characterExists(characterId)).thenReturn(true);
+    }
+
+    @Test
+    void characterCreationRequiresAtLeastOneSupportedProfession() {
+        assertThrows(InvalidRequestException.class, () -> service.createCharacter(
+                new CharacterService.CreateCharacterCommand("No professions", null)));
+        assertThrows(InvalidRequestException.class, () -> service.createCharacter(
+                new CharacterService.CreateCharacterCommand("No professions", List.of())));
+        assertThrows(InvalidRequestException.class, () -> service.createCharacter(
+                new CharacterService.CreateCharacterCommand("Unsupported profession", List.of(
+                        new CharacterService.ProfessionCommand("Alchemy", 1, null)))));
+
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void characterCreationPreservesUnknownRankCap() {
+        service.createCharacter(new CharacterService.CreateCharacterCommand("Unknown cap", List.of(
+                new CharacterService.ProfessionCommand("Mining", 240, null))));
+
+        verify(repository).addProfession(any(UUID.class), eq("Mining"), eq(240), isNull(),
+                any(java.time.Instant.class));
     }
 
     @Test

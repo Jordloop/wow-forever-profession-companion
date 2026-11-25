@@ -5,6 +5,7 @@ import com.wowcompanion.character.application.CharacterService.CreateCharacterCo
 import com.wowcompanion.character.application.CharacterService.InventoryUpdate;
 import com.wowcompanion.character.application.CharacterService.ProfessionCommand;
 import com.wowcompanion.shared.application.ApplicationException;
+import com.wowcompanion.synchronization.application.SyncDispatchLoop;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -44,6 +46,9 @@ class CharacterServiceIntegrityTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @MockitoBean
+    private SyncDispatchLoop syncDispatchLoop;
 
     @BeforeEach
     void createIsolatedCatalogFixture() {
@@ -163,6 +168,48 @@ class CharacterServiceIntegrityTest {
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM inventory_entry WHERE character_id = ?",
                 Integer.class, characterId));
+    }
+
+    @Test
+    void renamingCharacterPreservesProfessionRankCapGoalAndInventory() {
+        UUID characterId = createCharacter("CP03 Test preserve data");
+        service.goal(characterId, "Mining", 50, "Economy");
+        service.inventory(characterId, 2770, 9);
+
+        service.updateCharacter(characterId, "CP03 Test renamed");
+
+        assertEquals(75, jdbc.queryForObject("""
+                SELECT rank_cap FROM character_profession
+                WHERE character_id = ? AND profession = 'Mining'
+                """, Integer.class, characterId));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM character_goal
+                WHERE character_id = ? AND profession = 'Mining'
+                  AND target_skill = 50 AND strategy = 'Economy'
+                """, Integer.class, characterId));
+        assertEquals(9, jdbc.queryForObject("""
+                SELECT quantity FROM inventory_entry
+                WHERE character_id = ?
+                """, Integer.class, characterId));
+    }
+
+    @Test
+    void goalRemainsOwnedByItsCharacterAndAssignedProfession() {
+        UUID miningCharacterId = createCharacter("CP03 Test goal owner");
+        UUID herbalismCharacterId = (UUID) service.createCharacter(new CreateCharacterCommand(
+                "CP03 Test other goal owner",
+                List.of(new ProfessionCommand("Herbalism", 1, null)))).get("id");
+        service.goal(miningCharacterId, "Mining", 50, "Balanced");
+
+        assertThrows(ApplicationException.class,
+                () -> service.goal(herbalismCharacterId, "Mining", 50, "Balanced"));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM character_goal
+                WHERE character_id = ? AND profession = 'Mining'
+                """, Integer.class, miningCharacterId));
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM character_goal WHERE character_id = ?
+                """, Integer.class, herbalismCharacterId));
     }
 
     @Test

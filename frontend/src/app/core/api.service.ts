@@ -59,6 +59,21 @@ export interface ProfessionRecipe {
   effectiveFields: Record<string, EffectiveReferenceField>;
 }
 
+export interface ProfessionReference {
+  profession: string;
+  subjectType: string;
+  contextKey: string;
+  subjectKey: string;
+  displayName: string | null;
+  sourceDisplayName: string | null;
+  minimumSkill: number | null;
+  rankCap: number | null;
+  eligibilityStatus: string;
+  verificationStatus: string | null;
+  provenance: string | null;
+  fields: Record<string, EffectiveReferenceField>;
+}
+
 export interface RecipeMaterial {
   recipeId: string;
   profession: string;
@@ -300,7 +315,7 @@ export class ApiService {
 
   createCharacter(
     name: string,
-    professions: Array<{ profession: string; skillLevel: number; rankCap: number }>,
+    professions: Array<{ profession: string; skillLevel: number; rankCap: number | null }>,
   ) {
     return this.http.post<{ id: string; name: string }>('/api/v1/characters', {
       name,
@@ -378,22 +393,9 @@ export class ApiService {
   }
 
   professionReference(profession = '') {
-    return this.http.get<
-      Array<{
-        profession: string;
-        subjectType: string;
-        contextKey: string;
-        subjectKey: string;
-        displayName: string | null;
-        sourceDisplayName: string | null;
-        minimumSkill: number | null;
-        rankCap: number | null;
-        eligibilityStatus: string;
-        verificationStatus: string | null;
-        provenance: string | null;
-        fields: Record<string, EffectiveReferenceField>;
-      }>
-    >(`/api/v1/reference/professions?profession=${encodeURIComponent(profession)}`);
+    return this.http.get<ProfessionReference[]>(
+      `/api/v1/reference/professions?profession=${encodeURIComponent(profession)}`,
+    );
   }
 
   corrections() {

@@ -1,9 +1,11 @@
-import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { Component, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ApiService, Character } from '../../core/api.service';
-import { workspaces } from '../../core/workspaces';
+import { ApiService, type Character } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
+import { workspaces } from '../../core/workspaces';
+
+type ProfessionName = 'Mining' | 'Herbalism';
 
 @Component({
   selector: 'app-characters-page',
@@ -11,16 +13,56 @@ import { ApplicationContext } from '../../core/application-context';
   template: `
     <h1>{{ workspace.title }}</h1>
     <p class="muted">{{ workspace.description }}</p>
+    @if (error()) {
+      <section class="panel error" role="alert">{{ error() }}</section>
+    }
+    @if (notice()) {
+      <section class="panel notice" role="status">{{ notice() }}</section>
+    }
+    @if (!loaded() && loading()) {
+      <section class="panel" role="status">Loading characters…</section>
+    }
+    @if (listError()) {
+      <section class="panel error" role="alert">{{ listError() }}</section>
+    }
+    @if (loading() && loaded()) {
+      <section class="panel" role="status">Refreshing characters…</section>
+    }
     <section class="panel">
       <h2>Create character</h2>
-      <label>Name <input [(ngModel)]="name" /></label>
-      <div class="line">
-        <label>Mining skill <input type="number" [(ngModel)]="mining" min="1" max="330" /></label>
-        <label
-          >Herbalism skill <input type="number" [(ngModel)]="herbalism" min="1" max="330"
-        /></label>
-      </div>
-      <button (click)="create()">Create</button>
+      <label>Name <input [(ngModel)]="name" name="newCharacterName" /></label>
+      <fieldset>
+        <legend>Professions (select at least one)</legend>
+        <label class="choice">
+          <input type="checkbox" [(ngModel)]="includeMining" name="includeMining" />
+          Include Mining
+        </label>
+        @if (includeMining) {
+          <label
+            >Mining skill
+            <input type="number" [(ngModel)]="mining" name="newMiningSkill" min="1" max="330" />
+          </label>
+        }
+        <label class="choice">
+          <input type="checkbox" [(ngModel)]="includeHerbalism" name="includeHerbalism" />
+          Include Herbalism
+        </label>
+        @if (includeHerbalism) {
+          <label
+            >Herbalism skill
+            <input
+              type="number"
+              [(ngModel)]="herbalism"
+              name="newHerbalismSkill"
+              min="1"
+              max="330"
+            />
+          </label>
+        }
+      </fieldset>
+      <button (click)="create()" [disabled]="creating()">
+        {{ creating() ? 'Creating…' : 'Create' }}
+      </button>
     </section>
     @for (character of characters(); track character.id) {
       <section class="panel">
@@ -31,28 +73,96 @@ import { ApplicationContext } from '../../core/application-context';
             <button (click)="remove(character)">Delete</button>
           </div>
         </div>
-        <button (click)="open(character)">Open</button>
-        @if (character.professions?.length) {
-          @for (profession of character.professions!; track profession.profession) {
-            <div class="line">
-              <span>{{ profession.profession }} · skill {{ profession.skillLevel }}</span>
-              <button (click)="removeProfession(character, profession.profession)">Remove</button>
-            </div>
-          }
+        <button (click)="open(character)">
+          {{ expandedId() === character.id ? 'Reload details' : 'Open' }}
+        </button>
+        @if (characterErrors()[character.id]) {
+          <p class="error" role="alert">{{ characterErrors()[character.id] }}</p>
+        }
+        @if (characterNotices()[character.id]) {
+          <p role="status">{{ characterNotices()[character.id] }}</p>
         }
         @if (expandedId() === character.id) {
-          <div class="editor">
-            <label>Name <input [(ngModel)]="editName" /></label>
-            <button (click)="rename(character)">Save name</button>
-            <label
-              >Mining skill <input type="number" [(ngModel)]="editMining" min="1" max="330"
-            /></label>
-            <button (click)="saveProfession(character, 'Mining')">Save Mining</button>
-            <label
-              >Herbalism skill <input type="number" [(ngModel)]="editHerbalism" min="1" max="330"
-            /></label>
-            <button (click)="saveProfession(character, 'Herbalism')">Save Herbalism</button>
-          </div>
+          @if (loadingCharacterId() === character.id && !character.professions) {
+            <p role="status">Loading {{ character.name }}…</p>
+          }
+          @if (character.professions) {
+            <div class="editor">
+              <h3>Character details</h3>
+              <label
+                >Name <input [(ngModel)]="editName" [name]="'editName' + character.id"
+              /></label>
+              <button (click)="rename(character)">Save name</button>
+              @if (character.professions.length === 0) {
+                <p>No professions are recorded for this character.</p>
+              }
+              @for (profession of character.professions; track profession.profession) {
+                <div class="line">
+                  <span>
+                    {{ profession.profession }} · skill {{ profession.skillLevel }} · rank cap
+                    {{ profession.rankCap ?? 'Unknown' }}
+                  </span>
+                  <button (click)="removeProfession(character, profession.profession)">
+                    Remove {{ profession.profession }}
+                  </button>
+                </div>
+                <div class="goal-editor">
+                  <h4>{{ profession.profession }} goal</h4>
+                  <label>
+                    Target skill
+                    <input
+                      type="number"
+                      [(ngModel)]="goalTargets[goalKey(character.id, profession.profession)]"
+                      [name]="'goalTarget' + character.id + profession.profession"
+                      min="1"
+                      max="330"
+                    />
+                  </label>
+                  <label>
+                    Strategy
+                    <select
+                      [(ngModel)]="goalStrategies[goalKey(character.id, profession.profession)]"
+                      [name]="'goalStrategy' + character.id + profession.profession"
+                    >
+                      <option value="Speed">Speed</option>
+                      <option value="Economy">Economy</option>
+                      <option value="Balanced">Balanced</option>
+                    </select>
+                  </label>
+                  <button (click)="saveGoal(character, profession.profession)">
+                    Save {{ profession.profession }} goal
+                  </button>
+                </div>
+              }
+              <h3>Profession skills</h3>
+              <label
+                >Mining skill
+                <input
+                  type="number"
+                  [(ngModel)]="editMining"
+                  [name]="'editMining' + character.id"
+                  min="1"
+                  max="330"
+                />
+              </label>
+              <button (click)="saveProfession(character, 'Mining')">
+                {{ hasProfession(character, 'Mining') ? 'Save Mining' : 'Add Mining' }}
+              </button>
+              <label
+                >Herbalism skill
+                <input
+                  type="number"
+                  [(ngModel)]="editHerbalism"
+                  [name]="'editHerbalism' + character.id"
+                  min="1"
+                  max="330"
+                />
+              </label>
+              <button (click)="saveProfession(character, 'Herbalism')">
+                {{ hasProfession(character, 'Herbalism') ? 'Save Herbalism' : 'Add Herbalism' }}
+              </button>
+            </div>
+          }
         }
       </section>
     }
@@ -82,6 +192,28 @@ import { ApplicationContext } from '../../core/application-context';
         display: block;
         margin: 8px 0;
       }
+      .choice {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        margin: 12px 0;
+      }
+      .editor {
+        border-top: 1px solid var(--border);
+        margin-top: 12px;
+        padding-top: 8px;
+      }
+      .goal-editor {
+        border-top: 1px solid var(--border);
+        margin: 8px 0;
+        padding-top: 8px;
+      }
+      .error {
+        color: var(--danger, #f88);
+      }
     `,
   ],
 })
@@ -91,79 +223,303 @@ export class CharactersPage {
   private readonly context = inject(ApplicationContext);
   readonly characters = signal<Character[]>([]);
   readonly expandedId = signal<string | null>(null);
+  readonly loading = signal(false);
+  readonly loaded = signal(false);
+  readonly listError = signal<string | null>(null);
+  readonly error = signal<string | null>(null);
+  readonly notice = signal<string | null>(null);
+  readonly characterErrors = signal<Record<string, string>>({});
+  readonly characterNotices = signal<Record<string, string>>({});
+  readonly loadingCharacterId = signal<string | null>(null);
+  readonly creating = signal(false);
   name = '';
+  includeMining = false;
+  includeHerbalism = false;
   mining = 1;
   herbalism = 1;
   editName = '';
   editMining = 1;
   editHerbalism = 1;
+  goalTargets: Record<string, number> = {};
+  goalStrategies: Record<string, string> = {};
+  private listRequest = 0;
+  private detailRequest = 0;
 
   constructor() {
+    let previousSelection = this.context.characterId();
+    effect(() => {
+      const selectedCharacter = this.context.characterId();
+      const expandedCharacter = this.expandedId();
+      if (selectedCharacter === previousSelection) return;
+      previousSelection = selectedCharacter;
+      if (expandedCharacter && selectedCharacter !== expandedCharacter) {
+        this.expandedId.set(null);
+        this.loadingCharacterId.set(null);
+        this.detailRequest += 1;
+      }
+    });
     this.load();
   }
 
-  load() {
+  load(): void {
+    const request = ++this.listRequest;
+    const contextRequest = this.context.beginCharacterListRequest();
+    this.loading.set(true);
+    this.listError.set(null);
     this.api.characters().subscribe({
       next: (value) => {
+        if (request !== this.listRequest || !this.context.setCharacters(value, contextRequest)) {
+          return;
+        }
         this.characters.set(value);
-        this.context.setCharacters(value);
+        this.loaded.set(true);
+        this.loading.set(false);
       },
       error: () => {
-        this.characters.set([]);
-        this.context.setCharacters([]);
+        if (
+          request !== this.listRequest ||
+          !this.context.failCharacterListRequest(contextRequest)
+        ) {
+          return;
+        }
+        this.listError.set('Characters could not be loaded. Try again.');
+        this.loading.set(false);
       },
     });
   }
 
-  create() {
-    if (!this.name.trim()) return;
-    this.api
-      .createCharacter(this.name.trim(), [
-        { profession: 'Mining', skillLevel: this.mining, rankCap: 225 },
-        { profession: 'Herbalism', skillLevel: this.herbalism, rankCap: 225 },
-      ])
-      .subscribe(() => {
-        this.name = '';
-        this.load();
-      });
-  }
+  create(): void {
+    this.error.set(null);
+    this.notice.set(null);
+    if (!this.name.trim()) {
+      this.error.set('Enter a character name.');
+      return;
+    }
+    const professions: Array<{
+      profession: ProfessionName;
+      skillLevel: number;
+      rankCap: null;
+    }> = [];
+    if (this.includeMining) {
+      if (!this.validSkill(this.mining)) {
+        this.error.set('Enter a Mining skill from 1 to 330.');
+        return;
+      }
+      professions.push({ profession: 'Mining', skillLevel: this.mining, rankCap: null });
+    }
+    if (this.includeHerbalism) {
+      if (!this.validSkill(this.herbalism)) {
+        this.error.set('Enter a Herbalism skill from 1 to 330.');
+        return;
+      }
+      professions.push({ profession: 'Herbalism', skillLevel: this.herbalism, rankCap: null });
+    }
+    if (professions.length === 0) {
+      this.error.set('Select at least one profession.');
+      return;
+    }
 
-  open(character: Character) {
-    this.expandedId.set(character.id);
-    this.api.character(character.id).subscribe((value) => {
-      this.editName = value.name;
-      this.editMining =
-        value.professions?.find((profession) => profession.profession === 'Mining')?.skillLevel ??
-        1;
-      this.editHerbalism =
-        value.professions?.find((profession) => profession.profession === 'Herbalism')
-          ?.skillLevel ?? 1;
-      this.characters.update((items) => items.map((item) => (item.id === value.id ? value : item)));
+    this.creating.set(true);
+    this.api.createCharacter(this.name.trim(), professions).subscribe({
+      next: () => {
+        this.creating.set(false);
+        this.name = '';
+        this.includeMining = false;
+        this.includeHerbalism = false;
+        this.notice.set('Character created.');
+        this.load();
+      },
+      error: () => {
+        this.creating.set(false);
+        this.error.set('The character could not be created. Check the details and try again.');
+      },
     });
   }
 
-  select(character: Character) {
+  open(character: Character): void {
+    const request = ++this.detailRequest;
+    const selectedCharacter = this.context.characterId();
+    this.expandedId.set(character.id);
+    this.loadingCharacterId.set(character.id);
+    this.setCharacterMessage(character.id, null);
+    this.api.character(character.id).subscribe({
+      next: (value) => {
+        if (
+          request !== this.detailRequest ||
+          this.expandedId() !== character.id ||
+          (this.context.characterId() !== selectedCharacter &&
+            this.context.characterId() !== character.id)
+        ) {
+          return;
+        }
+        this.characters.update((items) =>
+          items.map((item) => (item.id === character.id ? value : item)),
+        );
+        this.editName = value.name;
+        this.editMining =
+          value.professions?.find((profession) => profession.profession === 'Mining')?.skillLevel ??
+          1;
+        this.editHerbalism =
+          value.professions?.find((profession) => profession.profession === 'Herbalism')
+            ?.skillLevel ?? 1;
+        for (const profession of value.professions ?? []) {
+          const key = this.goalKey(value.id, profession.profession);
+          const goal = value.goals?.find((item) => item.profession === profession.profession);
+          this.goalTargets[key] = goal?.targetSkill ?? profession.skillLevel;
+          this.goalStrategies[key] = goal?.strategy ?? 'Balanced';
+        }
+        this.loadingCharacterId.set(null);
+      },
+      error: () => {
+        if (
+          request !== this.detailRequest ||
+          this.expandedId() !== character.id ||
+          (this.context.characterId() !== selectedCharacter &&
+            this.context.characterId() !== character.id)
+        ) {
+          return;
+        }
+        this.loadingCharacterId.set(null);
+        this.setCharacterMessage(character.id, 'Details could not be loaded. Try again.');
+      },
+    });
+  }
+
+  select(character: Character): void {
     this.context.selectCharacter(character.id);
   }
 
-  rename(character: Character) {
-    if (!this.editName.trim()) return;
-    this.api.updateCharacter(character.id, this.editName).subscribe(() => this.load());
+  rename(character: Character): void {
+    const name = this.editName.trim();
+    if (!name) {
+      this.setCharacterMessage(character.id, 'Enter a character name.');
+      return;
+    }
+    this.api.updateCharacter(character.id, name).subscribe({
+      next: (value) => {
+        this.characters.update((items) =>
+          items.map((item) => (item.id === character.id ? { ...item, name: value.name } : item)),
+        );
+        this.context.setCharacters(
+          this.context
+            .characters()
+            .map((item) => (item.id === character.id ? { ...item, name: value.name } : item)),
+          this.context.beginCharacterListRequest(),
+        );
+        this.setCharacterMessage(character.id, null, 'Character name saved.');
+      },
+      error: () => this.setCharacterMessage(character.id, 'The character name could not be saved.'),
+    });
   }
 
-  saveProfession(character: Character, profession: 'Mining' | 'Herbalism') {
+  saveProfession(character: Character, profession: ProfessionName): void {
     const skillLevel = profession === 'Mining' ? this.editMining : this.editHerbalism;
-    this.api
-      .setProfession(character.id, profession, skillLevel, 225)
-      .subscribe(() => this.open(character));
+    if (!this.validSkill(skillLevel)) {
+      this.setCharacterMessage(character.id, `Enter a ${profession} skill from 1 to 330.`);
+      return;
+    }
+    const rankCap =
+      character.professions?.find((item) => item.profession === profession)?.rankCap ?? null;
+    this.api.setProfession(character.id, profession, skillLevel, rankCap).subscribe({
+      next: () => {
+        if (this.expandedId() === character.id) this.open(character);
+        this.setCharacterMessage(character.id, null, `${profession} skill saved.`);
+      },
+      error: () =>
+        this.setCharacterMessage(character.id, `${profession} skill could not be saved.`),
+    });
   }
 
-  removeProfession(character: Character, profession: string) {
-    this.api.removeProfession(character.id, profession).subscribe(() => this.open(character));
+  saveGoal(character: Character, profession: string): void {
+    if (!this.hasProfession(character, profession)) {
+      this.setCharacterMessage(
+        character.id,
+        'A goal can only be saved for an assigned profession.',
+      );
+      return;
+    }
+    const key = this.goalKey(character.id, profession);
+    const targetSkill = this.goalTargets[key];
+    if (!this.validSkill(targetSkill)) {
+      this.setCharacterMessage(character.id, 'Enter a goal skill from 1 to 330.');
+      return;
+    }
+    const strategy = this.goalStrategies[key] ?? 'Balanced';
+    this.api.setGoal(character.id, profession, targetSkill, strategy).subscribe({
+      next: () => {
+        if (this.expandedId() === character.id) this.open(character);
+        this.setCharacterMessage(character.id, null, `${profession} goal saved.`);
+      },
+      error: () => this.setCharacterMessage(character.id, `${profession} goal could not be saved.`),
+    });
   }
 
-  remove(character: Character) {
-    if (!confirm(`Delete ${character.name}?`)) return;
-    this.api.deleteCharacter(character.id).subscribe(() => this.load());
+  removeProfession(character: Character, profession: string): void {
+    if (
+      !confirm(
+        `Remove ${profession} from ${character.name}? This also deletes this character's ${profession} goal, if one exists. This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    this.api.removeProfession(character.id, profession).subscribe({
+      next: () => {
+        if (this.expandedId() === character.id) this.open(character);
+        this.setCharacterMessage(character.id, null, `${profession} removed.`);
+      },
+      error: () => this.setCharacterMessage(character.id, `${profession} could not be removed.`),
+    });
+  }
+
+  remove(character: Character): void {
+    if (
+      !confirm(
+        `Delete ${character.name} and its professions, goals and inventory? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    this.api.deleteCharacter(character.id).subscribe({
+      next: () => {
+        const updated = this.characters().filter((item) => item.id !== character.id);
+        this.characters.set(updated);
+        this.context.setCharacters(updated, this.context.beginCharacterListRequest());
+        if (this.expandedId() === character.id) {
+          this.expandedId.set(null);
+          this.detailRequest += 1;
+        }
+        this.load();
+      },
+      error: () => this.setCharacterMessage(character.id, 'The character could not be deleted.'),
+    });
+  }
+
+  hasProfession(character: Character, profession: string): boolean {
+    return character.professions?.some((item) => item.profession === profession) ?? false;
+  }
+
+  goalKey(characterId: string, profession: string): string {
+    return `${characterId}:${profession}`;
+  }
+
+  private validSkill(value: number): boolean {
+    return Number.isInteger(value) && value >= 1 && value <= 330;
+  }
+
+  private setCharacterMessage(
+    characterId: string,
+    error: string | null,
+    notice: string | null = null,
+  ): void {
+    this.characterErrors.update((current) => {
+      const next = { ...current };
+      delete next[characterId];
+      return error ? { ...next, [characterId]: error } : next;
+    });
+    this.characterNotices.update((current) => {
+      const next = { ...current };
+      delete next[characterId];
+      return notice ? { ...next, [characterId]: notice } : next;
+    });
   }
 }

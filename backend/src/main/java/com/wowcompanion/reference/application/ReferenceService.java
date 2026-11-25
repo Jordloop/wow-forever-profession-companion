@@ -180,7 +180,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         String value = validateCorrectedValue(identity, command.fieldName(), command.correctedValue());
         Evidence evidence = validateEvidence(
                 command.evidenceKind(), command.evidenceUrl(), command.evidenceNote());
-        validateSubject(identity, true);
+        validateSubject(identity);
         validateTrainingInterval(identity, command.fieldName(), value);
         return repository.saveCorrection(identity, command.fieldName(), value,
                 evidence.kind(), evidence.url(), evidence.note());
@@ -204,7 +204,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         String value = validateCorrectedValue(identity, fieldName, command.correctedValue());
         Evidence evidence = validateEvidence(
                 command.evidenceKind(), command.evidenceUrl(), command.evidenceNote());
-        validateSubject(identity, true);
+        validateSubject(identity);
         validateTrainingInterval(identity, fieldName, value);
         return repository.saveCorrection(identity, fieldName, value,
                 evidence.kind(), evidence.url(), evidence.note());
@@ -219,7 +219,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         String value = validateCorrectedValue(identity, fieldName, command.correctedValue());
         Evidence evidence = validateEvidence(
                 command.evidenceKind(), command.evidenceUrl(), command.evidenceNote());
-        validateSubject(identity, true);
+        validateSubject(identity);
         validateTrainingInterval(identity, fieldName, value);
         return repository.resolveCorrection(id, identity, fieldName, value,
                 evidence.kind(), evidence.url(), evidence.note());
@@ -433,7 +433,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         return left;
     }
 
-    private void validateSubject(Identity identity, boolean requireReferenceSource) {
+    private void validateSubject(Identity identity) {
         boolean exists = switch (identity.subjectType()) {
             case "training" -> repository.referenceSubjectExists(identity);
             case "gathering" -> subjectLookup.exists(identity);
@@ -442,9 +442,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         };
         if (!exists) {
             throw invalid("REFERENCE_SUBJECT_NOT_FOUND",
-                    requireReferenceSource
-                            ? "The reference subject does not exist in the canonical source data."
-                            : "The reference subject could not be resolved.");
+                    "The reference subject does not exist in the canonical source data.");
         }
     }
 
