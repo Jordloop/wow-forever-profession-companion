@@ -17,6 +17,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.wowcompanion.market.application.MarketCurrentPublicationPort;
 import com.wowcompanion.market.application.MarketScope;
 import com.wowcompanion.security.SecurityProperties;
+import com.wowcompanion.synchronization.application.SyncDispatchLoop;
 import com.wowcompanion.synchronization.application.SyncPublicationCoordinator;
 import com.wowcompanion.synchronization.domain.MarketDataAggregator;
 import com.wowcompanion.synchronization.domain.MarketIdentity;
@@ -44,6 +45,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -100,6 +102,9 @@ class DatabaseIntegrationTest {
 
     @Autowired
     private ApplicationContext applicationContext;
+
+    @MockitoBean
+    private SyncDispatchLoop syncDispatchLoop;
 
     @LocalServerPort
     private int serverPort;
