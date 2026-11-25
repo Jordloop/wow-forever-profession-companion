@@ -61,6 +61,39 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
   }
 });
 
+test('blocks beforeunload while unsaved inventory edits are only in memory', async ({
+  page,
+}, testInfo) => {
+  const name = `CP03 Unsaved ${testInfo.project.name}-${testInfo.workerIndex}-${randomUUID().slice(0, 8)}`;
+
+  try {
+    await createCharacter(page, name);
+    await selectCharacter(page, name);
+    await page.getByRole('link', { name: 'Inventory' }).click();
+    await page.getByLabel('Inventory item', { exact: true }).selectOption({ label: 'Copper Ore' });
+    await page.getByLabel('Quantity (blank means unknown)').fill('6');
+
+    const preventedBeforeDiscard = await page.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    expect(preventedBeforeDiscard).toBe(true);
+
+    page.once('dialog', (confirm) => confirm.accept());
+    await page.getByRole('button', { name: 'Discard edits', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Discard edits', exact: true })).toHaveCount(0);
+    const prevented = await page.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    expect(prevented).toBe(false);
+  } finally {
+    if (!page.isClosed()) await deleteCharacter(page, name);
+  }
+});
+
 async function expectTotal(
   page: Page,
   item: string,

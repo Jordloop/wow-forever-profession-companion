@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { finalize } from 'rxjs';
 import { ApiService, CatalogItem, Character } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { workspaces } from '../../core/workspaces';
@@ -43,17 +44,18 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
       @if (draftCount() > 0) {
         <section class="notice" role="status">
           {{ draftCount() }} unsaved inventory edit{{ draftCount() === 1 ? '' : 's' }} for
-          {{ selectedCharacterName() }} are retained on this device.
+          {{ selectedCharacterName() }} remain in memory while this app is open. Reloading or
+          closing this tab discards them; the browser will warn before either action.
           <button
             type="button"
-            [disabled]="bulkSaving() || inventoryError() !== ''"
+            [disabled]="hasPendingSave() || inventoryError() !== ''"
             (click)="saveBulk()"
           >
             Save all
           </button>
           <button
             type="button"
-            [disabled]="bulkSaving() || inventoryError() !== ''"
+            [disabled]="hasPendingSave() || inventoryError() !== ''"
             (click)="discardEdits()"
           >
             Discard edits
@@ -68,9 +70,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
             aria-label="Inventory item"
             [ngModel]="selectedItem"
             (ngModelChange)="selectItem($event)"
-            [disabled]="
-              itemsLoading() || inventoryLoading() || inventoryError() !== '' || singleSaving()
-            "
+            [disabled]="itemsLoading() || inventoryLoading() || inventoryError() !== ''"
           >
             @for (item of items(); track item.id) {
               <option [ngValue]="item">{{ item.name }}</option>
@@ -88,7 +88,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
               placeholder="Unknown"
               [ngModel]="quantity"
               (ngModelChange)="editSelectedQuantity($event)"
-              [disabled]="inventoryLoading() || inventoryError() !== '' || singleSaving()"
+              [disabled]="inventoryLoading() || inventoryError() !== ''"
             />
           </label>
           @if (lastUpdated(item.id); as updatedAt) {
@@ -106,18 +106,18 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
             [disabled]="
               inventoryLoading() ||
               inventoryError() !== '' ||
-              singleSaving() ||
-              bulkSaving() ||
+              isSingleSaving() ||
+              isBulkSaving() ||
               !isValidQuantity(quantity)
             "
             (click)="save()"
           >
-            {{ singleSaving() ? 'Saving…' : 'Save quantity' }}
+            {{ isSingleSaving() ? 'Saving…' : 'Save quantity' }}
           </button>
           <button
             type="button"
             [disabled]="
-              inventoryLoading() || inventoryError() !== '' || singleSaving() || bulkSaving()
+              inventoryLoading() || inventoryError() !== '' || isSingleSaving() || isBulkSaving()
             "
             (click)="setUnknown()"
           >
@@ -130,7 +130,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
           <h2>Character holdings</h2>
           <button
             type="button"
-            [disabled]="bulkSaving() || inventoryLoading() || inventoryError() !== ''"
+            [disabled]="isBulkSaving() || inventoryLoading() || inventoryError() !== ''"
             (click)="bulkEditing.set(!bulkEditing())"
           >
             {{ bulkEditing() ? 'Stop editing' : 'Bulk edit' }}
@@ -183,7 +183,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
                           placeholder="Unknown"
                           [ngModel]="quantityFor(item.id)"
                           (ngModelChange)="editItem(item.id, $event)"
-                          [disabled]="bulkSaving()"
+                          [disabled]="isBulkSaving()"
                         />
                       } @else {
                         {{ displayQuantity(quantityFor(item.id)) }}
@@ -209,14 +209,14 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
           <div class="actions">
             <button
               type="button"
-              [disabled]="bulkSaving() || inventoryError() !== '' || draftCount() === 0"
+              [disabled]="hasPendingSave() || inventoryError() !== '' || draftCount() === 0"
               (click)="saveBulk()"
             >
-              {{ bulkSaving() ? 'Saving…' : 'Save all changes' }}
+              {{ isBulkSaving() ? 'Saving…' : 'Save all changes' }}
             </button>
             <button
               type="button"
-              [disabled]="bulkSaving() || inventoryError() !== ''"
+              [disabled]="hasPendingSave() || inventoryError() !== ''"
               (click)="discardEdits()"
             >
               Cancel edits
@@ -341,8 +341,6 @@ export class InventoryPage {
   >([]);
   readonly itemsLoading = signal(true);
   readonly inventoryLoading = signal(false);
-  readonly singleSaving = signal(false);
-  readonly bulkSaving = signal(false);
   readonly bulkEditing = signal(false);
   readonly itemsError = signal('');
   readonly inventoryError = signal('');
@@ -358,8 +356,15 @@ export class InventoryPage {
 
   constructor() {
     this.loadItems();
-    this.loadTotals();
-    effect(() => this.loadCharacterInventory(this.context.characterId()));
+    effect(() => {
+      const characterId = this.context.characterId();
+      this.drafts.savedVersionFor(characterId);
+      this.loadCharacterInventory(characterId);
+    });
+    effect(() => {
+      this.drafts.inventoryTotalsVersion();
+      this.loadTotals();
+    });
   }
 
   loadItems(): void {
@@ -438,39 +443,36 @@ export class InventoryPage {
     const characterId = this.context.characterId();
     const item = this.selectedItem;
     const quantity = this.quantity;
-    if (
-      !characterId ||
-      !item ||
-      this.inventoryLoading() ||
-      this.inventoryError() ||
-      this.singleSaving() ||
-      this.bulkSaving()
-    )
-      return;
+    if (!characterId || !item || this.inventoryLoading() || this.inventoryError()) return;
     if (!this.isValidQuantity(quantity)) {
       this.saveError.set('Enter a nonnegative whole quantity or leave it blank for unknown.');
       return;
     }
 
-    this.singleSaving.set(true);
+    if (!this.drafts.get(characterId, item.id)) {
+      this.drafts.set(characterId, item.id, quantity);
+    }
+    const submittedDraft = this.drafts.get(characterId, item.id);
+    if (!submittedDraft || !this.drafts.beginSingleSave(characterId, item.id)) return;
     this.saveError.set('');
     this.saveMessage.set('');
-    this.api.setInventory(characterId, item.id, quantity).subscribe({
-      next: () => {
-        this.drafts.remove(characterId, item.id);
-        this.singleSaving.set(false);
-        if (this.context.characterId() === characterId && this.selectedItem?.id === item.id) {
-          this.saveMessage.set(`${item.name} quantity saved.`);
-        }
-        this.refreshAfterSave(characterId);
-      },
-      error: () => {
-        this.singleSaving.set(false);
-        if (this.context.characterId() === characterId && this.selectedItem?.id === item.id) {
-          this.saveError.set(`Could not save ${item.name}.`);
-        }
-      },
-    });
+    this.api
+      .setInventory(characterId, item.id, submittedDraft.quantity)
+      .pipe(finalize(() => this.drafts.endSingleSave(characterId, item.id)))
+      .subscribe({
+        next: () => {
+          this.drafts.removeIfUnchanged(characterId, item.id, submittedDraft.revision);
+          this.drafts.markSaved(characterId);
+          if (this.context.characterId() === characterId && this.selectedItem?.id === item.id) {
+            this.saveMessage.set(`${item.name} quantity saved.`);
+          }
+        },
+        error: () => {
+          if (this.context.characterId() === characterId && this.selectedItem?.id === item.id) {
+            this.saveError.set(`Could not save ${item.name}.`);
+          }
+        },
+      });
   }
 
   setUnknown(): void {
@@ -480,55 +482,52 @@ export class InventoryPage {
 
   saveBulk(): void {
     const characterId = this.context.characterId();
-    if (
-      !characterId ||
-      this.inventoryLoading() ||
-      this.inventoryError() ||
-      this.bulkSaving() ||
-      this.singleSaving()
-    )
-      return;
-    const updates = this.drafts.forCharacter(characterId);
-    if (updates.length === 0) return;
-    if (updates.some((update) => !this.isValidQuantity(update.quantity))) {
+    if (!characterId || this.inventoryLoading() || this.inventoryError()) return;
+    const submittedDrafts = this.drafts.forCharacter(characterId);
+    if (submittedDrafts.length === 0) return;
+    if (submittedDrafts.some((update) => !this.isValidQuantity(update.quantity))) {
       this.saveError.set('Enter nonnegative whole quantities or leave them blank for unknown.');
       return;
     }
+    if (!this.drafts.beginBulkSave(characterId)) return;
 
-    this.bulkSaving.set(true);
     this.saveError.set('');
     this.saveMessage.set('');
-    this.api.setInventoryBulk(characterId, updates).subscribe({
-      next: () => {
-        updates.forEach((update) => this.drafts.remove(characterId, update.itemId));
-        this.bulkSaving.set(false);
-        if (this.context.characterId() === characterId) {
-          this.bulkEditing.set(false);
-          this.saveMessage.set(
-            `${updates.length} inventory item${updates.length === 1 ? '' : 's'} saved.`,
+    const updates = submittedDrafts.map(({ itemId, quantity }) => ({ itemId, quantity }));
+    this.api
+      .setInventoryBulk(characterId, updates)
+      .pipe(finalize(() => this.drafts.endBulkSave(characterId)))
+      .subscribe({
+        next: () => {
+          submittedDrafts.forEach((update) =>
+            this.drafts.removeIfUnchanged(characterId, update.itemId, update.revision),
           );
-          this.syncSelectedQuantity();
-        }
-        this.refreshAfterSave(characterId);
-      },
-      error: () => {
-        this.bulkSaving.set(false);
-        if (this.context.characterId() === characterId) {
-          this.saveError.set('Could not save the inventory changes.');
-        }
-      },
-    });
+          this.drafts.markSaved(characterId);
+          if (this.context.characterId() === characterId) {
+            this.bulkEditing.set(this.draftCount() > 0);
+            this.saveMessage.set(
+              `${submittedDrafts.length} inventory item${submittedDrafts.length === 1 ? '' : 's'} saved.`,
+            );
+            this.syncSelectedQuantity();
+          }
+        },
+        error: () => {
+          if (this.context.characterId() === characterId) {
+            this.saveError.set('Could not save the inventory changes.');
+          }
+        },
+      });
   }
 
   discardEdits(): void {
     const characterId = this.context.characterId();
-    if (!characterId || this.bulkSaving()) return;
+    if (!characterId || this.drafts.hasPendingSave(characterId)) return;
     if (this.drafts.forCharacter(characterId).length === 0) {
       this.bulkEditing.set(false);
       return;
     }
     if (!confirm('Discard unsaved inventory edits for this character?')) return;
-    this.drafts.clear(characterId);
+    if (!this.drafts.clear(characterId)) return;
     this.bulkEditing.set(false);
     this.saveError.set('');
     this.saveMessage.set('');
@@ -549,7 +548,7 @@ export class InventoryPage {
     const characterId = this.context.characterId();
     if (!characterId) return null;
     const draft = this.drafts.get(characterId, itemId);
-    if (draft.exists) return draft.quantity;
+    if (draft) return draft.quantity;
     return this.inventoryEntry(itemId)?.quantity ?? null;
   }
 
@@ -559,12 +558,29 @@ export class InventoryPage {
 
   hasDraft(itemId: number): boolean {
     const characterId = this.context.characterId();
-    return characterId ? this.drafts.get(characterId, itemId).exists : false;
+    return characterId ? this.drafts.get(characterId, itemId) !== null : false;
   }
 
   draftCount(): number {
     const characterId = this.context.characterId();
     return characterId ? this.drafts.forCharacter(characterId).length : 0;
+  }
+
+  isSingleSaving(): boolean {
+    const characterId = this.context.characterId();
+    return characterId && this.selectedItem
+      ? this.drafts.isSingleSaving(characterId, this.selectedItem.id)
+      : false;
+  }
+
+  isBulkSaving(): boolean {
+    const characterId = this.context.characterId();
+    return characterId ? this.drafts.isBulkSaving(characterId) : false;
+  }
+
+  hasPendingSave(): boolean {
+    const characterId = this.context.characterId();
+    return characterId ? this.drafts.hasPendingSave(characterId) : false;
   }
 
   selectedCharacterName(): string {
@@ -626,12 +642,5 @@ export class InventoryPage {
 
   private syncSelectedQuantity(): void {
     this.quantity = this.selectedItem ? this.quantityFor(this.selectedItem.id) : null;
-  }
-
-  private refreshAfterSave(characterId: string): void {
-    if (this.context.characterId() === characterId) {
-      this.loadCharacterInventory(characterId);
-    }
-    this.loadTotals();
   }
 }

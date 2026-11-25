@@ -135,12 +135,81 @@ describe('InventoryPage', () => {
     page.save();
     expect(page.saveError()).toBe('Could not save Copper Ore.');
     expect(page.draftCount()).toBe(1);
+    expect(context.hasUnsavedEdits()).toBe(true);
 
     page.save();
     expect(page.saveError()).toBe('');
     expect(page.saveMessage()).toBe('Copper Ore quantity saved.');
     expect(page.draftCount()).toBe(0);
+    expect(context.hasUnsavedEdits()).toBe(false);
     expect(api.setInventory).toHaveBeenLastCalledWith(firstCharacter.id, 2770, 20);
+  });
+
+  it('preserves a newer single-item draft when a delayed save completes after navigation', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const pendingSave = new Subject<object>();
+    api.setInventory.mockReturnValueOnce(pendingSave);
+    const originalPage = await mount();
+
+    originalPage.editSelectedQuantity(20);
+    originalPage.save();
+    expect(originalPage.isSingleSaving()).toBe(true);
+
+    fixture.destroy();
+    const reopenedPage = await mount();
+    reopenedPage.editSelectedQuantity(30);
+    expect(reopenedPage.quantity).toBe(30);
+    expect(context.hasUnsavedEdits()).toBe(true);
+
+    pendingSave.next({});
+    pendingSave.complete();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(reopenedPage.quantity).toBe(30);
+    expect(reopenedPage.draftCount()).toBe(1);
+    expect(reopenedPage.hasDraft(2770)).toBe(true);
+    expect(reopenedPage.isSingleSaving()).toBe(false);
+    expect(context.hasUnsavedEdits()).toBe(true);
+
+    reopenedPage.save();
+    expect(reopenedPage.draftCount()).toBe(0);
+    expect(context.hasUnsavedEdits()).toBe(false);
+    expect(api.setInventory).toHaveBeenNthCalledWith(1, firstCharacter.id, 2770, 20);
+    expect(api.setInventory).toHaveBeenNthCalledWith(2, firstCharacter.id, 2770, 30);
+  });
+
+  it('keeps newer bulk edits and unsaved protection after a delayed response', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const pendingSave = new Subject<object>();
+    api.setInventoryBulk.mockReturnValueOnce(pendingSave);
+    const page = await mount();
+    page.editItem(2770, 10);
+    page.editItem(2840, 3);
+
+    page.saveBulk();
+    expect(page.isBulkSaving()).toBe(true);
+    expect(page.hasPendingSave()).toBe(true);
+
+    page.discardEdits();
+    page.editSelectedQuantity(15);
+    expect(context.hasUnsavedEdits()).toBe(true);
+
+    pendingSave.next({ updated: 2 });
+    pendingSave.complete();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.isBulkSaving()).toBe(false);
+    expect(page.hasDraft(2770)).toBe(true);
+    expect(page.quantityFor(2770)).toBe(15);
+    expect(page.hasDraft(2840)).toBe(false);
+    expect(page.draftCount()).toBe(1);
+    expect(context.hasUnsavedEdits()).toBe(true);
+    expect(api.setInventoryBulk).toHaveBeenCalledWith(firstCharacter.id, [
+      { itemId: 2770, quantity: 10 },
+      { itemId: 2840, quantity: 3 },
+    ]);
   });
 
   it('submits all edited items together without converting unknown to zero', async () => {
@@ -155,6 +224,20 @@ describe('InventoryPage', () => {
       { itemId: 2770, quantity: 0 },
       { itemId: 2840, quantity: null },
     ]);
+  });
+
+  it('clears unsaved protection only after confirmed discard', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    page.editSelectedQuantity(25);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    page.discardEdits();
+
+    expect(confirm).toHaveBeenCalledWith('Discard unsaved inventory edits for this character?');
+    expect(page.draftCount()).toBe(0);
+    expect(context.hasUnsavedEdits()).toBe(false);
+    confirm.mockRestore();
   });
 
   async function mount(): Promise<InventoryPage> {

@@ -6,6 +6,8 @@ export class ApplicationContext {
   private readonly selectedCharacter = signal<string | null>(null);
   readonly characterId = this.selectedCharacter.asReadonly();
   readonly characters = signal<Array<{ id: string; name: string }>>([]);
+  private readonly unsavedEdits = signal(false);
+  readonly hasUnsavedEdits = this.unsavedEdits.asReadonly();
 
   selectCharacter(id: string | null): void {
     this.selectedCharacter.set(id);
@@ -13,5 +15,9 @@ export class ApplicationContext {
 
   setCharacters(characters: Array<{ id: string; name: string }>): void {
     this.characters.set(characters);
+  }
+
+  setUnsavedEdits(hasUnsavedEdits: boolean): void {
+    this.unsavedEdits.set(hasUnsavedEdits);
   }
 }

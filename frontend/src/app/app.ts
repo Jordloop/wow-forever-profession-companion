@@ -1,4 +1,4 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, HostListener, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { ApplicationContext } from './core/application-context';
@@ -28,5 +28,12 @@ export class App {
 
   selectCharacter(id: string | null) {
     this.context.selectCharacter(id);
+  }
+
+  @HostListener('window:beforeunload', ['$event'])
+  warnBeforeUnload(event: BeforeUnloadEvent): void {
+    if (!this.context.hasUnsavedEdits()) return;
+    event.preventDefault();
+    event.returnValue = '';
   }
 }
