@@ -2,7 +2,12 @@ import { Injectable, signal } from '@angular/core';
 
 @Injectable({ providedIn: 'root' })
 export class ApplicationContext {
-  readonly market = signal({ region: 'US', ruleset: 'Normal', faction: 'Alliance' }).asReadonly();
+  private readonly selectedMarket = signal({
+    region: 'US',
+    ruleset: 'Normal',
+    faction: 'Alliance',
+  });
+  readonly market = this.selectedMarket.asReadonly();
   private readonly selectedCharacter = signal<string | null>(null);
   readonly characterId = this.selectedCharacter.asReadonly();
   readonly characters = signal<Array<{ id: string; name: string }>>([]);
@@ -11,6 +16,10 @@ export class ApplicationContext {
 
   selectCharacter(id: string | null): void {
     this.selectedCharacter.set(id);
+  }
+
+  setMarket(market: { region: string; ruleset: string; faction: string }): void {
+    this.selectedMarket.set(market);
   }
 
   setCharacters(characters: Array<{ id: string; name: string }>): void {

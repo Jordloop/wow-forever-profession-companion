@@ -109,6 +109,12 @@ export interface SyncProviderAttempt {
   failureReason: string | null;
 }
 
+export interface MarketScopeRequest {
+  region: string;
+  ruleset: string;
+  faction: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ApiService {
   private readonly http = inject(HttpClient);
@@ -142,8 +148,15 @@ export class ApiService {
     return this.http.get<SyncWorkflowStatus[]>('/api/v1/sync/status');
   }
 
-  triggerSync(workflow: string) {
-    return this.http.post<SyncExecution>(`/api/v1/sync/${encodeURIComponent(workflow)}/run`, null);
+  triggerSync(workflow: string, market?: MarketScopeRequest) {
+    return this.http.post<SyncExecution>(
+      `/api/v1/sync/${encodeURIComponent(workflow)}/run`,
+      market ?? null,
+    );
+  }
+
+  syncExecution(id: string) {
+    return this.http.get<SyncExecution>(`/api/v1/sync/runs/${encodeURIComponent(id)}`);
   }
 
   syncExecutions(limit = 50) {

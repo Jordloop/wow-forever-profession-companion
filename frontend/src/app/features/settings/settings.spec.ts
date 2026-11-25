@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiService,
@@ -7,6 +7,8 @@ import {
   SyncProviderAttempt,
   SyncWorkflowStatus,
 } from '../../core/api.service';
+import { ApplicationContext } from '../../core/application-context';
+import { SynchronizationCoordinator } from '../../core/synchronization-coordinator';
 import { SettingsPage } from './settings';
 
 const readyWorkflow: SyncWorkflowStatus = {
@@ -76,6 +78,7 @@ describe('SettingsPage synchronization status', () => {
     syncExecutions: ReturnType<typeof vi.fn>;
     syncAttempts: ReturnType<typeof vi.fn>;
     triggerSync: ReturnType<typeof vi.fn>;
+    syncExecution: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(async () => {
@@ -84,6 +87,7 @@ describe('SettingsPage synchronization status', () => {
       syncExecutions: vi.fn(() => of([])),
       syncAttempts: vi.fn(() => of([providerAttempt])),
       triggerSync: vi.fn(() => of(run)),
+      syncExecution: vi.fn(() => of(run)),
     };
     await TestBed.configureTestingModule({
       imports: [SettingsPage],
@@ -107,7 +111,7 @@ describe('SettingsPage synchronization status', () => {
   });
 
   it('starts a manual run when the provider is ready', () => {
-    fixture.componentInstance.workflows.set([
+    TestBed.inject(SynchronizationCoordinator).workflows.set([
       {
         ...readyWorkflow,
         status: 'NOT_RUN',
@@ -124,11 +128,15 @@ describe('SettingsPage synchronization status', () => {
     const runNow = buttons.find((button) => button.textContent.includes('Run now'));
     expect(runNow).toBeTruthy();
     runNow?.click();
-    expect(api.triggerSync).toHaveBeenCalledWith('current-market');
+    expect(api.triggerSync).toHaveBeenCalledWith('current-market', {
+      region: 'US',
+      ruleset: 'Normal',
+      faction: 'Alliance',
+    });
   });
 
   it('shows an actionable message for an unauthorized provider', () => {
-    fixture.componentInstance.workflows.set([
+    TestBed.inject(SynchronizationCoordinator).workflows.set([
       {
         ...readyWorkflow,
         availability: 'UNAUTHORIZED',
@@ -157,5 +165,62 @@ describe('SettingsPage synchronization status', () => {
     expect(fixture.nativeElement.textContent).toContain('attempt 1');
     expect(fixture.nativeElement.textContent).toContain('Provider requested a later retry.');
     expect(fixture.nativeElement.textContent).toContain('Provider retry-after:');
+  });
+
+  it('shares a slow status refresh instead of starting competing requests', () => {
+    const statusResponse = new Subject<SyncWorkflowStatus[]>();
+    const executionResponse = new Subject<SyncExecution[]>();
+    const attemptResponse = new Subject<SyncProviderAttempt[]>();
+    api.syncStatus.mockReturnValue(statusResponse);
+    api.syncExecutions.mockReturnValue(executionResponse);
+    api.syncAttempts.mockReturnValue(attemptResponse);
+    const statusCallsBeforeRefresh = api.syncStatus.mock.calls.length;
+    const coordinator = TestBed.inject(SynchronizationCoordinator);
+
+    const first = coordinator.refresh().subscribe();
+    const second = coordinator.refresh().subscribe();
+
+    expect(api.syncStatus).toHaveBeenCalledTimes(statusCallsBeforeRefresh + 1);
+    statusResponse.next([readyWorkflow]);
+    executionResponse.next([run]);
+    attemptResponse.next([providerAttempt]);
+    statusResponse.complete();
+    executionResponse.complete();
+    attemptResponse.complete();
+    first.unsubscribe();
+    second.unsubscribe();
+    expect(coordinator.executions()).toEqual([run]);
+    expect(coordinator.attempts()).toEqual([providerAttempt]);
+  });
+
+  it('attaches to the shared active execution instead of submitting another run', () => {
+    const coordinator = TestBed.inject(SynchronizationCoordinator);
+    coordinator.workflows.set([readyWorkflow]);
+    coordinator.executions.set([run]);
+
+    coordinator.trigger('current-market', 'US|Normal|Alliance').subscribe();
+
+    expect(api.triggerSync).not.toHaveBeenCalled();
+    expect(coordinator.executions()).toContain(run);
+  });
+
+  it('does not expose another market scope after the selected market changes', () => {
+    const coordinator = TestBed.inject(SynchronizationCoordinator);
+    const context = TestBed.inject(ApplicationContext);
+    coordinator.workflows.set([
+      readyWorkflow,
+      {
+        ...readyWorkflow,
+        datasetKey: 'EU|Normal|Alliance',
+        status: 'NOT_RUN',
+        activeExecutionId: null,
+      },
+    ]);
+
+    context.setMarket({ region: 'EU', ruleset: 'Normal', faction: 'Alliance' });
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain('US|Normal|Alliance');
+    expect(fixture.nativeElement.textContent).toContain('EU|Normal|Alliance');
   });
 });

@@ -68,6 +68,9 @@ header select {
 .market small {
   display: block;
 }
+.market-error {
+  color: var(--danger, #b42318);
+}
 #workspace {
   max-width: 1400px;
   padding: 16px;

@@ -1,20 +1,137 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { App } from './app';
 import { routes } from './app.routes';
 import { workspaces } from './core/workspaces';
 import { ApplicationContext } from './core/application-context';
+import { ApiService, SyncExecution, SyncWorkflowStatus } from './core/api.service';
+import { SynchronizationCoordinator } from './core/synchronization-coordinator';
 import { SourceAttribution } from './shared/source-attribution';
+import { of } from 'rxjs';
+
+const currentMarketStatus: SyncWorkflowStatus = {
+  workflow: 'current-market',
+  datasetKey: 'US|Normal|Alliance',
+  provider: 'test-provider',
+  availability: 'READY',
+  status: 'NOT_RUN',
+  phase: null,
+  progressCurrent: null,
+  progressTotal: null,
+  activeExecutionId: null,
+  lastAttemptAt: null,
+  lastSuccessAt: null,
+  observedAt: null,
+  retrievedAt: null,
+  publishedAt: null,
+  nextEligibleAt: null,
+  contentFingerprint: null,
+  cached: false,
+  failureReason: null,
+};
+
+const queuedMarketRun: SyncExecution = {
+  id: 'market-run',
+  workflow: 'current-market',
+  datasetKey: 'US|Normal|Alliance',
+  triggerType: 'MANUAL',
+  provider: 'test-provider',
+  correlationId: 'market-correlation',
+  status: 'QUEUED',
+  phase: 'QUEUED',
+  progressCurrent: null,
+  progressTotal: null,
+  queuedAt: '2026-11-25T10:00:00Z',
+  startedAt: null,
+  completedAt: null,
+  nextAttemptAt: null,
+  sourceObservedAt: null,
+  retrievedAt: null,
+  publishedAt: null,
+  cached: false,
+  failureCode: null,
+  failureReason: null,
+};
+
+function apiStub() {
+  let queued = false;
+  return {
+    characters: () => of([]),
+    syncStatus: () =>
+      of([
+        queued
+          ? {
+              ...currentMarketStatus,
+              status: 'QUEUED',
+              activeExecutionId: queuedMarketRun.id,
+            }
+          : currentMarketStatus,
+      ]),
+    syncExecutions: () => of(queued ? [queuedMarketRun] : []),
+    syncAttempts: () => of([]),
+    triggerSync: vi.fn(() => {
+      queued = true;
+      return of(queuedMarketRun);
+    }),
+    syncExecution: () => of(queuedMarketRun),
+  };
+}
 
 describe('Frontend foundation', () => {
   it('renders the shell and all workspace links', async () => {
-    await TestBed.configureTestingModule({ imports: [App], providers: [provideRouter(routes)] }).compileComponents();
+    const api = apiStub();
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [provideRouter(routes), { provide: ApiService, useValue: api }],
+    }).compileComponents();
     const fixture = TestBed.createComponent(App);
+    TestBed.inject(SynchronizationCoordinator).workflows.set([currentMarketStatus]);
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Profession Companion');
     expect(fixture.nativeElement.querySelectorAll('nav a').length).toBe(8);
+    const refresh = fixture.nativeElement.querySelector('header button') as HTMLButtonElement;
+    refresh.click();
+    expect(api.triggerSync).toHaveBeenCalledWith('current-market', {
+      region: 'US',
+      ruleset: 'Normal',
+      faction: 'Alliance',
+    });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Current-market synchronization queued.');
+  });
+
+  it('does not show a different market execution after the market context changes', async () => {
+    const api = apiStub();
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [provideRouter(routes), { provide: ApiService, useValue: api }],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(App);
+    const coordinator = TestBed.inject(SynchronizationCoordinator);
+    coordinator.workflows.set([
+      {
+        ...currentMarketStatus,
+        status: 'RUNNING',
+        activeExecutionId: queuedMarketRun.id,
+      },
+    ]);
+    coordinator.executions.set([{ ...queuedMarketRun, status: 'RUNNING', phase: 'FETCHING' }]);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('synchronization running');
+
+    TestBed.inject(ApplicationContext).setMarket({
+      region: 'EU',
+      ruleset: 'Normal',
+      faction: 'Alliance',
+    });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).not.toContain('synchronization running');
+    expect(fixture.nativeElement.textContent).not.toContain('US|Normal|Alliance');
+    expect(fixture.nativeElement.textContent).toContain(
+      'Market status is unavailable for this context.',
+    );
   });
 
   it('navigates to every workspace', async () => {

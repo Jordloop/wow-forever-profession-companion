@@ -25,7 +25,17 @@
         >{{ context.market().region }} · {{ context.market().ruleset }} ·
         {{ context.market().faction }}</strong
       ><small>{{ refreshMessage() }}</small>
+      @if (marketActionError()) {
+        <small class="market-error" role="alert">{{ marketActionError() }}</small>
+      }
     </div>
+    <button
+      type="button"
+      (click)="refreshCurrentMarket()"
+      [disabled]="marketBusy() || marketStatus()?.availability !== 'READY'"
+    >
+      {{ marketBusy() ? 'In progress' : 'Refresh market' }}
+    </button>
     <select
       aria-label="Character"
       [ngModel]="context.characterId()"
