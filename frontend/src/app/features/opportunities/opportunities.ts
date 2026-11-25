@@ -17,8 +17,7 @@ import { workspaces } from '../../core/workspaces';
       <section class="panel">
         <h2>Processing</h2>
         <p>
-          Smelt Bronze: synthetic fixture, 5% sale commission example. No live price or inventory
-          calculation is represented as final.
+          No processing opportunities are available without market prices and verified recipe data.
         </p>
       </section>
     }

@@ -59,17 +59,9 @@ export class ApiService {
         status: string;
         lastSuccessAt: string | null;
         observedAt: string | null;
-        fixtureBacked: boolean;
         failureReason: string | null;
       }>
     >('/api/v1/sync/status');
-  }
-
-  runSync(workflow: string, failure = false) {
-    return this.http.post<{ status: string; message: string }>(
-      `/api/v1/sync/${workflow}/run?failure=${failure}`,
-      {},
-    );
   }
 
   syncAttempts() {
@@ -80,7 +72,6 @@ export class ApiService {
         completedAt: string | null;
         status: string;
         failureReason: string | null;
-        fixtureBacked: boolean;
       }>
     >('/api/v1/sync/attempts');
   }

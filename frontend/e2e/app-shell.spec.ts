@@ -17,7 +17,7 @@ test('renders accessible shell context and enabled implemented controls', async 
   const navigation = page.getByRole('navigation', { name: 'Workspaces' });
   await expect(navigation.getByRole('link')).toHaveCount(workspaces.length);
   await expect(page.getByText('US · Normal · Alliance')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Refresh fixture sync' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: /refresh fixture sync/i })).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: 'Character' })).toBeEnabled();
 });
 
@@ -57,16 +57,19 @@ test('keeps the shell navigable at a narrow viewport', async ({ page }) => {
   expect(hasHorizontalOverflow).toBe(false);
 });
 
-test('shows synthetic market history and watchlist controls', async ({ page }) => {
+test('shows honest empty market and synchronization states', async ({ page }) => {
   await page.goto('/market');
   await expect(page.getByRole('heading', { name: 'Watchlist', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Copper Ore', exact: true }).first().click();
-  await expect(
-    page.getByText('Synthetic fixture for local verification; no live market data.'),
-  ).toBeVisible();
-  await expect(
-    page.getByRole('img', { name: 'Synthetic seven-day market history chart' }),
-  ).toBeVisible();
+  await expect(page.getByText('No catalog items are currently available.')).toBeVisible();
+  await expect(page.getByText('No watched items.')).toBeVisible();
+  await expect(page.getByText(/Synthetic fixture/i)).toHaveCount(0);
+
+  await page.goto('/opportunities');
+  await expect(page.getByText(/Smelt Bronze/)).toHaveCount(0);
+
+  await page.goto('/settings');
+  await expect(page.getByText('No synchronization workflows are configured.')).toBeVisible();
+  await expect(page.getByText('No sync attempts recorded.')).toBeVisible();
 });
 
 test('creates and selects a character through the user workflow', async ({ page }) => {

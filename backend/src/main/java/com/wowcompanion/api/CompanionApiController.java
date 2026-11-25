@@ -133,61 +133,16 @@ public class CompanionApiController {
         return jdbc.queryForList("""
             SELECT workflow, status, last_attempt_at AS "lastAttemptAt",
                    last_success_at AS "lastSuccessAt", observed_at AS "observedAt",
-                   next_eligible_at AS "nextEligibleAt", failure_reason AS "failureReason",
-                   fixture_backed AS "fixtureBacked"
+                   next_eligible_at AS "nextEligibleAt", failure_reason AS "failureReason"
             FROM sync_workflow ORDER BY workflow
             """);
-    }
-
-    @PostMapping("/sync/{workflow}/run")
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    public Map<String, Object> runSync(@PathVariable String workflow,
-                                       @RequestParam(defaultValue = "false") boolean failure) {
-        List<Map<String, Object>> workflows = jdbc.queryForList(
-            "SELECT fixture_backed AS \"fixtureBacked\" FROM sync_workflow WHERE workflow = ?",
-            workflow);
-        if (workflows.isEmpty()) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "SYNC_WORKFLOW_UNKNOWN",
-                "The synchronization workflow is unknown.");
-        }
-        Instant now = Instant.now();
-        if (failure) {
-            jdbc.update("""
-                INSERT INTO sync_attempt
-                  (workflow, started_at, completed_at, status, failure_reason, fixture_backed)
-                VALUES (?, ?, ?, 'FAILED', 'Synthetic provider failure fixture', TRUE)
-                """, workflow, Timestamp.from(now), Timestamp.from(now));
-            jdbc.update("""
-                UPDATE sync_workflow
-                SET last_attempt_at = NOW(),
-                    status = 'FAILED',
-                    failure_reason = 'Synthetic provider failure fixture'
-                WHERE workflow = ?
-                """, workflow);
-            return Map.of("workflow", workflow, "status", "fixtureFailureRecorded",
-                "fixtureBacked", true, "message", "Synthetic failure recorded; retained local data.");
-        }
-        jdbc.update("""
-            INSERT INTO sync_attempt
-              (workflow, started_at, completed_at, status, failure_reason, fixture_backed)
-            VALUES (?, ?, ?, 'COMPLETED', NULL, TRUE)
-            """, workflow, Timestamp.from(now), Timestamp.from(now));
-        jdbc.update("""
-            UPDATE sync_workflow
-            SET last_attempt_at = NOW(), last_success_at = NOW(), observed_at = NOW(),
-                status = 'FIXTURE_VERIFIED', failure_reason = NULL
-            WHERE workflow = ?
-            """, workflow);
-        return Map.of("workflow", workflow, "status", "fixtureRunComplete",
-            "fixtureBacked", true, "message", "No live provider was called.");
     }
 
     @GetMapping("/sync/attempts")
     public List<Map<String, Object>> syncAttempts() {
         return jdbc.queryForList("""
             SELECT workflow, started_at AS "startedAt", completed_at AS "completedAt",
-                   status, failure_reason AS "failureReason",
-                   fixture_backed AS "fixtureBacked"
+                   status, failure_reason AS "failureReason"
             FROM sync_attempt ORDER BY started_at DESC LIMIT 100
             """);
     }

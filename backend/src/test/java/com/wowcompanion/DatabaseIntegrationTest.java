@@ -6,6 +6,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
 import ch.qos.logback.classic.Level;
@@ -17,6 +18,9 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.env.Environment;
@@ -28,6 +32,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.test.context.jdbc.Sql;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -47,7 +52,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Testcontainers
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @Import({DatabaseIntegrationTest.ErrorRoutes.class, DatabaseIntegrationTest.SecurityRoutes.class})
+@Sql(scripts = "/fixtures/cleanup-synthetic-data.sql",
+        executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "spring.datasource.password=unused-test-placeholder",
@@ -79,6 +87,7 @@ class DatabaseIntegrationTest {
     private int managementPort;
 
     @Test
+    @Order(1)
     void connectsToPostgres() {
         assertEquals(1, jdbcTemplate.queryForObject("SELECT 1", Integer.class));
         assertEquals("PostgreSQL", jdbcTemplate.execute(
@@ -87,6 +96,7 @@ class DatabaseIntegrationTest {
     }
 
     @Test
+    @Order(2)
     void appliesInitialMigration() {
         assertEquals(1L, jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history WHERE version = '1' AND success",
@@ -94,23 +104,60 @@ class DatabaseIntegrationTest {
     }
 
     @Test
-    void appliesDomainMigrationAndSyntheticCatalogFixtures() {
+    @Order(3)
+    void initializesProductionSchemaWithoutInstallingFixtureOrUserData() {
         assertEquals(1L, jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM flyway_schema_history WHERE version = '2' AND success",
+                "SELECT count(*) FROM flyway_schema_history WHERE version = '4' AND success",
                 Long.class));
-        assertEquals("Copper Ore", jdbcTemplate.queryForObject(
-                "SELECT name FROM catalog_item WHERE canonical_id = 2770", String.class));
-        assertEquals(3L, jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM profession_recipe", Long.class));
-        assertTrue(jdbcTemplate.queryForObject(
-                "SELECT bool_and(fixture_backed) FROM sync_workflow", Boolean.class));
-        assertEquals(168L, jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM market_history WHERE provenance = 'SYNTHETIC_FIXTURE'",
-                Long.class));
-        assertEquals(8L, jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM profession_reference", Long.class));
+        for (String table : List.of("catalog_item", "provider_mapping", "market_snapshot",
+                "market_history", "sync_workflow", "sync_attempt", "character_profile",
+                "character_profession", "inventory_entry", "character_goal", "profession_recipe",
+                "recipe_material", "reference_correction", "profession_reference",
+                "market_watchlist")) {
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM " + table, Long.class), table + " should start empty");
+        }
     }
 
+    @Test
+    @Order(4)
+    void reportsEmptyDataAndUnavailableMarketBeforeSynchronization() throws IOException, InterruptedException {
+        for (String path : List.of(
+                "/api/v1/catalog/items",
+                "/api/v1/catalog/recipes",
+                "/api/v1/markets/watchlist",
+                "/api/v1/sync/status",
+                "/api/v1/sync/attempts",
+                "/api/v1/reference/professions")) {
+            HttpResponse<String> response = httpClient.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + serverPort + path))
+                            .GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode(), path);
+            assertEquals("[]", response.body(), path);
+        }
+
+        HttpResponse<String> market = httpClient.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + serverPort + "/api/v1/markets/2770"))
+                        .GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(404, market.statusCode());
+        assertTrue(market.body().contains("\"title\":\"MARKET_UNAVAILABLE\""));
+
+        CsrfCredentials csrf = getCsrfCredentials(allowedOrigin());
+        HttpResponse<String> fixtureRun = httpClient.send(
+                HttpRequest.newBuilder(URI.create(
+                                "http://127.0.0.1:" + serverPort + "/api/v1/sync/current-market/run"))
+                        .header("Origin", allowedOrigin())
+                        .header("Cookie", csrf.cookie())
+                        .header("X-XSRF-TOKEN", csrf.token())
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(404, fixtureRun.statusCode());
+    }
+
+    @Sql("/fixtures/synthetic-data.sql")
     @Test
     void servesCatalogMarketAndSyncApis() throws IOException, InterruptedException {
         HttpRequest itemsRequest = HttpRequest.newBuilder(URI.create(
@@ -135,7 +182,7 @@ class DatabaseIntegrationTest {
                 .build();
         HttpResponse<String> sync = httpClient.send(syncRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, sync.statusCode());
-        assertTrue(sync.body().contains("\"fixtureBacked\":true"));
+        assertTrue(sync.body().contains("\"status\":\"FIXTURE_VERIFIED\""));
 
         HttpRequest historyRequest = HttpRequest.newBuilder(URI.create(
                         "http://127.0.0.1:" + serverPort + "/api/v1/markets/2770/history"))
@@ -160,8 +207,10 @@ class DatabaseIntegrationTest {
         HttpResponse<String> reference = httpClient.send(referenceRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, reference.statusCode());
         assertTrue(reference.body().contains("Apprentice Mining"));
+        assertTrue(reference.body().contains("\"verificationStatus\":\"UNVERIFIED\""));
     }
 
+    @Sql("/fixtures/synthetic-data.sql")
     @Test
     void persistsCharacterInventoryAndReferenceCorrections() throws IOException, InterruptedException {
         String origin = allowedOrigin();

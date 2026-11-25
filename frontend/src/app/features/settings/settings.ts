@@ -10,26 +10,23 @@ import { workspaces } from '../../core/workspaces';
     <h1>{{ workspace.title }}</h1>
     <section class="panel">
       <h2>Synchronization</h2>
+      @if (workflows().length === 0) {
+        <p>No synchronization workflows are configured.</p>
+      }
       @for (workflow of workflows(); track workflow.workflow) {
         <div class="row">
           <div>
-            <strong>{{ workflow.workflow }}</strong><br /><small
-              >{{ workflow.status }} · fixture={{ workflow.fixtureBacked }}</small
-            >
+            <strong>{{ workflow.workflow }}</strong><br /><small>{{ workflow.status }}</small>
           </div>
-          <button (click)="run(workflow.workflow)">Run fixture sync</button>
-          <button (click)="run(workflow.workflow, true)">Simulate failure</button>
         </div>
       }
     </section>
     <section class="panel">
-      <h2>Recent fixture sync attempts</h2>
+      <h2>Recent synchronization attempts</h2>
       @for (attempt of attempts(); track attempt.startedAt) {
         <div class="row">
           <span>{{ attempt.workflow }} · {{ attempt.status }}</span>
-          <small
-            >{{ attempt.startedAt }}{{ attempt.fixtureBacked ? ' · fixture-backed' : '' }}</small
-          >
+          <small>{{ attempt.startedAt }}</small>
         </div>
       }
       @if (attempts().length === 0) {
@@ -59,9 +56,15 @@ import { workspaces } from '../../core/workspaces';
 export class SettingsPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'settings')!;
   private readonly api = inject(ApiService);
-  readonly workflows = signal<Array<{ workflow: string; status: string; fixtureBacked: boolean }>>(
-    [],
-  );
+  readonly workflows = signal<
+    Array<{
+      workflow: string;
+      status: string;
+      lastSuccessAt: string | null;
+      observedAt: string | null;
+      failureReason: string | null;
+    }>
+  >([]);
   readonly attempts = signal<
     Array<{
       workflow: string;
@@ -69,7 +72,6 @@ export class SettingsPage {
       completedAt: string | null;
       status: string;
       failureReason: string | null;
-      fixtureBacked: boolean;
     }>
   >([]);
 
@@ -86,9 +88,5 @@ export class SettingsPage {
       next: (value) => this.attempts.set(value),
       error: () => this.attempts.set([]),
     });
-  }
-
-  run(workflow: string, failure = false) {
-    this.api.runSync(workflow, failure).subscribe(() => this.load());
   }
 }

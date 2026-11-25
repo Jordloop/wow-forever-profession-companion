@@ -31,10 +31,4 @@ export class App {
   selectCharacter(id: string | null) {
     this.context.selectCharacter(id);
   }
-
-  refresh() {
-    this.api.runSync('current-market').subscribe((result) => {
-      this.refreshMessage.set(result.message);
-    });
-  }
 }

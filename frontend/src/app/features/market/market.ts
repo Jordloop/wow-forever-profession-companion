@@ -16,6 +16,9 @@ import { workspaces } from '../../core/workspaces';
         <input [(ngModel)]="query" (ngModelChange)="search()" placeholder="Copper" />
       </label>
       <div class="list">
+        @if (items().length === 0) {
+          <p class="muted">No catalog items are currently available.</p>
+        }
         @for (item of items(); track item.id) {
           <button
             type="button"
@@ -48,11 +51,17 @@ import { workspaces } from '../../core/workspaces';
         <h2>{{ market.name }}</h2>
         <p>Minimum: {{ money(market.minimumCopper) }} · Median: {{ money(market.medianCopper) }}</p>
         <p class="muted">Observed {{ market.observedAt }} · Source {{ market.provenance }}</p>
-        @if (market.provenance === 'SYNTHETIC_FIXTURE') {
-          <p class="notice">Synthetic fixture for local verification; no live market data.</p>
-        }
-        <p>Data source: Blizzard canonical/market data with a synthetic local snapshot.</p>
         <button type="button" (click)="toggleWatch(market.id)">Toggle watchlist</button>
+      </section>
+    }
+    @if (selected() && !selectedMarket()) {
+      <section class="panel">
+        <h2>{{ selected()?.name }}</h2>
+        @if (marketLoading()) {
+          <p>Loading market snapshot…</p>
+        } @else {
+          <p>No market snapshot is available for this item.</p>
+        }
       </section>
     }
     @if (history().length > 0) {
@@ -61,7 +70,7 @@ import { workspaces } from '../../core/workspaces';
         <svg
           viewBox="0 0 720 220"
           role="img"
-          aria-label="Synthetic seven-day market history chart"
+          aria-label="Seven-day market history chart"
           class="history-chart"
         >
           @for (point of history(); track point.observedAt; let i = $index) {
@@ -78,9 +87,14 @@ import { workspaces } from '../../core/workspaces';
           }
         </svg>
         <p class="muted">
-          Synthetic fixture visualization. Maximum is unavailable, gaps are not observations, and
-          this chart must not be interpreted as live history.
+          Maximum is unavailable unless a source provides it. Gaps are not observations.
         </p>
+      </section>
+    }
+    @if (selected() && history().length === 0) {
+      <section class="panel">
+        <h2>Seven-day history</h2>
+        <p>No market history is available for this item.</p>
       </section>
     }
   `,
@@ -137,6 +151,7 @@ export class MarketPage {
   readonly items = signal<CatalogItem[]>([]);
   readonly selected = signal<CatalogItem | null>(null);
   readonly selectedMarket = signal<MarketItem | null>(null);
+  readonly marketLoading = signal(false);
   readonly history = signal<
     Array<{
       observedAt: string;
@@ -171,7 +186,16 @@ export class MarketPage {
 
   select(item: CatalogItem) {
     this.selected.set(item);
-    this.api.market(item.id).subscribe((value) => this.selectedMarket.set(value));
+    this.selectedMarket.set(null);
+    this.history.set([]);
+    this.marketLoading.set(true);
+    this.api.market(item.id).subscribe({
+      next: (value) => {
+        this.selectedMarket.set(value);
+        this.marketLoading.set(false);
+      },
+      error: () => this.marketLoading.set(false),
+    });
     this.api.history(item.id).subscribe((value) => this.history.set(value));
   }
 

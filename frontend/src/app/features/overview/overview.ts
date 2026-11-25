@@ -17,7 +17,7 @@ import { workspaces } from '../../core/workspaces';
     }
     <section class="panel">
       <h2>Market intelligence</h2>
-      <p>Synthetic fixture data is available in Market. Live refresh is not configured.</p>
+      <p>Market data is currently unavailable. No provider data has been synchronized.</p>
     </section>
   `,
   styles: [

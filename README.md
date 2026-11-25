@@ -106,8 +106,9 @@ Angular development server. Playwright tests both the production-Compose
 origin and the development-proxy origin, including real browser CSRF cookie and
 header exchange and invalid-token rejection. Shell checks cover workspace
 navigation, direct route loads, keyboard skip navigation, responsive layout and
-the current disabled placeholder controls. The test routes are enabled only in
-the browser-test profile; the suite uses no provider or live account data.
+honest empty market/synchronization states without provider fixture data. The
+test routes are enabled only in the browser-test profile; the suite uses no
+provider or live account data.
 
 ## Run with Docker Compose
 
@@ -127,6 +128,12 @@ Open `http://127.0.0.1:8083`. The app port is published only on loopback; change
 published host port. Spring serves both the Angular application and backend
 from the same origin. The production container runs as a non-root user and
 waits for the database health check before starting.
+
+A newly initialized database contains schema only: no catalog, market prices
+or history, synchronization results, profession reference rows, or characters
+are seeded. Provider integrations are not configured, so missing market and
+profession data remain empty or unavailable. Synthetic fixtures are kept in
+backend test resources and are not installed during production startup.
 
 Check service health with `docker compose ps` and follow structured application
 logs with `docker compose logs -f app`. The database data is stored in the
