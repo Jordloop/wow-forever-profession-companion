@@ -1,6 +1,9 @@
 package com.wowcompanion.api;
 
 import com.wowcompanion.logging.RequestCorrelationFilter;
+import com.wowcompanion.shared.application.ApplicationException;
+import com.wowcompanion.shared.application.InvalidRequestException;
+import com.wowcompanion.shared.application.ResourceNotFoundException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -124,12 +127,26 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return createResponseEntity(problem, HttpHeaders.EMPTY, status, request);
     }
 
-    @ExceptionHandler(ApiException.class)
-    public ResponseEntity<Object> handleApiException(ApiException exception, WebRequest request) {
-        ProblemDetail problem = ProblemDetail.forStatus(exception.status());
+    @ExceptionHandler(InvalidRequestException.class)
+    public ResponseEntity<Object> handleInvalidRequest(
+            InvalidRequestException exception, WebRequest request) {
+        return handleApplicationException(
+                exception, HttpStatus.BAD_REQUEST, request);
+    }
+
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<Object> handleResourceNotFound(
+            ResourceNotFoundException exception, WebRequest request) {
+        return handleApplicationException(
+                exception, HttpStatus.NOT_FOUND, request);
+    }
+
+    private ResponseEntity<Object> handleApplicationException(
+            ApplicationException exception, HttpStatus status, WebRequest request) {
+        ProblemDetail problem = ProblemDetail.forStatus(status);
         problem.setTitle(exception.code());
         problem.setDetail(exception.getMessage());
-        return createResponseEntity(problem, HttpHeaders.EMPTY, exception.status(), request);
+        return createResponseEntity(problem, HttpHeaders.EMPTY, status, request);
     }
 
     private static List<String> safeExceptionDiagnostics(Throwable exception) {

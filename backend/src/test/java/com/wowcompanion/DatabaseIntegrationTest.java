@@ -267,6 +267,59 @@ class DatabaseIntegrationTest {
         assertTrue(correction.body().contains("\"precedence\":\"MANUAL\""));
     }
 
+    @Sql("/fixtures/synthetic-data.sql")
+    @Test
+    void bulkInventoryFailureDoesNotLeaveEarlierUpdates() throws IOException, InterruptedException {
+        String origin = allowedOrigin();
+        CsrfCredentials csrf = getCsrfCredentials(origin);
+        HttpRequest createRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/characters"))
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .header("Origin", origin)
+                .header("Cookie", csrf.cookie())
+                .header("X-XSRF-TOKEN", csrf.token())
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        "{\"name\":\"Bulk Rollback Character\",\"professions\":[]}"))
+                .build();
+        HttpResponse<String> created = httpClient.send(
+                createRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, created.statusCode());
+        String idMarker = "\"id\":\"";
+        int start = created.body().indexOf(idMarker);
+        assertTrue(start >= 0);
+        String characterId = created.body().substring(start + idMarker.length(),
+                created.body().indexOf("\"", start + idMarker.length()));
+
+        HttpRequest bulkRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort
+                                + "/api/v1/characters/" + characterId + "/inventory"))
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .header("Origin", origin)
+                .header("Cookie", csrf.cookie())
+                .header("X-XSRF-TOKEN", csrf.token())
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    [
+                      {"itemId":2770,"quantity":42},
+                      {"itemId":999999,"quantity":10}
+                    ]
+                    """))
+                .build();
+        HttpResponse<String> bulk = httpClient.send(
+                bulkRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, bulk.statusCode());
+        assertTrue(bulk.body().contains("\"title\":\"ITEM_NOT_IN_CATALOG\""));
+
+        HttpRequest characterRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort
+                                + "/api/v1/characters/" + characterId))
+                .GET()
+                .build();
+        HttpResponse<String> character = httpClient.send(
+                characterRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, character.statusCode());
+        assertTrue(character.body().contains("\"inventory\":[]"));
+    }
+
     @Test
     void doesNotConfigureUserManagement() {
         assertTrue(applicationContext.getBeansOfType(UserDetailsService.class).isEmpty());

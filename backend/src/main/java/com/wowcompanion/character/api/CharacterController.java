@@ -1,0 +1,110 @@
+package com.wowcompanion.character.api;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import com.wowcompanion.character.application.CharacterService;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1")
+public class CharacterController {
+    public record CharacterRequest(String name, List<ProfessionRequest> professions) {}
+    public record ProfessionRequest(String profession, Integer skillLevel, Integer rankCap) {}
+    public record InventoryUpdate(long itemId, Integer quantity) {}
+
+    private final CharacterService service;
+
+    public CharacterController(CharacterService service) {
+        this.service = service;
+    }
+
+    @GetMapping("/characters")
+    public List<Map<String, Object>> characters() {
+        return service.characters();
+    }
+
+    @PostMapping("/characters")
+    public Map<String, Object> createCharacter(@RequestBody CharacterRequest request) {
+        List<CharacterService.ProfessionCommand> professions = request.professions() == null
+                ? null
+                : request.professions().stream()
+                        .map(value -> new CharacterService.ProfessionCommand(
+                                value.profession(), value.skillLevel(), value.rankCap()))
+                        .toList();
+        return service.createCharacter(
+                new CharacterService.CreateCharacterCommand(request.name(), professions));
+    }
+
+    @GetMapping("/characters/{characterId}")
+    public Map<String, Object> character(@PathVariable UUID characterId) {
+        return service.character(characterId);
+    }
+
+    @PutMapping("/characters/{characterId}")
+    public Map<String, Object> updateCharacter(@PathVariable UUID characterId,
+                                               @RequestBody Map<String, String> request) {
+        return service.updateCharacter(characterId, request.get("name"));
+    }
+
+    @GetMapping("/inventory/totals")
+    public List<Map<String, Object>> inventoryTotals() {
+        return service.inventoryTotals();
+    }
+
+    @PutMapping("/characters/{characterId}/inventory/{itemId}")
+    public Map<String, Object> inventory(@PathVariable UUID characterId,
+                                         @PathVariable long itemId,
+                                         @RequestBody Map<String, Integer> request) {
+        return service.inventory(characterId, itemId, request.get("quantity"));
+    }
+
+    @PutMapping("/characters/{characterId}/inventory")
+    public Map<String, Object> inventoryBulk(@PathVariable UUID characterId,
+                                              @RequestBody List<InventoryUpdate> updates) {
+        List<CharacterService.InventoryUpdate> commands = updates == null
+                ? null
+                : updates.stream()
+                        .map(update -> new CharacterService.InventoryUpdate(
+                                update.itemId(), update.quantity()))
+                        .toList();
+        return service.inventoryBulk(characterId, commands);
+    }
+
+    @PutMapping("/characters/{characterId}/professions/{profession}")
+    public Map<String, Object> profession(@PathVariable UUID characterId,
+                                          @PathVariable String profession,
+                                          @RequestBody Map<String, Object> request) {
+        return service.profession(characterId, profession, request);
+    }
+
+    @DeleteMapping("/characters/{characterId}/professions/{profession}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void removeProfession(@PathVariable UUID characterId,
+                                 @PathVariable String profession) {
+        service.removeProfession(characterId, profession);
+    }
+
+    @PutMapping("/characters/{characterId}/goals/{profession}")
+    public Map<String, Object> goal(@PathVariable UUID characterId,
+                                    @PathVariable String profession,
+                                    @RequestBody Map<String, Object> request) {
+        return service.goal(characterId, profession, request);
+    }
+
+    @DeleteMapping("/characters/{characterId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteCharacter(@PathVariable UUID characterId) {
+        service.deleteCharacter(characterId);
+    }
+}
