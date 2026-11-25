@@ -1,16 +1,7 @@
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { EMPTY, Observable, forkJoin, of, throwError, timer } from 'rxjs';
-import {
-  catchError,
-  concatMap,
-  exhaustMap,
-  finalize,
-  map,
-  shareReplay,
-  tap,
-  timeout,
-} from 'rxjs/operators';
+import { catchError, exhaustMap, finalize, map, shareReplay, tap, timeout } from 'rxjs/operators';
 import {
   ApiService,
   MarketScopeRequest,
@@ -21,6 +12,45 @@ import {
 
 const ACTIVE_STATUSES = new Set(['QUEUED', 'RUNNING', 'RETRY_WAIT']);
 const GLOBAL_DATASET = 'GLOBAL';
+const EXECUTION_PHASE_ORDER: Record<string, number> = {
+  QUEUED: 0,
+  FETCHING: 1,
+  NORMALIZING: 2,
+  VALIDATING: 3,
+  STAGING: 4,
+  PUBLISHING: 5,
+  CLEANUP_PENDING: 6,
+  RETRY_WAIT: 6,
+  COMPLETE: 7,
+};
+const EXECUTION_STATUS_TRANSITIONS: Record<string, ReadonlySet<string>> = {
+  QUEUED: new Set([
+    'RUNNING',
+    'BLOCKED',
+    'REJECTED_CAPACITY',
+    'QUEUE_EXPIRED',
+    'FAILED_PERMANENT',
+    'INTERRUPTED',
+  ]),
+  RUNNING: new Set([
+    'RETRY_WAIT',
+    'SUCCEEDED',
+    'UNCHANGED',
+    'SUPERSEDED',
+    'BLOCKED',
+    'FAILED_PERMANENT',
+    'FAILED_RETRY_EXHAUSTED',
+    'DEFERRED_RATE_LIMIT',
+    'INTERRUPTED',
+  ]),
+  RETRY_WAIT: new Set([
+    'QUEUED',
+    'RUNNING',
+    'DEFERRED_RATE_LIMIT',
+    'FAILED_RETRY_EXHAUSTED',
+    'INTERRUPTED',
+  ]),
+};
 
 @Injectable({ providedIn: 'root' })
 export class SynchronizationCoordinator {
@@ -33,10 +63,12 @@ export class SynchronizationCoordinator {
   readonly refreshing = signal(false);
   private readonly actionErrors = signal<Record<string, string>>({});
   private readonly pendingTriggers = signal<string[]>([]);
-  private refreshRequest: Observable<void> | null = null;
+  private refreshRequest: { id: number; request: Observable<void> } | null = null;
   private readonly triggerRequests = new Map<string, Observable<SyncExecution>>();
   private initialLoadComplete = false;
   private stateGeneration = 0;
+  private refreshSequence = 0;
+  private refreshAfterCompletion = false;
 
   constructor() {
     timer(0, 3000)
@@ -54,9 +86,10 @@ export class SynchronizationCoordinator {
 
   refresh(): Observable<void> {
     if (this.refreshRequest) {
-      return this.refreshRequest;
+      return this.refreshRequest.request;
     }
 
+    const requestId = ++this.refreshSequence;
     const generation = this.stateGeneration;
     this.refreshing.set(true);
     const request = forkJoin({
@@ -72,6 +105,7 @@ export class SynchronizationCoordinator {
           this.executions.set(snapshot.executions);
           this.attempts.set(snapshot.attempts);
           this.error.set(null);
+          this.stateGeneration++;
         }
       }),
       map(() => undefined),
@@ -83,13 +117,10 @@ export class SynchronizationCoordinator {
         );
         return throwError(() => error);
       }),
-      finalize(() => {
-        this.refreshing.set(false);
-        this.refreshRequest = null;
-      }),
+      finalize(() => this.finishRefresh(requestId)),
       shareReplay({ bufferSize: 1, refCount: false }),
     );
-    this.refreshRequest = request;
+    this.refreshRequest = { id: requestId, request };
     return request;
   }
 
@@ -126,9 +157,10 @@ export class SynchronizationCoordinator {
       return of(activeRun);
     }
     if (activeId) {
+      const requestGeneration = this.stateGeneration;
       const attachRequest = this.api.syncExecution(activeId).pipe(
         timeout({ first: 12000 }),
-        tap((execution) => this.recordExecution(execution)),
+        tap((execution) => this.recordExecution(execution, requestGeneration)),
         catchError((error: unknown) => {
           this.actionErrors.update((errors) => ({
             ...errors,
@@ -145,10 +177,11 @@ export class SynchronizationCoordinator {
     }
 
     this.pendingTriggers.update((pending) => [...pending, key]);
+    const requestGeneration = this.stateGeneration;
     const request = this.api.triggerSync(workflow, market).pipe(
       timeout({ first: 15000 }),
       tap((execution) => {
-        this.recordExecution(execution);
+        this.recordExecution(execution, requestGeneration, true);
         this.refreshAfterCurrentRequest();
       }),
       catchError((error: unknown) => {
@@ -185,12 +218,31 @@ export class SynchronizationCoordinator {
     return ACTIVE_STATUSES.has(status);
   }
 
-  private recordExecution(execution: SyncExecution): void {
+  private recordExecution(
+    execution: SyncExecution,
+    requestGeneration: number,
+    allowInsertAfterStateChange = false,
+  ): void {
+    const currentExecution = this.executions().find((current) => current.id === execution.id);
+    if (currentExecution) {
+      if (
+        !canApplyExecutionUpdate(
+          currentExecution,
+          execution,
+          requestGeneration !== this.stateGeneration,
+        )
+      ) {
+        return;
+      }
+    } else if (requestGeneration !== this.stateGeneration && !allowInsertAfterStateChange) {
+      return;
+    }
+
     this.stateGeneration++;
     this.executions.update((current) => {
       const index = current.findIndex((value) => value.id === execution.id);
       if (index >= 0) {
-        return current;
+        return current.map((value, valueIndex) => (valueIndex === index ? execution : value));
       }
       return [execution, ...current].slice(0, 20);
     });
@@ -249,14 +301,26 @@ export class SynchronizationCoordinator {
   }
 
   private refreshAfterCurrentRequest(): void {
-    const currentRequest = this.refreshRequest;
-    const refresh = currentRequest
-      ? currentRequest.pipe(
-          catchError(() => of(undefined)),
-          concatMap(() => this.refresh()),
-        )
-      : this.refresh();
-    refresh.pipe(catchError(() => EMPTY)).subscribe();
+    if (this.refreshRequest) {
+      this.refreshAfterCompletion = true;
+      return;
+    }
+    this.refresh()
+      .pipe(catchError(() => EMPTY))
+      .subscribe();
+  }
+
+  private finishRefresh(requestId: number): void {
+    if (this.refreshRequest?.id === requestId) {
+      this.refreshing.set(false);
+      this.refreshRequest = null;
+      if (this.refreshAfterCompletion) {
+        this.refreshAfterCompletion = false;
+        this.refresh()
+          .pipe(catchError(() => EMPTY))
+          .subscribe();
+      }
+    }
   }
 
   private hasActiveExecution(): boolean {
@@ -281,6 +345,84 @@ export class SynchronizationCoordinator {
   private executionKey(workflow: string, datasetKey: string): string {
     return `${workflow}|${datasetKey}`;
   }
+}
+
+function canApplyExecutionUpdate(
+  current: SyncExecution,
+  incoming: SyncExecution,
+  requestIsStale: boolean,
+): boolean {
+  if (current.workflow !== incoming.workflow || current.datasetKey !== incoming.datasetKey) {
+    return false;
+  }
+  if (
+    current.status !== incoming.status &&
+    !EXECUTION_STATUS_TRANSITIONS[current.status]?.has(incoming.status)
+  ) {
+    return false;
+  }
+  if (timestampIsOlder(incoming.startedAt, current.startedAt)) {
+    return false;
+  }
+  if (timestampIsOlder(incoming.completedAt, current.completedAt)) {
+    return false;
+  }
+  if (current.status === incoming.status) {
+    if (timestampIsOlder(incoming.nextAttemptAt, current.nextAttemptAt)) {
+      return false;
+    }
+    const currentPhase = current.phase ? EXECUTION_PHASE_ORDER[current.phase] : undefined;
+    const incomingPhase = incoming.phase ? EXECUTION_PHASE_ORDER[incoming.phase] : undefined;
+    if (
+      currentPhase !== undefined &&
+      (incomingPhase === undefined || incomingPhase < currentPhase)
+    ) {
+      return false;
+    }
+    if (
+      current.phase === incoming.phase &&
+      current.progressCurrent !== null &&
+      incoming.progressCurrent !== null &&
+      incoming.progressCurrent < current.progressCurrent
+    ) {
+      return false;
+    }
+  }
+  if (requestIsStale && !hasExecutionAdvanced(current, incoming)) {
+    return false;
+  }
+  return executionHasChanged(current, incoming);
+}
+
+function timestampIsOlder(incoming: string | null, current: string | null): boolean {
+  if (current === null) {
+    return false;
+  }
+  return incoming === null || Date.parse(incoming) < Date.parse(current);
+}
+
+function hasExecutionAdvanced(current: SyncExecution, incoming: SyncExecution): boolean {
+  return (
+    timestampHasAdvanced(current.startedAt, incoming.startedAt) ||
+    timestampHasAdvanced(current.completedAt, incoming.completedAt) ||
+    timestampHasAdvanced(current.nextAttemptAt, incoming.nextAttemptAt) ||
+    (EXECUTION_PHASE_ORDER[incoming.phase ?? ''] ?? -1) >
+      (EXECUTION_PHASE_ORDER[current.phase ?? ''] ?? -1) ||
+    (current.phase === incoming.phase &&
+      current.progressCurrent !== null &&
+      incoming.progressCurrent !== null &&
+      incoming.progressCurrent > current.progressCurrent)
+  );
+}
+
+function timestampHasAdvanced(current: string | null, incoming: string | null): boolean {
+  return incoming !== null && (current === null || Date.parse(incoming) > Date.parse(current));
+}
+
+function executionHasChanged(current: SyncExecution, incoming: SyncExecution): boolean {
+  return (Object.keys(current) as Array<keyof SyncExecution>).some(
+    (key) => current[key] !== incoming[key],
+  );
 }
 
 export function marketScopeFromDatasetKey(datasetKey: string): MarketScopeRequest | undefined {
