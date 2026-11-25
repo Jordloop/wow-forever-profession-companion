@@ -26,6 +26,23 @@ import { workspaces } from '../../core/workspaces';
           {{ recipe.outputQuantity ?? 'Unknown' }} {{ recipe.outputItemName ?? 'Unknown' }}
         </p>
         <small>{{ recipe.verificationStatus }} · {{ recipe.provenance }}</small>
+        <button (click)="showMaterials(recipe.id)">Show materials</button>
+        @if (selectedRecipe() === recipe.id) {
+          @for (material of materials(); track material.itemId) {
+            <div>{{ material.quantity }} × {{ material.name }}</div>
+          }
+        }
+      </section>
+    }
+    <h2>Training and rank reference</h2>
+    @for (reference of referenceData(); track reference.subjectKey) {
+      <section class="panel">
+        <strong>{{ reference.displayName }}</strong>
+        <p>
+          Minimum skill: {{ reference.minimumSkill ?? 'Unknown' }} · Rank cap:
+          {{ reference.rankCap ?? 'Unknown' }}
+        </p>
+        <small>{{ reference.verificationStatus }} · {{ reference.provenance }}</small>
       </section>
     }
   `,
@@ -62,6 +79,18 @@ export class ProfessionsPage {
       provenance: string;
     }>
   >([]);
+  readonly selectedRecipe = signal<string | null>(null);
+  readonly materials = signal<Array<{ itemId: number; name: string; quantity: number }>>([]);
+  readonly referenceData = signal<
+    Array<{
+      subjectKey: string;
+      displayName: string;
+      minimumSkill: number | null;
+      rankCap: number | null;
+      verificationStatus: string;
+      provenance: string;
+    }>
+  >([]);
 
   constructor() {
     this.load('Mining');
@@ -72,10 +101,22 @@ export class ProfessionsPage {
     this.load(profession);
   }
 
+  showMaterials(recipeId: string) {
+    this.selectedRecipe.set(recipeId);
+    this.api.recipeMaterials(recipeId).subscribe({
+      next: (value) => this.materials.set(value),
+      error: () => this.materials.set([]),
+    });
+  }
+
   load(profession: string) {
     this.api.recipes(profession).subscribe({
       next: (value) => this.recipes.set(value),
       error: () => this.recipes.set([]),
+    });
+    this.api.professionReference(profession).subscribe({
+      next: (value) => this.referenceData.set(value),
+      error: () => this.referenceData.set([]),
     });
   }
 }

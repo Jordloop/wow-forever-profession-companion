@@ -11,14 +11,14 @@ const workspaces = [
   { path: 'settings', title: 'Settings' },
 ];
 
-test('renders accessible shell context and disabled placeholder controls', async ({ page }) => {
+test('renders accessible shell context and enabled implemented controls', async ({ page }) => {
   await page.goto('/');
 
   const navigation = page.getByRole('navigation', { name: 'Workspaces' });
   await expect(navigation.getByRole('link')).toHaveCount(workspaces.length);
   await expect(page.getByText('US · Normal · Alliance')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Refresh' })).toBeDisabled();
-  await expect(page.getByRole('combobox', { name: 'Character' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Refresh fixture sync' })).toBeEnabled();
+  await expect(page.getByRole('combobox', { name: 'Character' })).toBeEnabled();
 });
 
 test('loads each workspace directly and navigates between workspaces', async ({ page }) => {
@@ -55,4 +55,25 @@ test('keeps the shell navigable at a narrow viewport', async ({ page }) => {
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   );
   expect(hasHorizontalOverflow).toBe(false);
+});
+
+test('shows synthetic market history and watchlist controls', async ({ page }) => {
+  await page.goto('/market');
+  await expect(page.getByRole('heading', { name: 'Watchlist', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Copper Ore', exact: true }).first().click();
+  await expect(
+    page.getByText('Synthetic fixture for local verification; no live market data.'),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('img', { name: 'Synthetic seven-day market history chart' }),
+  ).toBeVisible();
+});
+
+test('creates and selects a character through the user workflow', async ({ page }) => {
+  await page.goto('/characters');
+  await page.getByLabel('Name').fill('Browser Fixture');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Browser Fixture', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Character' })).toHaveValue(/.+/);
 });

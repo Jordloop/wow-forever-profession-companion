@@ -1,13 +1,23 @@
 import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { ApiService } from '../../core/api.service';
 import { workspaces } from '../../core/workspaces';
 
 @Component({
   selector: 'app-reference-data-page',
-  imports: [CommonModule],
+  imports: [CommonModule, FormsModule],
   template: `
     <h1>{{ workspace.title }}</h1>
+    <section class="panel">
+      <h2>Add or update manual correction</h2>
+      <label>Subject type <input [(ngModel)]="subjectType" placeholder="recipe" /></label>
+      <label>Subject key <input [(ngModel)]="subjectKey" placeholder="MINE_SMELT_BRONZE" /></label>
+      <label>Field <input [(ngModel)]="fieldName" placeholder="learnedSkill" /></label>
+      <label>Corrected value <input [(ngModel)]="correctedValue" /></label>
+      <label>Evidence note <textarea [(ngModel)]="evidenceNote"></textarea></label>
+      <button (click)="save()">Save correction</button>
+    </section>
     @if (corrections().length === 0) {
       <section class="panel"><p>No manual reference corrections.</p></section>
     }
@@ -48,11 +58,37 @@ export class ReferenceDataPage {
       verificationStatus: string;
     }>
   >([]);
+  subjectType = 'recipe';
+  subjectKey = '';
+  fieldName = '';
+  correctedValue = '';
+  evidenceNote = '';
 
   constructor() {
     this.api.corrections().subscribe({
       next: (value) => this.corrections.set(value),
       error: () => this.corrections.set([]),
     });
+  }
+
+  load() {
+    this.api.corrections().subscribe({
+      next: (value) => this.corrections.set(value),
+      error: () => this.corrections.set([]),
+    });
+  }
+
+  save() {
+    if (!this.subjectKey.trim() || !this.fieldName.trim()) return;
+    this.api
+      .saveCorrection({
+        subjectType: this.subjectType.trim(),
+        subjectKey: this.subjectKey.trim(),
+        fieldName: this.fieldName.trim(),
+        correctedValue: this.correctedValue,
+        evidenceNote: this.evidenceNote,
+        verificationStatus: 'UNVERIFIED',
+      })
+      .subscribe(() => this.load());
   }
 }

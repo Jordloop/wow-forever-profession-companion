@@ -13,11 +13,27 @@ import { workspaces } from '../../core/workspaces';
       @for (workflow of workflows(); track workflow.workflow) {
         <div class="row">
           <div>
-            <strong>{{ workflow.workflow }}</strong
-            ><br /><small>{{ workflow.status }} · fixture={{ workflow.fixtureBacked }}</small>
+            <strong>{{ workflow.workflow }}</strong><br /><small
+              >{{ workflow.status }} · fixture={{ workflow.fixtureBacked }}</small
+            >
           </div>
           <button (click)="run(workflow.workflow)">Run fixture sync</button>
+          <button (click)="run(workflow.workflow, true)">Simulate failure</button>
         </div>
+      }
+    </section>
+    <section class="panel">
+      <h2>Recent fixture sync attempts</h2>
+      @for (attempt of attempts(); track attempt.startedAt) {
+        <div class="row">
+          <span>{{ attempt.workflow }} · {{ attempt.status }}</span>
+          <small
+            >{{ attempt.startedAt }}{{ attempt.fixtureBacked ? ' · fixture-backed' : '' }}</small
+          >
+        </div>
+      }
+      @if (attempts().length === 0) {
+        <p>No sync attempts recorded.</p>
       }
     </section>
   `,
@@ -46,6 +62,16 @@ export class SettingsPage {
   readonly workflows = signal<Array<{ workflow: string; status: string; fixtureBacked: boolean }>>(
     [],
   );
+  readonly attempts = signal<
+    Array<{
+      workflow: string;
+      startedAt: string;
+      completedAt: string | null;
+      status: string;
+      failureReason: string | null;
+      fixtureBacked: boolean;
+    }>
+  >([]);
 
   constructor() {
     this.load();
@@ -56,9 +82,13 @@ export class SettingsPage {
       next: (value) => this.workflows.set(value),
       error: () => this.workflows.set([]),
     });
+    this.api.syncAttempts().subscribe({
+      next: (value) => this.attempts.set(value),
+      error: () => this.attempts.set([]),
+    });
   }
 
-  run(workflow: string) {
-    this.api.runSync(workflow).subscribe(() => this.load());
+  run(workflow: string, failure = false) {
+    this.api.runSync(workflow, failure).subscribe(() => this.load());
   }
 }

@@ -104,6 +104,11 @@ class DatabaseIntegrationTest {
                 "SELECT count(*) FROM profession_recipe", Long.class));
         assertTrue(jdbcTemplate.queryForObject(
                 "SELECT bool_and(fixture_backed) FROM sync_workflow", Boolean.class));
+        assertEquals(168L, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM market_history WHERE provenance = 'SYNTHETIC_FIXTURE'",
+                Long.class));
+        assertEquals(8L, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM profession_reference", Long.class));
     }
 
     @Test
@@ -131,6 +136,86 @@ class DatabaseIntegrationTest {
         HttpResponse<String> sync = httpClient.send(syncRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, sync.statusCode());
         assertTrue(sync.body().contains("\"fixtureBacked\":true"));
+
+        HttpRequest historyRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/markets/2770/history"))
+                .GET()
+                .build();
+        HttpResponse<String> history = httpClient.send(historyRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, history.statusCode());
+        assertTrue(history.body().contains("\"maximumCopper\":null"));
+
+        HttpRequest watchlistRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/markets/watchlist"))
+                .GET()
+                .build();
+        HttpResponse<String> watchlist = httpClient.send(watchlistRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, watchlist.statusCode());
+        assertTrue(watchlist.body().contains("Copper Ore"));
+
+        HttpRequest referenceRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/reference/professions?profession=Mining"))
+                .GET()
+                .build();
+        HttpResponse<String> reference = httpClient.send(referenceRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, reference.statusCode());
+        assertTrue(reference.body().contains("Apprentice Mining"));
+    }
+
+    @Test
+    void persistsCharacterInventoryAndReferenceCorrections() throws IOException, InterruptedException {
+        String origin = allowedOrigin();
+        CsrfCredentials csrf = getCsrfCredentials(origin);
+        HttpRequest createRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/characters"))
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .header("Origin", origin)
+                .header("Cookie", csrf.cookie())
+                .header("X-XSRF-TOKEN", csrf.token())
+                .POST(HttpRequest.BodyPublishers.ofString("""
+                    {"name":"Fixture Character","professions":[
+                      {"profession":"Mining","skillLevel":140,"rankCap":225},
+                      {"profession":"Herbalism","skillLevel":141,"rankCap":225}
+                    ]}
+                    """))
+                .build();
+        HttpResponse<String> created = httpClient.send(createRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, created.statusCode());
+        String idMarker = "\"id\":\"";
+        int start = created.body().indexOf(idMarker);
+        assertTrue(start >= 0);
+        String characterId = created.body().substring(start + idMarker.length(),
+                created.body().indexOf("\"", start + idMarker.length()));
+
+        HttpRequest inventoryRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort
+                                + "/api/v1/characters/" + characterId + "/inventory/2770"))
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .header("Origin", origin)
+                .header("Cookie", csrf.cookie())
+                .header("X-XSRF-TOKEN", csrf.token())
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"quantity\":42}"))
+                .build();
+        HttpResponse<String> inventory = httpClient.send(inventoryRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, inventory.statusCode());
+        assertTrue(inventory.body().contains("\"quantity\":42"));
+
+        HttpRequest correctionRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/reference/corrections"))
+                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                .header("Origin", origin)
+                .header("Cookie", csrf.cookie())
+                .header("X-XSRF-TOKEN", csrf.token())
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"subjectType":"recipe","subjectKey":"MINE_SMELT_COPPER",
+                     "fieldName":"learnedSkill","correctedValue":"1",
+                     "evidenceNote":"Synthetic persistence regression",
+                     "verificationStatus":"UNVERIFIED"}
+                    """))
+                .build();
+        HttpResponse<String> correction = httpClient.send(correctionRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, correction.statusCode());
+        assertTrue(correction.body().contains("\"precedence\":\"MANUAL\""));
     }
 
     @Test

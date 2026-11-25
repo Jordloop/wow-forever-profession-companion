@@ -65,8 +65,49 @@ export class ApiService {
     >('/api/v1/sync/status');
   }
 
-  runSync(workflow: string) {
-    return this.http.post<{ status: string; message: string }>(`/api/v1/sync/${workflow}/run`, {});
+  runSync(workflow: string, failure = false) {
+    return this.http.post<{ status: string; message: string }>(
+      `/api/v1/sync/${workflow}/run?failure=${failure}`,
+      {},
+    );
+  }
+
+  syncAttempts() {
+    return this.http.get<
+      Array<{
+        workflow: string;
+        startedAt: string;
+        completedAt: string | null;
+        status: string;
+        failureReason: string | null;
+        fixtureBacked: boolean;
+      }>
+    >('/api/v1/sync/attempts');
+  }
+
+  watchlist() {
+    return this.http.get<
+      Array<{
+        itemId: number;
+        name: string;
+        minimumCopper: number | null;
+        medianCopper: number | null;
+        observedAt: string | null;
+        retrievedAt: string | null;
+        provenance: string | null;
+      }>
+    >('/api/v1/markets/watchlist');
+  }
+
+  addWatchlist(itemId: number) {
+    return this.http.put<{ itemId: number; watched: boolean }>(
+      `/api/v1/markets/watchlist/${itemId}`,
+      {},
+    );
+  }
+
+  removeWatchlist(itemId: number) {
+    return this.http.delete(`/api/v1/markets/watchlist/${itemId}`);
   }
 
   characters() {
@@ -91,8 +132,50 @@ export class ApiService {
     return this.http.delete(`/api/v1/characters/${id}`);
   }
 
+  updateCharacter(id: string, name: string) {
+    return this.http.put<{ id: string; name: string }>(`/api/v1/characters/${id}`, { name });
+  }
+
+  setProfession(
+    characterId: string,
+    profession: string,
+    skillLevel: number,
+    rankCap: number | null,
+  ) {
+    return this.http.put(`/api/v1/characters/${characterId}/professions/${profession}`, {
+      skillLevel,
+      rankCap,
+    });
+  }
+
+  removeProfession(characterId: string, profession: string) {
+    return this.http.delete(`/api/v1/characters/${characterId}/professions/${profession}`);
+  }
+
   setInventory(characterId: string, itemId: number, quantity: number | null) {
     return this.http.put(`/api/v1/characters/${characterId}/inventory/${itemId}`, { quantity });
+  }
+
+  setInventoryBulk(
+    characterId: string,
+    updates: Array<{ itemId: number; quantity: number | null }>,
+  ) {
+    return this.http.put<{ updated: number }>(
+      `/api/v1/characters/${characterId}/inventory`,
+      updates,
+    );
+  }
+
+  inventoryTotals() {
+    return this.http.get<
+      Array<{
+        itemId: number;
+        name: string;
+        characterCount: number;
+        recordedTotal: number | null;
+        hasUnknown: boolean;
+      }>
+    >('/api/v1/inventory/totals');
   }
 
   setGoal(characterId: string, profession: string, targetSkill: number, strategy: string) {
@@ -116,6 +199,27 @@ export class ApiService {
         provenance: string;
       }>
     >(`/api/v1/catalog/recipes?profession=${encodeURIComponent(profession)}`);
+  }
+
+  recipeMaterials(recipeId: string) {
+    return this.http.get<Array<{ itemId: number; name: string; quantity: number }>>(
+      `/api/v1/catalog/recipes/${recipeId}/materials`,
+    );
+  }
+
+  professionReference(profession = '') {
+    return this.http.get<
+      Array<{
+        profession: string;
+        subjectType: string;
+        subjectKey: string;
+        displayName: string;
+        minimumSkill: number | null;
+        rankCap: number | null;
+        verificationStatus: string;
+        provenance: string;
+      }>
+    >(`/api/v1/reference/professions?profession=${encodeURIComponent(profession)}`);
   }
 
   corrections() {

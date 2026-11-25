@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService, Character } from '../../core/api.service';
 import { workspaces } from '../../core/workspaces';
+import { ApplicationContext } from '../../core/application-context';
 
 @Component({
   selector: 'app-characters-page',
@@ -25,9 +26,34 @@ import { workspaces } from '../../core/workspaces';
       <section class="panel">
         <div class="line">
           <h2>{{ character.name }}</h2>
-          <button (click)="remove(character)">Delete</button>
+          <div>
+            <button (click)="select(character)">Select</button>
+            <button (click)="remove(character)">Delete</button>
+          </div>
         </div>
         <button (click)="open(character)">Open</button>
+        @if (character.professions?.length) {
+          @for (profession of character.professions!; track profession.profession) {
+            <div class="line">
+              <span>{{ profession.profession }} · skill {{ profession.skillLevel }}</span>
+              <button (click)="removeProfession(character, profession.profession)">Remove</button>
+            </div>
+          }
+        }
+        @if (expandedId() === character.id) {
+          <div class="editor">
+            <label>Name <input [(ngModel)]="editName" /></label>
+            <button (click)="rename(character)">Save name</button>
+            <label
+              >Mining skill <input type="number" [(ngModel)]="editMining" min="1" max="330"
+            /></label>
+            <button (click)="saveProfession(character, 'Mining')">Save Mining</button>
+            <label
+              >Herbalism skill <input type="number" [(ngModel)]="editHerbalism" min="1" max="330"
+            /></label>
+            <button (click)="saveProfession(character, 'Herbalism')">Save Herbalism</button>
+          </div>
+        }
       </section>
     }
   `,
@@ -62,10 +88,15 @@ import { workspaces } from '../../core/workspaces';
 export class CharactersPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'characters')!;
   private readonly api = inject(ApiService);
+  private readonly context = inject(ApplicationContext);
   readonly characters = signal<Character[]>([]);
+  readonly expandedId = signal<string | null>(null);
   name = '';
   mining = 1;
   herbalism = 1;
+  editName = '';
+  editMining = 1;
+  editHerbalism = 1;
 
   constructor() {
     this.load();
@@ -92,13 +123,37 @@ export class CharactersPage {
   }
 
   open(character: Character) {
+    this.expandedId.set(character.id);
+    this.api.character(character.id).subscribe((value) => {
+      this.editName = value.name;
+      this.editMining =
+        value.professions?.find((profession) => profession.profession === 'Mining')?.skillLevel ??
+        1;
+      this.editHerbalism =
+        value.professions?.find((profession) => profession.profession === 'Herbalism')
+          ?.skillLevel ?? 1;
+      this.characters.update((items) => items.map((item) => (item.id === value.id ? value : item)));
+    });
+  }
+
+  select(character: Character) {
+    this.context.selectCharacter(character.id);
+  }
+
+  rename(character: Character) {
+    if (!this.editName.trim()) return;
+    this.api.updateCharacter(character.id, this.editName).subscribe(() => this.load());
+  }
+
+  saveProfession(character: Character, profession: 'Mining' | 'Herbalism') {
+    const skillLevel = profession === 'Mining' ? this.editMining : this.editHerbalism;
     this.api
-      .character(character.id)
-      .subscribe((value) =>
-        this.characters.update((items) =>
-          items.map((item) => (item.id === value.id ? value : item)),
-        ),
-      );
+      .setProfession(character.id, profession, skillLevel, 225)
+      .subscribe(() => this.open(character));
+  }
+
+  removeProfession(character: Character, profession: string) {
+    this.api.removeProfession(character.id, profession).subscribe(() => this.open(character));
   }
 
   remove(character: Character) {
