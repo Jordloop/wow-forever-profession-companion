@@ -104,8 +104,14 @@ export class CharactersPage {
 
   load() {
     this.api.characters().subscribe({
-      next: (value) => this.characters.set(value),
-      error: () => this.characters.set([]),
+      next: (value) => {
+        this.characters.set(value);
+        this.context.setCharacters(value);
+      },
+      error: () => {
+        this.characters.set([]);
+        this.context.setCharacters([]);
+      },
     });
   }
 

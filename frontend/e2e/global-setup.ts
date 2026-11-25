@@ -23,6 +23,23 @@ function runCompose(command: string[]): void {
 export default async function globalSetup(): Promise<() => void> {
   try {
     runCompose(['up', '--detach', '--build', '--wait']);
+    runCompose([
+      'exec',
+      '-T',
+      'db',
+      'psql',
+      '-U',
+      'security_test',
+      '-d',
+      'security_test',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-c',
+      `INSERT INTO catalog_item (canonical_id, name, verification_status)
+       VALUES (2770, 'Copper Ore', 'UNVERIFIED'),
+              (2840, 'Copper Bar', 'UNVERIFIED')
+       ON CONFLICT (canonical_id) DO NOTHING`,
+    ]);
   } catch (error) {
     runCompose(['down', '--volumes', '--remove-orphans']);
     throw error;

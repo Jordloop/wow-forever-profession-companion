@@ -58,11 +58,13 @@ test('keeps the shell navigable at a narrow viewport', async ({ page }) => {
   expect(hasHorizontalOverflow).toBe(false);
 });
 
-test('shows honest empty market and synchronization states', async ({ page }) => {
+test('shows catalog items without inventing market or synchronization data', async ({ page }) => {
   await page.goto('/market');
   await expect(page.getByRole('heading', { name: 'Watchlist', exact: true })).toBeVisible();
-  await expect(page.getByText('No catalog items are currently available.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Copper Ore' })).toBeVisible();
   await expect(page.getByText('No watched items.')).toBeVisible();
+  await page.getByRole('button', { name: 'Copper Ore' }).click();
+  await expect(page.getByText('No market snapshot is available for this item.')).toBeVisible();
   await expect(page.getByText(/Synthetic fixture/i)).toHaveCount(0);
 
   await page.goto('/opportunities');
@@ -89,7 +91,9 @@ test('creates and selects a character through the user workflow', async ({ page 
 
   try {
     await characterCard.getByRole('button', { name: 'Select', exact: true }).click();
-    await expect(page.getByRole('combobox', { name: 'Character' })).toHaveValue(/.+/);
+    await expect(
+      page.getByRole('combobox', { name: 'Character' }).locator('option:checked'),
+    ).toHaveText(fixtureName);
   } finally {
     page.once('dialog', (dialog) => dialog.accept());
     await characterCard.getByRole('button', { name: 'Delete', exact: true }).click();

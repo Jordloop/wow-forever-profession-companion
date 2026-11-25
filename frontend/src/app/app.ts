@@ -4,7 +4,7 @@ import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { ApplicationContext } from './core/application-context';
 import { workspaces } from './core/workspaces';
 import { ErrorNoticeComponent } from './shared/error-notice';
-import { ApiService, Character } from './core/api.service';
+import { ApiService } from './core/api.service';
 
 @Component({
   selector: 'app-root',
@@ -17,14 +17,12 @@ export class App {
   readonly groups = ['Gameplay', 'Management'] as const;
   readonly workspaces = workspaces;
   private readonly api = inject(ApiService);
-  readonly characters = signal<Character[]>([]);
   readonly refreshMessage = signal('No market snapshot available');
-  selectedCharacterId: string | null = null;
 
   constructor() {
     this.api.characters().subscribe({
-      next: (value) => this.characters.set(value),
-      error: () => this.characters.set([]),
+      next: (value) => this.context.setCharacters(value),
+      error: () => this.context.setCharacters([]),
     });
   }
 

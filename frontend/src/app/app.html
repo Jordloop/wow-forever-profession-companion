@@ -28,11 +28,11 @@
     </div>
     <select
       aria-label="Character"
-      [(ngModel)]="selectedCharacterId"
+      [ngModel]="context.characterId()"
       (ngModelChange)="selectCharacter($event)"
     >
       <option [ngValue]="null">No character</option>
-      @for (character of characters(); track character.id) {
+      @for (character of context.characters(); track character.id) {
         <option [ngValue]="character.id">{{ character.name }}</option>
       }
     </select>
