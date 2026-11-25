@@ -124,6 +124,14 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return createResponseEntity(problem, HttpHeaders.EMPTY, status, request);
     }
 
+    @ExceptionHandler(ApiException.class)
+    public ResponseEntity<Object> handleApiException(ApiException exception, WebRequest request) {
+        ProblemDetail problem = ProblemDetail.forStatus(exception.status());
+        problem.setTitle(exception.code());
+        problem.setDetail(exception.getMessage());
+        return createResponseEntity(problem, HttpHeaders.EMPTY, exception.status(), request);
+    }
+
     private static List<String> safeExceptionDiagnostics(Throwable exception) {
         List<String> details = new ArrayList<>();
         Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());

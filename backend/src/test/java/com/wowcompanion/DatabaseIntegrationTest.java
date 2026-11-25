@@ -94,6 +94,46 @@ class DatabaseIntegrationTest {
     }
 
     @Test
+    void appliesDomainMigrationAndSyntheticCatalogFixtures() {
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE version = '2' AND success",
+                Long.class));
+        assertEquals("Copper Ore", jdbcTemplate.queryForObject(
+                "SELECT name FROM catalog_item WHERE canonical_id = 2770", String.class));
+        assertEquals(3L, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM profession_recipe", Long.class));
+        assertTrue(jdbcTemplate.queryForObject(
+                "SELECT bool_and(fixture_backed) FROM sync_workflow", Boolean.class));
+    }
+
+    @Test
+    void servesCatalogMarketAndSyncApis() throws IOException, InterruptedException {
+        HttpRequest itemsRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/catalog/items?q=Copper"))
+                .GET()
+                .build();
+        HttpResponse<String> items = httpClient.send(itemsRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, items.statusCode());
+        assertTrue(items.body().contains("Copper Ore"));
+
+        HttpRequest marketRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/markets/2770"))
+                .GET()
+                .build();
+        HttpResponse<String> market = httpClient.send(marketRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, market.statusCode());
+        assertTrue(market.body().contains("\"provenance\":\"SYNTHETIC_FIXTURE\""));
+
+        HttpRequest syncRequest = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort + "/api/v1/sync/status"))
+                .GET()
+                .build();
+        HttpResponse<String> sync = httpClient.send(syncRequest, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, sync.statusCode());
+        assertTrue(sync.body().contains("\"fixtureBacked\":true"));
+    }
+
+    @Test
     void doesNotConfigureUserManagement() {
         assertTrue(applicationContext.getBeansOfType(UserDetailsService.class).isEmpty());
     }
