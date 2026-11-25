@@ -1,7 +1,15 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiService, CatalogItem, MarketItem, MarketListing } from '../../core/api.service';
+import { Subject, of, throwError } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ApiService,
+  CatalogItem,
+  MarketHistoryObservation,
+  MarketItem,
+  MarketListing,
+} from '../../core/api.service';
+import { ApplicationContext } from '../../core/application-context';
 import { MarketPage } from './market';
 
 const catalogItem: CatalogItem = {
@@ -24,28 +32,39 @@ const listing: MarketListing = {
   publishedAt: '2026-01-01T10:02:00Z',
 };
 
-describe('MarketPage current publication detail', () => {
-  let fixture: ComponentFixture<MarketPage>;
+let fixture: ComponentFixture<MarketPage> | undefined;
+
+describe('MarketPage', () => {
   let api: {
     items: ReturnType<typeof vi.fn>;
     market: ReturnType<typeof vi.fn>;
     marketListings: ReturnType<typeof vi.fn>;
     history: ReturnType<typeof vi.fn>;
     watchlist: ReturnType<typeof vi.fn>;
+    addWatchlist: ReturnType<typeof vi.fn>;
+    removeWatchlist: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(async () => {
     api = {
       items: vi.fn(() => of([catalogItem])),
-      market: vi.fn(),
-      marketListings: vi.fn(),
+      market: vi.fn(() => of(marketItem({ listingRecordsSupported: false }))),
+      marketListings: vi.fn(() => of([])),
       history: vi.fn(() => of([])),
       watchlist: vi.fn(() => of([])),
+      addWatchlist: vi.fn(() => of({ itemId: catalogItem.id, watched: true })),
+      removeWatchlist: vi.fn(() => of(undefined)),
     };
     await TestBed.configureTestingModule({
       imports: [MarketPage],
       providers: [{ provide: ApiService, useValue: api }],
     }).compileComponents();
+  });
+
+  afterEach(() => {
+    fixture?.destroy();
+    fixture = undefined;
+    vi.restoreAllMocks();
   });
 
   it('shows individual listings without treating unknown quantity as zero', async () => {
@@ -61,11 +80,9 @@ describe('MarketPage current publication detail', () => {
       ),
     );
     api.marketListings.mockReturnValue(of([listing]));
-    fixture = TestBed.createComponent(MarketPage);
-    fixture.detectChanges();
+    fixture = await mount();
     fixture.componentInstance.select(catalogItem);
-    await fixture.whenStable();
-    fixture.detectChanges();
+    await settle();
 
     const text = fixture.nativeElement.textContent as string;
     expect(text).toContain('Available supply: Unknown');
@@ -91,11 +108,9 @@ describe('MarketPage current publication detail', () => {
       ),
     );
     api.marketListings.mockReturnValue(of([]));
-    fixture = TestBed.createComponent(MarketPage);
-    fixture.detectChanges();
+    fixture = await mount();
     fixture.componentInstance.select(catalogItem);
-    await fixture.whenStable();
-    fixture.detectChanges();
+    await settle();
 
     const text = fixture.nativeElement.textContent as string;
     expect(text).toContain('Available supply: 0');
@@ -112,14 +127,381 @@ describe('MarketPage current publication detail', () => {
         }),
       ),
     );
-    fixture = TestBed.createComponent(MarketPage);
-    fixture.detectChanges();
+    fixture = await mount();
     fixture.componentInstance.select(catalogItem);
-    await fixture.whenStable();
+    await settle();
 
     expect(api.marketListings).not.toHaveBeenCalled();
   });
+
+  it('keeps missing snapshots distinct from market request failures', async () => {
+    api.market.mockReturnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 404,
+            error: { title: 'MARKET_UNAVAILABLE' },
+          }),
+      ),
+    );
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+
+    expect(fixture.nativeElement.textContent).toContain('No market snapshot is available');
+    expect(fixture.componentInstance.marketError()).toBeNull();
+  });
+
+  it('plots both actual metrics over the full UTC week and preserves median semantics', async () => {
+    const weekEnd = Date.parse('2026-01-08T00:00:00Z');
+    vi.spyOn(Date, 'now').mockReturnValue(weekEnd);
+    api.history.mockReturnValue(
+      of([
+        historyPoint('2026-01-07T12:00:00Z', 50, 300, 1200),
+        historyPoint('2026-01-01T12:00:00Z', 10, 100, 900),
+        historyPoint('2026-01-02T12:00:00Z', 30, 200, 1000),
+      ]),
+    );
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+
+    const component = fixture.componentInstance;
+    const chart = fixture.nativeElement.querySelector('svg.history-chart') as SVGSVGElement;
+    const points = Array.from(chart.querySelectorAll('circle[data-series]'));
+    const minimumPoints = points.filter((point) => point.getAttribute('data-series') === 'minimum');
+    const medianPoints = points.filter((point) => point.getAttribute('data-series') === 'median');
+    const minimumX = minimumPoints.map((point) => Number(point.getAttribute('cx')));
+    const medianX = medianPoints.map((point) => Number(point.getAttribute('cx')));
+
+    expect(fixture.nativeElement.textContent).toContain('listing-record median is distinct');
+    expect(component.chartModel().start).toBe(weekEnd - 7 * 24 * 60 * 60 * 1000);
+    expect(minimumPoints).toHaveLength(3);
+    expect(medianPoints).toHaveLength(3);
+    expect(minimumX[0]).toBeGreaterThan(component.CHART_LEFT);
+    expect(minimumX[2]).toBeLessThan(component.CHART_RIGHT);
+    expect(minimumX[1] - minimumX[0]).toBeCloseTo(90, 0);
+    expect(minimumX[2] - minimumX[1]).toBeCloseTo(450, 0);
+    expect(medianX).toEqual(minimumX);
+    expect(points.map((point) => point.querySelector('title')?.textContent).join(' ')).toContain(
+      'Listing-record median',
+    );
+    expect(
+      points.map((point) => point.querySelector('title')?.textContent).join(' '),
+    ).not.toContain('0g 90s 0c');
+    expect(chart.querySelectorAll('polyline, path')).toHaveLength(0);
+    expect(component.chartModel().points.every((point) => point.value <= 300)).toBe(true);
+
+    component.setHistorySeries('minimum');
+    fixture.detectChanges();
+    expect(chart.querySelectorAll('circle[data-series="minimum"]')).toHaveLength(3);
+    expect(chart.querySelectorAll('circle[data-series="median"]')).toHaveLength(0);
+
+    component.setHistorySeries('median');
+    fixture.detectChanges();
+    expect(chart.querySelectorAll('circle[data-series="minimum"]')).toHaveLength(0);
+    expect(chart.querySelectorAll('circle[data-series="median"]')).toHaveLength(3);
+  });
+
+  it('scales a single flat observation without clipping and omits null metrics', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-08T00:00:00Z'));
+    api.history.mockReturnValue(of([historyPoint('2026-01-04T00:00:00Z', 5000, 5000, 9000)]));
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+
+    const component = fixture.componentInstance;
+    const points = Array.from(
+      fixture.nativeElement.querySelectorAll('svg.history-chart circle[data-series]'),
+    ) as SVGCircleElement[];
+    expect(points).toHaveLength(2);
+    expect(points[0].getAttribute('cx')).toBe(points[1].getAttribute('cx'));
+    expect(points[0].getAttribute('cy')).toBe(points[1].getAttribute('cy'));
+    expect(Number(points[0].getAttribute('cy'))).toBeGreaterThanOrEqual(component.CHART_TOP);
+    expect(Number(points[0].getAttribute('cy'))).toBeLessThanOrEqual(component.CHART_BOTTOM);
+    expect(component.chartModel().priceTicks.length).toBeGreaterThan(1);
+  });
+
+  it('keeps clustered observations within their actual part of the full week', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-08T00:00:00Z'));
+    api.history.mockReturnValue(
+      of([
+        historyPoint('2026-01-06T12:00:00Z', 100, 200, 300),
+        historyPoint('2026-01-06T15:00:00Z', 110, 210, 310),
+        historyPoint('2026-01-06T18:00:00Z', 120, 220, 320),
+      ]),
+    );
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+
+    const component = fixture.componentInstance;
+    const points = Array.from(
+      fixture.nativeElement.querySelectorAll('svg.history-chart circle[data-series="minimum"]'),
+    ) as SVGCircleElement[];
+    const x = points.map((point) => Number(point.getAttribute('cx')));
+    expect(points).toHaveLength(3);
+    expect(x[0]).toBeGreaterThan(component.CHART_LEFT);
+    expect(x[2]).toBeLessThan(component.CHART_RIGHT);
+    expect(x[2] - x[0]).toBeCloseTo(22.5, 0);
+    expect(component.chartModel().start).toBe(Date.parse('2026-01-01T00:00:00Z'));
+  });
+
+  it('shows an explicit history failure and supports retry', async () => {
+    const first = new Subject<MarketHistoryObservation[]>();
+    api.history.mockReturnValueOnce(first).mockReturnValueOnce(of([]));
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.historyLoading()).toBe(true);
+
+    first.error(new Error('history unavailable'));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.historyError()).toContain('Retry');
+    fixture.componentInstance.retryHistory();
+    await settle();
+    expect(fixture.componentInstance.historyError()).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain(
+      'No market history is available in the last seven days.',
+    );
+  });
+
+  it('keeps only the latest catalog search result and ignores stale failures', async () => {
+    fixture = await mount();
+    const older = new Subject<CatalogItem[]>();
+    const newer = new Subject<CatalogItem[]>();
+    api.items.mockImplementation((query: string) => {
+      if (query === 'older') return older;
+      if (query === 'newer') return newer;
+      return of([catalogItem]);
+    });
+
+    fixture.componentInstance.query = 'older';
+    fixture.componentInstance.search();
+    await delay(130);
+    fixture.componentInstance.query = 'newer';
+    fixture.componentInstance.search();
+    await delay(130);
+    older.next([{ ...catalogItem, name: 'Stale Catalog Item' }]);
+    older.error(new Error('stale failure'));
+    newer.next([{ ...catalogItem, id: 2840, name: 'Copper Bar' }]);
+    await settle();
+
+    expect(fixture.componentInstance.items().map((item) => item.name)).toEqual(['Copper Bar']);
+    expect(fixture.componentInstance.searchError()).toBeNull();
+    expect(fixture.componentInstance.searchLoading()).toBe(false);
+  });
+
+  it('searches the catalog when the search input changes', async () => {
+    fixture = await mount();
+    const input = fixture.nativeElement.querySelector(
+      'input[placeholder="Copper"]',
+    ) as HTMLInputElement;
+    input.value = 'Copper Bar';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+
+    await delay(130);
+    await fixture.whenStable();
+
+    expect(api.items).toHaveBeenLastCalledWith('Copper Bar');
+  });
+
+  it('distinguishes a failed catalog search from a valid empty result and retries', async () => {
+    const failure = new Subject<CatalogItem[]>();
+    fixture = await mount();
+    api.items.mockReturnValueOnce(failure).mockReturnValueOnce(of([]));
+    fixture.componentInstance.query = 'failure';
+    fixture.componentInstance.search();
+    await delay(130);
+    failure.error(new Error('network failure'));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.searchError()).toContain('Retry');
+    fixture.componentInstance.retrySearch();
+    await delay(130);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.searchError()).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain(
+      'No catalog items are currently available.',
+    );
+  });
+
+  it('ignores stale same-item snapshot and history responses', async () => {
+    const oldSnapshot = new Subject<MarketItem>();
+    const newSnapshot = new Subject<MarketItem>();
+    const oldHistory = new Subject<MarketHistoryObservation[]>();
+    const newHistory = new Subject<MarketHistoryObservation[]>();
+    api.market.mockReturnValueOnce(oldSnapshot).mockReturnValueOnce(newSnapshot);
+    api.history.mockReturnValueOnce(oldHistory).mockReturnValueOnce(newHistory);
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    fixture.componentInstance.select(catalogItem);
+
+    newSnapshot.next(marketItem({ observedAt: '2026-01-02T00:00:00Z' }));
+    newHistory.next([historyPoint('2026-01-02T00:00:00Z', 30, 60, 90)]);
+    oldSnapshot.error(new Error('stale snapshot failure'));
+    oldHistory.next([historyPoint('2026-01-01T00:00:00Z', 10, 20, 30)]);
+    await settle();
+
+    expect(fixture.componentInstance.selectedMarket()?.observedAt).toBe('2026-01-02T00:00:00Z');
+    expect(fixture.componentInstance.history()[0].observedAt).toBe('2026-01-02T00:00:00Z');
+    expect(fixture.componentInstance.marketError()).toBeNull();
+    expect(fixture.componentInstance.historyError()).toBeNull();
+  });
+
+  it('invalidates in-flight item requests when market context changes', async () => {
+    const oldSnapshot = new Subject<MarketItem>();
+    const newSnapshot = new Subject<MarketItem>();
+    const oldHistory = new Subject<MarketHistoryObservation[]>();
+    const newHistory = new Subject<MarketHistoryObservation[]>();
+    api.market.mockReturnValueOnce(oldSnapshot).mockReturnValueOnce(newSnapshot);
+    api.history.mockReturnValueOnce(oldHistory).mockReturnValueOnce(newHistory);
+    fixture = await mount();
+    const context = TestBed.inject(ApplicationContext);
+    fixture.componentInstance.select(catalogItem);
+    context.setMarket({ region: 'EU', ruleset: 'Normal', faction: 'Alliance' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(api.market).toHaveBeenCalledTimes(2);
+    oldSnapshot.next(marketItem({ observedAt: '2026-01-01T00:00:00Z' }));
+    oldHistory.error(new Error('stale history failure'));
+    newSnapshot.next(marketItem({ observedAt: '2026-01-02T00:00:00Z' }));
+    newHistory.next([historyPoint('2026-01-02T00:00:00Z', 10, 20, 30)]);
+    await settle();
+
+    expect(fixture.componentInstance.selectedMarket()?.observedAt).toBe('2026-01-02T00:00:00Z');
+    expect(fixture.componentInstance.historyError()).toBeNull();
+    expect(fixture.componentInstance.history()[0].observedAt).toBe('2026-01-02T00:00:00Z');
+  });
+
+  it('buffers rapid listing pages and appends out-of-order successes in page order', async () => {
+    const pages = new Map<number, Subject<MarketListing[]>>();
+    api.market.mockReturnValue(of(marketItem({ listingRecordsSupported: true })));
+    api.marketListings.mockImplementation((_id: number, _limit: number, offset: number) => {
+      const response = new Subject<MarketListing[]>();
+      pages.set(offset, response);
+      return response;
+    });
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+    pages.get(0)?.next(makeListings(0, 100));
+    fixture.detectChanges();
+
+    fixture.componentInstance.loadMoreListings();
+    fixture.componentInstance.loadMoreListings();
+    expect(api.marketListings.mock.calls.map((call) => call[2])).toEqual([0, 100, 200]);
+    pages.get(200)?.next(makeListings(200, 100));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.listings()).toHaveLength(100);
+
+    pages.get(100)?.next(makeListings(100, 100));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.listings()).toHaveLength(300);
+    expect(fixture.componentInstance.listings()[0].providerListingId).toBe('page-0');
+    expect(fixture.componentInstance.listings()[100].providerListingId).toBe('page-100');
+    expect(fixture.componentInstance.listings()[200].providerListingId).toBe('page-200');
+  });
+
+  it('keeps a late page failure scoped to its offset during rapid pagination', async () => {
+    const pages = new Map<number, Subject<MarketListing[]>>();
+    api.market.mockReturnValue(of(marketItem({ listingRecordsSupported: true })));
+    api.marketListings.mockImplementation((_id: number, _limit: number, offset: number) => {
+      const response = new Subject<MarketListing[]>();
+      pages.set(offset, response);
+      return response;
+    });
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+    pages.get(0)?.next(makeListings(0, 100));
+    fixture.detectChanges();
+
+    fixture.componentInstance.loadMoreListings();
+    fixture.componentInstance.loadMoreListings();
+    pages.get(200)?.next(makeListings(200, 100));
+    pages.get(100)?.error(new Error('page 100 unavailable'));
+    await settle();
+
+    expect(fixture.componentInstance.listings()).toHaveLength(100);
+    expect(fixture.componentInstance.listingError()).toContain('offset 100');
+    expect(fixture.componentInstance.listingLoading()).toBe(false);
+  });
+
+  it('ignores stale listing successes and failures after same-item reselection', async () => {
+    const oldPage = new Subject<MarketListing[]>();
+    const newPage = new Subject<MarketListing[]>();
+    api.market.mockReturnValue(of(marketItem({ listingRecordsSupported: true })));
+    api.marketListings.mockReturnValueOnce(oldPage).mockReturnValueOnce(newPage);
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    fixture.componentInstance.select(catalogItem);
+
+    newPage.next([listing]);
+    oldPage.next([{ ...listing, providerListingId: 'stale-listing' }]);
+    oldPage.error(new Error('stale listing failure'));
+    await settle();
+
+    expect(fixture.componentInstance.listings()).toEqual([listing]);
+    expect(fixture.componentInstance.listingError()).toBeNull();
+    expect(fixture.componentInstance.listingLoading()).toBe(false);
+  });
 });
+
+async function mount() {
+  const componentFixture = TestBed.createComponent(MarketPage);
+  componentFixture.detectChanges();
+  await delay(130);
+  await componentFixture.whenStable();
+  componentFixture.detectChanges();
+  return componentFixture;
+}
+
+async function settle() {
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (fixture) {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+function delay(milliseconds: number) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function historyPoint(
+  observedAt: string,
+  minimumCopper: number | null,
+  medianCopper: number | null,
+  quantityWeightedMedianCopper: number | null,
+  provenance = 'tk',
+): MarketHistoryObservation {
+  return {
+    observedAt,
+    minimumCopper,
+    medianCopper,
+    quantityWeightedMedianCopper,
+    listingCount: 3,
+    maximumCopper: null,
+    maximumVerified: false,
+    supply: null,
+    supplyComplete: false,
+    medianMethod: 'LISTING_RECORD_MEDIAN',
+    provenance,
+    retrievedAt: '2026-01-08T00:00:00Z',
+  };
+}
+
+function makeListings(start: number, count: number): MarketListing[] {
+  return Array.from({ length: count }, (_, index) => ({
+    ...listing,
+    providerListingId: `page-${start + index}`,
+    unitPriceCopper: start + index,
+  }));
+}
 
 function marketItem(overrides: Partial<MarketItem>): MarketItem {
   return {

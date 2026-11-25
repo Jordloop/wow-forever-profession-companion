@@ -1,9 +1,43 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { ApiService, CatalogItem, MarketItem, MarketListing } from '../../core/api.service';
+import {
+  ApiService,
+  CatalogItem,
+  MarketHistoryObservation,
+  MarketItem,
+  MarketListing,
+  MarketScopeRequest,
+} from '../../core/api.service';
+import { HttpErrorResponse } from '@angular/common/http';
+import { ApplicationContext } from '../../core/application-context';
 import { workspaces } from '../../core/workspaces';
 import { SourceAttribution, type DataSource } from '../../shared/source-attribution';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subject, catchError, map, of, switchMap, timer } from 'rxjs';
+
+type HistorySeries = 'both' | 'minimum' | 'median';
+
+interface ChartObservation extends MarketHistoryObservation {
+  timestamp: number;
+}
+
+interface ChartPoint {
+  key: string;
+  observedAt: string;
+  timestamp: number;
+  series: 'minimum' | 'median';
+  label: string;
+  value: number;
+}
+
+const HISTORY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const SEARCH_DEBOUNCE_MS = 100;
+const LISTING_PAGE_SIZE = 100;
+const CHART_LEFT = 70;
+const CHART_RIGHT = 700;
+const CHART_TOP = 20;
+const CHART_BOTTOM = 190;
 
 @Component({
   selector: 'app-market-page',
@@ -17,7 +51,12 @@ import { SourceAttribution, type DataSource } from '../../shared/source-attribut
         <input [(ngModel)]="query" (ngModelChange)="search()" placeholder="Copper" />
       </label>
       <div class="list">
-        @if (items().length === 0) {
+        @if (searchLoading()) {
+          <p class="muted" role="status">Searching item catalog…</p>
+        } @else if (searchError()) {
+          <p class="error" role="alert">{{ searchError() }}</p>
+          <button type="button" (click)="retrySearch()">Retry search</button>
+        } @else if (items().length === 0) {
           <p class="muted">No catalog items are currently available.</p>
         }
         @for (item of items(); track item.id) {
@@ -54,7 +93,7 @@ import { SourceAttribution, type DataSource } from '../../shared/source-attribut
       <section class="panel">
         <h2>{{ market.name }}</h2>
         <p>
-          Minimum unit price: {{ money(market.minimumCopper) }} · Listing-weighted median:
+          Minimum unit price: {{ money(market.minimumCopper) }} · Listing-record median:
           {{ money(market.medianCopper) }}
         </p>
         <p>
@@ -102,11 +141,11 @@ import { SourceAttribution, type DataSource } from '../../shared/source-attribut
             <p class="muted">Loading current listings…</p>
           } @else if (listingError()) {
             <p class="muted">{{ listingError() }}</p>
-            <button type="button" (click)="loadMoreListings()">Retry listing load</button>
+            <button type="button" (click)="retryListingLoad()">Retry listing load</button>
           } @else if (listings().length === 0) {
             <p class="muted">The published snapshot contains no current listings.</p>
           }
-          @if (hasMoreListings()) {
+          @if (hasMoreListings() && !listingError()) {
             <button type="button" (click)="loadMoreListings()">Load more listings</button>
           }
         </section>
@@ -117,42 +156,121 @@ import { SourceAttribution, type DataSource } from '../../shared/source-attribut
         <h2>{{ selected()?.name }}</h2>
         @if (marketLoading()) {
           <p>Loading market snapshot…</p>
+        } @else if (marketError()) {
+          <p class="error" role="alert">{{ marketError() }}</p>
+          <button type="button" (click)="retrySelected()">Retry market snapshot</button>
         } @else {
           <p>No market snapshot is available for this item.</p>
         }
       </section>
     }
-    @if (history().length > 0) {
+    @if (selected()) {
       <section class="panel">
-        <h2>Seven-day minimum/median history</h2>
-        <svg
-          viewBox="0 0 720 220"
-          role="img"
-          aria-label="Seven-day market history chart"
-          class="history-chart"
-        >
-          @for (point of history(); track point.observedAt; let i = $index) {
-            @if (i % 24 === 0) {
-              <circle
-                [attr.cx]="chartX(i)"
-                [attr.cy]="chartY(point.medianCopper)"
-                r="3"
-                fill="#d5b47b"
-              >
-                <title>{{ point.observedAt }} · {{ money(point.medianCopper) }}</title>
-              </circle>
-            }
-          }
-        </svg>
+        <h2>Seven-day minimum and listing-record median history</h2>
         <p class="muted">
-          Maximum is unavailable unless a source provides it. Gaps are not observations.
+          The listing-record median is distinct from the quantity-weighted median. Times are UTC;
+          points show observations only, with no interpolation.
         </p>
-      </section>
-    }
-    @if (selected() && history().length === 0) {
-      <section class="panel">
-        <h2>Seven-day history</h2>
-        <p>No market history is available for this item.</p>
+        <div class="series-controls" role="group" aria-label="History series">
+          <button
+            type="button"
+            [attr.aria-pressed]="historySeries() === 'both'"
+            (click)="setHistorySeries('both')"
+          >
+            Minimum and listing-record median
+          </button>
+          <button
+            type="button"
+            [attr.aria-pressed]="historySeries() === 'minimum'"
+            (click)="setHistorySeries('minimum')"
+          >
+            Minimum
+          </button>
+          <button
+            type="button"
+            [attr.aria-pressed]="historySeries() === 'median'"
+            (click)="setHistorySeries('median')"
+          >
+            Listing-record median
+          </button>
+        </div>
+        <app-source-attribution [sources]="historySourceNames()" />
+        @if (historyLoading()) {
+          <p class="muted" role="status">Loading seven-day market history…</p>
+        } @else if (historyError()) {
+          <p class="error" role="alert">{{ historyError() }}</p>
+          <button type="button" (click)="retryHistory()">Retry history</button>
+        } @else if (history().length === 0) {
+          <p class="muted">No market history is available in the last seven days.</p>
+        } @else {
+          <div class="history-chart-container">
+            <svg
+              viewBox="0 0 720 240"
+              role="img"
+              aria-label="Seven-day market history with a UTC time axis"
+              class="history-chart"
+            >
+              @for (tick of chartModel().priceTicks; track tick.value) {
+                <line
+                  [attr.x1]="CHART_LEFT"
+                  [attr.x2]="CHART_RIGHT"
+                  [attr.y1]="chartY(tick.value)"
+                  [attr.y2]="chartY(tick.value)"
+                  stroke="var(--border)"
+                />
+                <text
+                  [attr.x]="CHART_LEFT - 8"
+                  [attr.y]="chartY(tick.value) + 4"
+                  text-anchor="end"
+                  class="axis-label"
+                >
+                  {{ money(tick.value) }}
+                </text>
+              }
+              @for (tick of chartModel().timeTicks; track tick.timestamp) {
+                <line
+                  [attr.x1]="chartX(tick.timestamp)"
+                  [attr.x2]="chartX(tick.timestamp)"
+                  [attr.y1]="CHART_TOP"
+                  [attr.y2]="CHART_BOTTOM"
+                  stroke="var(--border)"
+                />
+                <text
+                  [attr.x]="chartX(tick.timestamp)"
+                  y="218"
+                  text-anchor="middle"
+                  class="axis-label"
+                >
+                  {{ utcDate(tick.timestamp) }}
+                </text>
+              }
+              @for (point of chartModel().points; track point.key) {
+                <circle
+                  [attr.cx]="chartX(point.timestamp)"
+                  [attr.cy]="chartY(point.value)"
+                  [attr.data-series]="point.series"
+                  [attr.aria-label]="point.label + ' ' + money(point.value)"
+                  r="3"
+                  [attr.fill]="point.series === 'minimum' ? '#d5b47b' : '#8ab7df'"
+                >
+                  <title>
+                    {{ utcTimestamp(point.observedAt) }} · {{ point.label }} ·
+                    {{ money(point.value) }}
+                  </title>
+                </circle>
+              }
+            </svg>
+          </div>
+          @if (chartModel().points.length === 0) {
+            <p class="muted" role="status">
+              No non-null values are available for the selected history series.
+            </p>
+          }
+          <p class="muted">
+            Blank time spans are unobserved, not zero. Historical maximum is unavailable unless a
+            source provides a verified value.
+          </p>
+        }
       </section>
     }
   `,
@@ -177,6 +295,9 @@ import { SourceAttribution, type DataSource } from '../../shared/source-attribut
       }
       label {
         display: block;
+      }
+      .error {
+        color: var(--danger, #e69a9a);
       }
       .muted {
         color: var(--muted);
@@ -204,8 +325,26 @@ import { SourceAttribution, type DataSource } from '../../shared/source-attribut
       }
       .history-chart {
         width: 100%;
-        min-height: 220px;
-        background: var(--control);
+        display: block;
+        height: auto;
+        min-width: 640px;
+      }
+      .history-chart-container {
+        max-width: 100%;
+        overflow-x: auto;
+      }
+      .axis-label {
+        fill: var(--muted);
+        font-size: 10px;
+      }
+      .series-controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0;
+      }
+      .series-controls button[aria-pressed='true'] {
+        border-color: var(--accent);
       }
     `,
   ],
@@ -213,22 +352,87 @@ import { SourceAttribution, type DataSource } from '../../shared/source-attribut
 export class MarketPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'market')!;
   private readonly api = inject(ApiService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly context = inject(ApplicationContext);
+  readonly CHART_LEFT = CHART_LEFT;
+  readonly CHART_RIGHT = CHART_RIGHT;
+  readonly CHART_TOP = CHART_TOP;
+  readonly CHART_BOTTOM = CHART_BOTTOM;
   readonly items = signal<CatalogItem[]>([]);
+  readonly searchLoading = signal(false);
+  readonly searchError = signal<string | null>(null);
   readonly selected = signal<CatalogItem | null>(null);
   readonly selectedMarket = signal<MarketItem | null>(null);
   readonly marketLoading = signal(false);
+  readonly marketError = signal<string | null>(null);
   readonly listings = signal<MarketListing[]>([]);
   readonly listingLoading = signal(false);
   readonly listingError = signal<string | null>(null);
   readonly hasMoreListings = signal(false);
-  readonly history = signal<
-    Array<{
-      observedAt: string;
-      minimumCopper: number | null;
-      medianCopper: number | null;
-      maximumCopper: number | null;
-    }>
-  >([]);
+  readonly history = signal<MarketHistoryObservation[]>([]);
+  readonly historyLoading = signal(false);
+  readonly historyError = signal<string | null>(null);
+  readonly historySeries = signal<HistorySeries>('both');
+  readonly historyWindowEnd = signal(Date.now());
+  readonly chartModel = computed(() => {
+    const end = this.historyWindowEnd();
+    const start = end - HISTORY_WINDOW_MS;
+    const observations: ChartObservation[] = this.history()
+      .map((point) => ({ ...point, timestamp: Date.parse(point.observedAt) }))
+      .filter(
+        (point) =>
+          Number.isFinite(point.timestamp) && point.timestamp >= start && point.timestamp <= end,
+      )
+      .sort((left, right) => left.timestamp - right.timestamp);
+    const series = this.historySeries();
+    const points = observations.flatMap((point): ChartPoint[] => {
+      const selected: ChartPoint[] = [];
+      if (series !== 'median' && point.minimumCopper != null) {
+        selected.push({
+          key: `${point.observedAt}:minimum`,
+          observedAt: point.observedAt,
+          timestamp: point.timestamp,
+          series: 'minimum',
+          label: 'Minimum',
+          value: point.minimumCopper,
+        });
+      }
+      if (series !== 'minimum' && point.medianCopper != null) {
+        selected.push({
+          key: `${point.observedAt}:median`,
+          observedAt: point.observedAt,
+          timestamp: point.timestamp,
+          series: 'median',
+          label: 'Listing-record median',
+          value: point.medianCopper,
+        });
+      }
+      return selected;
+    });
+    const values = points.map((point) => point.value);
+    const rawMinimum = values.length ? Math.min(...values) : 0;
+    const rawMaximum = values.length ? Math.max(...values) : 0;
+    const padding = values.length ? Math.max(1, (rawMaximum - rawMinimum) * 0.1) : 1;
+    const minimum = Math.max(0, rawMinimum - padding);
+    const maximum = Math.max(rawMaximum + padding, minimum + 1);
+    const priceTicks = Array.from({ length: 5 }, (_, index) => ({
+      value: Math.round(minimum + ((maximum - minimum) * index) / 4),
+    })).filter(
+      (tick, index, ticks) =>
+        ticks.findIndex((candidate) => candidate.value === tick.value) === index,
+    );
+    const timeTicks = Array.from({ length: 8 }, (_, index) => ({
+      timestamp: start + (HISTORY_WINDOW_MS * index) / 7,
+    }));
+    return { start, end, observations, points, minimum, maximum, priceTicks, timeTicks };
+  });
+  readonly historySourceNames = computed(() =>
+    this.sourceNames(
+      this.history()
+        .map((point) => point.provenance ?? '')
+        .join(' '),
+    ),
+  );
   readonly watched = signal<
     Array<{
       itemId: number;
@@ -250,41 +454,147 @@ export class MarketPage {
   >([]);
   query = '';
 
+  private readonly searchRequests = new Subject<{ requestId: number; query: string }>();
+  private searchRequestId = 0;
+  private previousSearchQuery: string | null = null;
+  private catalogLookupId = 0;
+  private selectionGeneration = 0;
+  private activeSelection: {
+    itemId: number;
+    generation: number;
+    marketKey: string;
+  } | null = null;
+  private currentMarketKey = '';
+  private listingRequestSequence = 0;
+  private readonly listingRequestIds = new Map<number, number>();
+  private readonly pendingListingOffsets = new Set<number>();
+  private readonly failedListingOffsets = new Set<number>();
+  private readonly listingPages = new Map<number, MarketListing[]>();
+  private nextListingRequestOffset = 0;
+  private nextListingAppendOffset = 0;
+  private listingEndOffset: number | null = null;
+
   constructor() {
+    this.currentMarketKey = this.marketKey(this.context.market());
+    this.searchRequests
+      .pipe(
+        switchMap(({ requestId, query }) =>
+          timer(SEARCH_DEBOUNCE_MS).pipe(
+            switchMap(() => this.api.items(query)),
+            map((items) => ({ requestId, items })),
+            catchError(() => of({ requestId, error: true as const })),
+          ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((result) => {
+        if (result.requestId !== this.searchRequestId) return;
+        this.searchLoading.set(false);
+        if ('error' in result) {
+          this.searchError.set('Could not search the item catalog. Retry the search.');
+          return;
+        }
+        this.items.set(result.items);
+        this.searchError.set(null);
+      });
+    effect(() => {
+      const nextMarketKey = this.marketKey(this.context.market());
+      if (nextMarketKey === this.currentMarketKey) return;
+      this.currentMarketKey = nextMarketKey;
+      const selected = untracked(() => this.selected());
+      if (selected) this.select(selected);
+    });
     this.search();
     this.loadWatchlist();
   }
 
   search() {
-    this.api.items(this.query).subscribe({
-      next: (value) => this.items.set(value),
-      error: () => this.items.set([]),
-    });
+    const query = this.query.trim();
+    if (query === this.previousSearchQuery) return;
+    this.previousSearchQuery = query;
+    this.enqueueSearch(query);
+  }
+
+  retrySearch() {
+    this.enqueueSearch(this.query.trim());
+  }
+
+  private enqueueSearch(query: string) {
+    const requestId = ++this.searchRequestId;
+    this.searchLoading.set(true);
+    this.searchError.set(null);
+    this.searchRequests.next({ requestId, query });
   }
 
   select(item: CatalogItem) {
+    this.catalogLookupId++;
+    const generation = ++this.selectionGeneration;
+    const marketKey = this.marketKey(this.context.market());
+    this.activeSelection = { itemId: item.id, generation, marketKey };
     this.selected.set(item);
     this.selectedMarket.set(null);
-    this.listings.set([]);
-    this.listingError.set(null);
-    this.hasMoreListings.set(false);
+    this.marketError.set(null);
+    this.resetListings();
+    this.nextListingRequestOffset = LISTING_PAGE_SIZE;
     this.history.set([]);
+    this.historyError.set(null);
+    this.historyLoading.set(true);
+    this.historyWindowEnd.set(Date.now());
     this.marketLoading.set(true);
     this.api.market(item.id).subscribe({
       next: (value) => {
-        if (this.selected()?.id !== item.id) return;
+        if (!this.isActiveSelection(item.id, generation, marketKey)) return;
         this.selectedMarket.set(value);
         this.marketLoading.set(false);
         if (value.listingRecordsSupported) {
-          this.loadListings(item.id, 0, false);
+          this.loadListings(item.id, 0, generation, marketKey);
         }
       },
-      error: () => {
-        if (this.selected()?.id === item.id) this.marketLoading.set(false);
+      error: (error: unknown) => {
+        if (!this.isActiveSelection(item.id, generation, marketKey)) return;
+        this.marketLoading.set(false);
+        if (!this.isMarketUnavailable(error)) {
+          this.marketError.set('Could not load the market snapshot. Retry the request.');
+        }
       },
     });
-    this.api.history(item.id).subscribe((value) => {
-      if (this.selected()?.id === item.id) this.history.set(value);
+    this.api.history(item.id).subscribe({
+      next: (value) => {
+        if (!this.isActiveSelection(item.id, generation, marketKey)) return;
+        this.history.set(value);
+        this.historyLoading.set(false);
+        this.historyError.set(null);
+      },
+      error: () => {
+        if (!this.isActiveSelection(item.id, generation, marketKey)) return;
+        this.historyLoading.set(false);
+        this.historyError.set('Could not load seven-day market history. Retry the request.');
+      },
+    });
+  }
+
+  retrySelected() {
+    const selected = this.selected();
+    if (selected) this.select(selected);
+  }
+
+  retryHistory() {
+    const selected = this.selected();
+    const active = this.activeSelection;
+    if (!selected || !active) return;
+    this.historyLoading.set(true);
+    this.historyError.set(null);
+    this.api.history(selected.id).subscribe({
+      next: (value) => {
+        if (!this.isActiveSelection(active.itemId, active.generation, active.marketKey)) return;
+        this.history.set(value);
+        this.historyLoading.set(false);
+      },
+      error: () => {
+        if (!this.isActiveSelection(active.itemId, active.generation, active.marketKey)) return;
+        this.historyLoading.set(false);
+        this.historyError.set('Could not load seven-day market history. Retry the request.');
+      },
     });
   }
 
@@ -294,9 +604,19 @@ export class MarketPage {
       this.select(item);
       return;
     }
-    this.api.items().subscribe((values) => {
-      const match = values.find((candidate) => candidate.id === itemId);
-      if (match) this.select(match);
+    const requestId = ++this.catalogLookupId;
+    const marketKey = this.marketKey(this.context.market());
+    this.api.items().subscribe({
+      next: (values) => {
+        if (
+          requestId !== this.catalogLookupId ||
+          marketKey !== this.marketKey(this.context.market())
+        ) {
+          return;
+        }
+        const match = values.find((candidate) => candidate.id === itemId);
+        if (match) this.select(match);
+      },
     });
   }
 
@@ -318,10 +638,23 @@ export class MarketPage {
   }
 
   loadMoreListings() {
-    const itemId = this.selected()?.id;
-    if (itemId != null && !this.listingLoading()) {
-      this.loadListings(itemId, this.listings().length, true);
-    }
+    const active = this.activeSelection;
+    if (!active || !this.hasMoreListings() || this.failedListingOffsets.size > 0) return;
+    const offset = this.nextListingRequestOffset;
+    if (this.listingEndOffset != null && offset >= this.listingEndOffset) return;
+    this.nextListingRequestOffset += LISTING_PAGE_SIZE;
+    this.loadListings(active.itemId, offset, active.generation, active.marketKey);
+  }
+
+  retryListingLoad() {
+    const active = this.activeSelection;
+    const offset = [...this.failedListingOffsets].sort((left, right) => left - right)[0];
+    if (!active || offset == null) return;
+    this.loadListings(active.itemId, offset, active.generation, active.marketKey);
+  }
+
+  setHistorySeries(series: HistorySeries) {
+    this.historySeries.set(series);
   }
 
   sourceNames(provenance: string | null): DataSource[] {
@@ -331,36 +664,146 @@ export class MarketPage {
     );
   }
 
-  private loadListings(itemId: number, offset: number, append: boolean) {
-    this.listingLoading.set(true);
-    this.listingError.set(null);
+  private loadListings(itemId: number, offset: number, generation: number, marketKey: string) {
+    if (!this.isActiveSelection(itemId, generation, marketKey)) return;
+    if (this.pendingListingOffsets.has(offset)) return;
+    const requestId = ++this.listingRequestSequence;
+    this.listingRequestIds.set(offset, requestId);
+    this.pendingListingOffsets.add(offset);
+    this.updateListingRequestState();
     this.api.marketListings(itemId, 100, offset).subscribe({
       next: (value) => {
-        if (this.selected()?.id !== itemId) return;
-        this.listings.update((existing) => (append ? [...existing, ...value] : value));
-        this.hasMoreListings.set(value.length === 100);
-        this.listingLoading.set(false);
+        if (!this.isCurrentListingRequest(itemId, generation, marketKey, offset, requestId)) return;
+        this.pendingListingOffsets.delete(offset);
+        this.failedListingOffsets.delete(offset);
+        if (this.listingEndOffset == null || offset < this.listingEndOffset) {
+          this.listingPages.set(offset, value);
+          if (value.length < LISTING_PAGE_SIZE) {
+            this.listingEndOffset = Math.min(
+              this.listingEndOffset ?? Number.POSITIVE_INFINITY,
+              offset + value.length,
+            );
+            this.hasMoreListings.set(false);
+          } else if (this.listingEndOffset == null) {
+            this.hasMoreListings.set(true);
+          }
+          this.appendContiguousListingPages();
+        }
+        this.updateListingRequestState();
       },
       error: () => {
-        if (this.selected()?.id === itemId) {
-          this.listingLoading.set(false);
-          this.listingError.set('Could not load current auction listings.');
-        }
+        if (!this.isCurrentListingRequest(itemId, generation, marketKey, offset, requestId)) return;
+        this.pendingListingOffsets.delete(offset);
+        this.failedListingOffsets.add(offset);
+        this.updateListingRequestState();
       },
     });
   }
 
-  chartX(index: number) {
-    return 20 + (index / Math.max(1, this.history().length - 1)) * 680;
+  private resetListings() {
+    this.listings.set([]);
+    this.listingLoading.set(false);
+    this.listingError.set(null);
+    this.hasMoreListings.set(false);
+    this.listingRequestSequence++;
+    this.listingRequestIds.clear();
+    this.pendingListingOffsets.clear();
+    this.failedListingOffsets.clear();
+    this.listingPages.clear();
+    this.nextListingAppendOffset = 0;
+    this.listingEndOffset = null;
   }
 
-  chartY(copper: number | null) {
-    if (copper == null) return 110;
-    return 200 - ((copper - 100) / 100) * 180;
+  private appendContiguousListingPages() {
+    while (this.listingPages.has(this.nextListingAppendOffset)) {
+      const page = this.listingPages.get(this.nextListingAppendOffset)!;
+      this.listingPages.delete(this.nextListingAppendOffset);
+      this.listings.update((existing) => [...existing, ...page]);
+      if (page.length < LISTING_PAGE_SIZE) {
+        this.listingEndOffset = this.nextListingAppendOffset + page.length;
+        this.nextListingAppendOffset = this.listingEndOffset;
+        break;
+      }
+      this.nextListingAppendOffset += LISTING_PAGE_SIZE;
+    }
+  }
+
+  private updateListingRequestState() {
+    this.listingLoading.set(this.pendingListingOffsets.size > 0);
+    const failedOffset = [...this.failedListingOffsets].sort((left, right) => left - right)[0];
+    this.listingError.set(
+      failedOffset == null
+        ? null
+        : `Could not load current auction listings at offset ${failedOffset}.`,
+    );
+    if (failedOffset != null || this.listingEndOffset != null) {
+      this.hasMoreListings.set(false);
+    }
+  }
+
+  private isActiveSelection(itemId: number, generation: number, marketKey: string) {
+    return (
+      this.activeSelection?.itemId === itemId &&
+      this.activeSelection.generation === generation &&
+      this.activeSelection.marketKey === marketKey &&
+      this.marketKey(this.context.market()) === marketKey
+    );
+  }
+
+  private isMarketUnavailable(error: unknown) {
+    return (
+      error instanceof HttpErrorResponse &&
+      error.status === 404 &&
+      typeof error.error === 'object' &&
+      error.error !== null &&
+      'title' in error.error &&
+      error.error.title === 'MARKET_UNAVAILABLE'
+    );
+  }
+
+  private isCurrentListingRequest(
+    itemId: number,
+    generation: number,
+    marketKey: string,
+    offset: number,
+    requestId: number,
+  ) {
+    return (
+      this.isActiveSelection(itemId, generation, marketKey) &&
+      this.listingRequestIds.get(offset) === requestId
+    );
+  }
+
+  private marketKey(market: MarketScopeRequest) {
+    return `${market.region}|${market.ruleset}|${market.faction}`;
+  }
+
+  chartX(timestamp: number) {
+    const { start } = this.chartModel();
+    return CHART_LEFT + ((timestamp - start) / HISTORY_WINDOW_MS) * (CHART_RIGHT - CHART_LEFT);
+  }
+
+  chartY(copper: number) {
+    const { minimum, maximum } = this.chartModel();
+    return CHART_BOTTOM - ((copper - minimum) / (maximum - minimum)) * (CHART_BOTTOM - CHART_TOP);
+  }
+
+  utcDate(timestamp: number) {
+    return new Date(timestamp).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'UTC',
+    });
+  }
+
+  utcTimestamp(timestamp: string) {
+    return new Date(timestamp).toISOString().replace('T', ' ').replace('Z', ' UTC');
   }
 
   money(copper: number | null) {
     if (copper == null) return 'Unknown';
-    return `${Math.floor(copper / 10000)}g ${Math.floor((copper % 10000) / 100)}s ${copper % 100}c`;
+    const amount = Math.round(Math.abs(copper));
+    const sign = copper < 0 ? '−' : '';
+    return `${sign}${Math.floor(amount / 10000)}g ${Math.floor((amount % 10000) / 100)}s ${amount % 100}c`;
   }
 }

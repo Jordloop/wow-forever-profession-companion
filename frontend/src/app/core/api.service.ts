@@ -41,6 +41,21 @@ export interface MarketListing {
   publishedAt: string;
 }
 
+export interface MarketHistoryObservation {
+  observedAt: string;
+  minimumCopper: number | null;
+  medianCopper: number | null;
+  quantityWeightedMedianCopper: number | null;
+  listingCount: number | null;
+  maximumCopper: number | null;
+  maximumVerified: boolean;
+  supply: number | null;
+  supplyComplete: boolean;
+  medianMethod: string | null;
+  provenance: string | null;
+  retrievedAt: string | null;
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -128,14 +143,7 @@ export class ApiService {
   }
 
   history(itemId: number) {
-    return this.http.get<
-      Array<{
-        observedAt: string;
-        minimumCopper: number | null;
-        medianCopper: number | null;
-        maximumCopper: number | null;
-      }>
-    >(`/api/v1/markets/${itemId}/history`);
+    return this.http.get<MarketHistoryObservation[]>(`/api/v1/markets/${itemId}/history`);
   }
 
   marketListings(itemId: number, limit = 100, offset = 0) {
