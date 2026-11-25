@@ -9,6 +9,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import com.wowcompanion.reference.application.ProfessionReferencePublication;
+import com.wowcompanion.reference.application.CanonicalReferenceIdentity;
 import com.wowcompanion.reference.application.ReferenceEffectiveRead;
 import com.wowcompanion.shared.application.InvalidRequestException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -75,26 +76,6 @@ public class JdbcReferenceRepository implements ReferenceRepository {
 
     @Override
     public boolean referenceSubjectExists(ReferenceEffectiveRead.Identity identity) {
-        if ("gathering".equals(identity.subjectType())) {
-            return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (
-                    SELECT 1 FROM profession_reference
-                    WHERE profession = ? AND subject_type = ? AND context_key = ? AND subject_key = ?
-                    UNION ALL
-                    SELECT 1 FROM profession_reference_source
-                    WHERE profession = ? AND subject_type = ? AND context_key = ? AND subject_key = ?
-                    UNION ALL
-                    SELECT 1
-                    FROM manual_gathering_assertion assertion
-                    JOIN catalog_item item ON item.id = assertion.item_id
-                    WHERE assertion.profession = ? AND assertion.activity_key = 'GATHERING'
-                      AND item.canonical_id::text = ?
-                )
-                """, Boolean.class,
-                    identity.profession(), identity.subjectType(), identity.contextKey(), identity.subjectKey(),
-                    identity.profession(), identity.subjectType(), identity.contextKey(), identity.subjectKey(),
-                    identity.profession(), identity.subjectKey()));
-        }
         return Boolean.TRUE.equals(jdbc.queryForObject("""
             SELECT EXISTS (
                 SELECT 1 FROM profession_reference
@@ -109,47 +90,45 @@ public class JdbcReferenceRepository implements ReferenceRepository {
     }
 
     @Override
-    public Map<String, Object> trainingBounds(ReferenceEffectiveRead.Identity identity) {
-        return jdbc.queryForMap("""
-            SELECT COALESCE(
-                       (SELECT corrected_value::INTEGER FROM reference_correction correction
-                        WHERE correction.profession = ? AND correction.subject_type = 'training'
-                          AND correction.context_key = ? AND correction.subject_key = ?
-                          AND correction.field_name = 'minimumSkill'
-                          AND correction.correction_state = 'ACTIVE'),
-                       source.minimum_skill) AS "minimumSkill",
-                   COALESCE(
-                       (SELECT corrected_value::INTEGER FROM reference_correction correction
-                        WHERE correction.profession = ? AND correction.subject_type = 'training'
-                          AND correction.context_key = ? AND correction.subject_key = ?
-                          AND correction.field_name = 'rankCap'
-                          AND correction.correction_state = 'ACTIVE'),
-                       source.rank_cap) AS "rankCap"
-            FROM (SELECT 1) seed
-            LEFT JOIN LATERAL (
-                SELECT candidate.minimum_skill, candidate.rank_cap
-                FROM (
-                    SELECT minimum_skill, rank_cap, 1 AS priority
-                    FROM profession_reference_source
-                    WHERE provider = 'FOREVERDB' AND profession = ? AND subject_type = 'training'
-                      AND context_key = ? AND subject_key = ?
-                      AND NULLIF(BTRIM(provenance), '') IS NOT NULL
-                    UNION ALL
-                    SELECT minimum_skill, rank_cap, 0 AS priority
-                    FROM profession_reference
-                    WHERE source_provider = 'FOREVERDB' AND profession = ? AND subject_type = 'training'
-                      AND context_key = ? AND subject_key = ?
-                      AND source_observed_at IS NOT NULL AND retrieved_at IS NOT NULL
-                      AND NULLIF(BTRIM(provenance), '') IS NOT NULL
-                ) candidate
-                ORDER BY priority DESC
-                LIMIT 1
-            ) source ON TRUE
+    public List<Map<String, Object>> trainingSources(
+            ReferenceEffectiveRead.Identity identity) {
+        return jdbc.queryForList("""
+            SELECT profession, subject_type AS "subjectType", context_key AS "contextKey",
+                   subject_key AS "subjectKey", display_name AS "displayName",
+                   minimum_skill AS "minimumSkill", rank_cap AS "rankCap",
+                   eligibility_status AS "eligibilityStatus",
+                   verification_status AS "verificationStatus", provenance,
+                   source_provider AS "sourceProvider",
+                   source_observed_at AS "sourceObservedAt", retrieved_at AS "retrievedAt",
+                   'LEGACY' AS "sourceKind"
+            FROM profession_reference
+            WHERE profession = ? AND subject_type = 'training'
+              AND context_key = ? AND subject_key = ?
+            UNION ALL
+            SELECT profession, subject_type AS "subjectType", context_key AS "contextKey",
+                   subject_key AS "subjectKey", display_name AS "displayName",
+                   minimum_skill AS "minimumSkill", rank_cap AS "rankCap",
+                   eligibility_status AS "eligibilityStatus",
+                   verification_status AS "verificationStatus", provenance,
+                   provider AS "sourceProvider",
+                   source_observed_at AS "sourceObservedAt", retrieved_at AS "retrievedAt",
+                   'PROVIDER' AS "sourceKind"
+            FROM profession_reference_source
+            WHERE profession = ? AND subject_type = 'training'
+              AND context_key = ? AND subject_key = ?
             """,
                 identity.profession(), identity.contextKey(), identity.subjectKey(),
-                identity.profession(), identity.contextKey(), identity.subjectKey(),
-                identity.profession(), identity.contextKey(), identity.subjectKey(),
                 identity.profession(), identity.contextKey(), identity.subjectKey());
+    }
+
+    @Override
+    public void lockTrainingIdentity(ReferenceEffectiveRead.Identity identity) {
+        jdbc.query("""
+            SELECT pg_advisory_xact_lock(hashtextextended(?, 0))
+            """, rs -> {
+                rs.next();
+                return null;
+            }, CanonicalReferenceIdentity.serialize(identity));
     }
 
     @Override
@@ -274,20 +253,19 @@ public class JdbcReferenceRepository implements ReferenceRepository {
     public List<Map<String, Object>> gatheringAssertions(String profession) {
         return jdbc.queryForList("""
             SELECT assertion.id, assertion.profession, assertion.activity_key AS "activityKey",
-                   item.canonical_id AS "subjectKey", item.name AS "displayName",
+                   assertion.canonical_item_id AS "canonicalItemId",
                    assertion.minimum_skill AS "minimumSkill",
                    assertion.eligibility_status AS "eligibilityStatus",
                    assertion.verification_status AS "verificationStatus",
                    assertion.evidence_kind AS "evidenceKind",
                    assertion.evidence_url AS "evidenceUrl",
                    assertion.evidence_note AS "evidenceNote",
-                   assertion.confirmed_at AS "confirmedAt", assertion.promoted,
+                   assertion.confirmed_at AS "confirmedAt",
                    assertion.provenance, assertion.created_at AS "createdAt",
                    assertion.updated_at AS "updatedAt"
             FROM manual_gathering_assertion assertion
-            JOIN catalog_item item ON item.id = assertion.item_id
             WHERE (? = '' OR assertion.profession = ?)
-            ORDER BY assertion.profession, item.name, item.canonical_id
+            ORDER BY assertion.profession, assertion.canonical_item_id
             """, profession, profession);
     }
 
@@ -302,37 +280,34 @@ public class JdbcReferenceRepository implements ReferenceRepository {
             String evidenceNote) {
         jdbc.update("""
             INSERT INTO manual_gathering_assertion
-              (profession, activity_key, item_id, minimum_skill, eligibility_status,
-               verification_status, promoted, evidence_kind, evidence_url, evidence_note,
+              (profession, activity_key, canonical_item_id, minimum_skill, eligibility_status,
+               verification_status, evidence_kind, evidence_url, evidence_note,
                confirmed_at, provenance, created_at, updated_at)
-            SELECT ?, 'GATHERING', item.id, ?, ?, 'UNVERIFIED', FALSE, ?, ?, ?,
-                   NULL, 'MANUAL_ASSERTION', NOW(), NOW()
-            FROM catalog_item item
-            WHERE item.canonical_id = ?
-            ON CONFLICT (profession, activity_key, item_id)
+            VALUES (?, 'GATHERING', ?, ?, ?, 'UNVERIFIED', ?, ?, ?,
+                    NULL, 'MANUAL_ASSERTION', NOW(), NOW())
+            ON CONFLICT (profession, activity_key, canonical_item_id)
             DO UPDATE SET minimum_skill = EXCLUDED.minimum_skill,
                           eligibility_status = EXCLUDED.eligibility_status,
                           verification_status = 'UNVERIFIED',
-                          promoted = FALSE,
                           evidence_kind = EXCLUDED.evidence_kind,
                           evidence_url = EXCLUDED.evidence_url,
                           evidence_note = EXCLUDED.evidence_note,
                           confirmed_at = NULL,
                           updated_at = NOW()
-            """, profession, minimumSkill, eligibilityStatus, evidenceKind, evidenceUrl,
-                evidenceNote, canonicalItemId);
+            """, profession, canonicalItemId, minimumSkill, eligibilityStatus,
+                evidenceKind, evidenceUrl, evidenceNote);
         return jdbc.queryForMap("""
-            SELECT assertion.id, assertion.profession, item.canonical_id AS "subjectKey",
-                   item.name AS "displayName", assertion.minimum_skill AS "minimumSkill",
+            SELECT assertion.id, assertion.profession,
+                   assertion.canonical_item_id AS "canonicalItemId",
+                   assertion.minimum_skill AS "minimumSkill",
                    assertion.eligibility_status AS "eligibilityStatus",
                    assertion.verification_status AS "verificationStatus",
                    assertion.evidence_kind AS "evidenceKind",
                    assertion.evidence_url AS "evidenceUrl",
                    assertion.evidence_note AS "evidenceNote",
-                   assertion.confirmed_at AS "confirmedAt", assertion.promoted
+                   assertion.confirmed_at AS "confirmedAt"
             FROM manual_gathering_assertion assertion
-            JOIN catalog_item item ON item.id = assertion.item_id
-            WHERE assertion.profession = ? AND item.canonical_id = ?
+            WHERE assertion.profession = ? AND assertion.canonical_item_id = ?
             """, profession, canonicalItemId);
     }
 
@@ -348,15 +323,6 @@ public class JdbcReferenceRepository implements ReferenceRepository {
     }
 
     @Override
-    public void promoteGatheringAssertion(long id, boolean promoted) {
-        requireUpdated(jdbc.update("""
-            UPDATE manual_gathering_assertion
-            SET promoted = ?, updated_at = NOW()
-            WHERE id = ? AND verification_status = 'USER_CONFIRMED'
-            """, promoted, id), "ASSERTION_NOT_PROMOTABLE");
-    }
-
-    @Override
     public void removeGatheringAssertion(long id) {
         jdbc.update("""
             UPDATE reference_correction correction
@@ -364,12 +330,11 @@ public class JdbcReferenceRepository implements ReferenceRepository {
                 resolution_issue = 'Manual gathering assertion was removed',
                 updated_at = NOW()
             FROM manual_gathering_assertion assertion
-            JOIN catalog_item item ON item.id = assertion.item_id
             WHERE assertion.id = ?
               AND correction.profession = assertion.profession
               AND correction.subject_type = 'gathering'
               AND correction.context_key = 'activity:GATHERING'
-              AND correction.subject_key = item.canonical_id::text
+              AND correction.subject_key = assertion.canonical_item_id::text
               AND correction.correction_state = 'ACTIVE'
             """, id);
         requireUpdated(jdbc.update("DELETE FROM manual_gathering_assertion WHERE id = ?", id),
@@ -490,9 +455,8 @@ public class JdbcReferenceRepository implements ReferenceRepository {
                           AND source.subject_key = correction.subject_key
                     ) OR correction.subject_type = 'gathering' AND EXISTS (
                         SELECT 1 FROM manual_gathering_assertion assertion
-                        JOIN catalog_item item ON item.id = assertion.item_id
                         WHERE assertion.profession = correction.profession
-                          AND item.canonical_id::text = correction.subject_key
+                          AND assertion.canonical_item_id::text = correction.subject_key
                     ) THEN 'ACTIVE'
                     ELSE 'ORPHANED'
                 END,
@@ -511,9 +475,8 @@ public class JdbcReferenceRepository implements ReferenceRepository {
                           AND source.subject_key = correction.subject_key
                     ) OR correction.subject_type = 'gathering' AND EXISTS (
                         SELECT 1 FROM manual_gathering_assertion assertion
-                        JOIN catalog_item item ON item.id = assertion.item_id
                         WHERE assertion.profession = correction.profession
-                          AND item.canonical_id::text = correction.subject_key
+                          AND assertion.canonical_item_id::text = correction.subject_key
                     ) THEN NULL
                     ELSE 'Source refresh removed the reference subject'
                 END,

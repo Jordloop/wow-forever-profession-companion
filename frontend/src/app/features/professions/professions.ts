@@ -1,10 +1,14 @@
 import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { ApiService } from '../../core/api.service';
+import {
+  ApiService,
+  type EffectiveReferenceField,
+  type ProfessionRecipe,
+  type RecipeMaterial,
+} from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { workspaces } from '../../core/workspaces';
 import { SourceAttribution, type DataSource } from '../../shared/source-attribution';
-import type { EffectiveReferenceField } from '../../core/api.service';
 
 @Component({
   selector: 'app-professions-page',
@@ -28,28 +32,49 @@ import type { EffectiveReferenceField } from '../../core/api.service';
     </div>
     @for (recipe of recipes(); track recipe.id) {
       <section class="panel">
-        <strong>{{ recipe.effectiveName || recipe.name || 'Unknown recipe' }}</strong>
+        <strong>{{ recipe.name || 'Unknown recipe' }}</strong>
         <p>
-          Learned skill: {{ recipe.effectiveLearnedSkill ?? 'Unknown' }} · Output:
-          {{ recipe.effectiveOutputQuantity ?? 'Unknown' }}
-          {{ recipe.effectiveOutputItemName ?? 'Unknown item' }}
+          Learned skill: {{ recipe.learnedSkill ?? 'Unknown' }} · Output:
+          {{ recipe.outputQuantity ?? 'Unknown' }} {{ recipe.outputItemName ?? 'Unknown item' }}
         </p>
-        @if (recipe.effectiveFields['name']?.precedence === 'UNKNOWN' && recipe.name) {
-          <small
-            >Source recipe name is retained as evidence but is not selected as effective.</small
-          >
-        }
-        <small>{{ recipe.verificationStatus }} · {{ recipe.provenance }}</small>
+        <app-source-attribution [sources]="providerSources(recipe.outputItemSourceProvider)" />
+        <small>
+          Item source {{ recipe.outputItemSourceProvider || 'unknown' }} · Observed
+          {{ recipe.outputItemSourceObservedAt || 'unknown' }} · Retrieved
+          {{ recipe.outputItemRetrievedAt || 'unknown' }}
+        </small>
         @for (field of recipeFieldEntries(recipe.effectiveFields); track field.name) {
-          @if (field.value.effectiveValue !== null && field.value.effectiveValue !== undefined) {
+          <div class="field-detail">
+            {{ field.name }}: {{ displayValue(field.value.effectiveValue) }} ({{
+              field.value.precedence
+            }}
+            · {{ field.value.verificationStatus }})
+            @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
+              <span>Source: {{ displayValue(field.value.sourceValue) }}</span>
+            }
             <app-source-attribution [sources]="sourceNames(field.value)" />
-          }
+          </div>
         }
         <button (click)="showMaterials(recipe.id)">Show materials</button>
         @if (selectedRecipe() === recipe.id) {
           @for (material of materials(); track material.itemId) {
             <div>
-              {{ material.effectiveQuantity ?? 'Unknown' }} × {{ material.name }}
+              {{ material.quantity ?? 'Unknown' }} × {{ material.name }}
+              <app-source-attribution [sources]="providerSources(material.itemSourceProvider)" />
+              <small>
+                Item source {{ material.itemSourceProvider || 'unknown' }} · Observed
+                {{ material.itemSourceObservedAt || 'unknown' }} · Retrieved
+                {{ material.itemRetrievedAt || 'unknown' }}
+              </small>
+              @if (material.effectiveFields['quantity']?.sourceValue !== null) {
+                <small
+                  >Source quantity: {{ material.effectiveFields['quantity']?.sourceValue }}</small
+                >
+              }
+              <small>
+                {{ material.effectiveFields['quantity']?.precedence }} ·
+                {{ material.effectiveFields['quantity']?.verificationStatus }}
+              </small>
               <app-source-attribution
                 [sources]="sourceNames(material.effectiveFields['quantity'])"
               />
@@ -79,9 +104,17 @@ import type { EffectiveReferenceField } from '../../core/api.service';
         @if (!reference.displayName && reference.sourceDisplayName) {
           <small>Source label is evidence only; no eligible effective label is available.</small>
         }
-        <small>{{ reference.verificationStatus }} · {{ reference.provenance }}</small>
         @for (field of referenceFieldEntries(reference.fields); track field.name) {
-          <app-source-attribution [sources]="sourceNames(field.value)" />
+          <div class="field-detail">
+            {{ field.name }}: {{ displayValue(field.value.effectiveValue) }} ({{
+              field.value.precedence
+            }}
+            · {{ field.value.verificationStatus }})
+            @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
+              <span>Source: {{ displayValue(field.value.sourceValue) }}</span>
+            }
+            <app-source-attribution [sources]="sourceNames(field.value)" />
+          </div>
         }
       </section>
     }
@@ -100,6 +133,14 @@ import type { EffectiveReferenceField } from '../../core/api.service';
         gap: 8px;
         margin: 10px 0;
       }
+      .field-detail {
+        border-top: 1px solid var(--border);
+        padding: 8px 0;
+      }
+      .field-detail span {
+        display: block;
+        color: var(--muted);
+      }
       .error {
         color: var(--danger, #f88);
       }
@@ -113,32 +154,9 @@ export class ProfessionsPage {
   readonly profession = signal('Mining');
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
-  readonly recipes = signal<
-    Array<{
-      id: string;
-      name: string;
-      learnedSkill: number | null;
-      outputQuantity: number | null;
-      outputItemName: string | null;
-      verificationStatus: string;
-      provenance: string;
-      effectiveName: string | null;
-      effectiveLearnedSkill: number | null;
-      effectiveOutputQuantity: number | null;
-      effectiveOutputItemName: string | null;
-      effectiveFields: Record<string, EffectiveReferenceField>;
-    }>
-  >([]);
+  readonly recipes = signal<ProfessionRecipe[]>([]);
   readonly selectedRecipe = signal<string | null>(null);
-  readonly materials = signal<
-    Array<{
-      itemId: number;
-      name: string;
-      quantity: number;
-      effectiveQuantity: number | null;
-      effectiveFields: Record<string, EffectiveReferenceField>;
-    }>
-  >([]);
+  readonly materials = signal<RecipeMaterial[]>([]);
   readonly referenceData = signal<
     Array<{
       subjectType: string;
@@ -149,8 +167,8 @@ export class ProfessionsPage {
       minimumSkill: number | null;
       rankCap: number | null;
       eligibilityStatus: string;
-      verificationStatus: string;
-      provenance: string;
+      verificationStatus: string | null;
+      provenance: string | null;
       fields: Record<string, EffectiveReferenceField>;
     }>
   >([]);
@@ -213,8 +231,20 @@ export class ProfessionsPage {
 
   sourceNames(field: EffectiveReferenceField | undefined): readonly DataSource[] {
     if (!field) return [];
-    return field.sources.some((source) => source.provider?.toUpperCase() === 'FOREVERDB')
+    return field.sources.some(
+      (source) =>
+        source.provider?.toUpperCase() === 'FOREVERDB' ||
+        source.provenance?.toUpperCase().includes('FOREVERDB'),
+    )
       ? ['foreverdb']
       : [];
+  }
+
+  providerSources(provider: string | null): readonly DataSource[] {
+    return provider?.toUpperCase() === 'FOREVERDB' ? ['foreverdb'] : [];
+  }
+
+  displayValue(value: unknown) {
+    return value === null || value === undefined || value === '' ? 'Unknown' : String(value);
   }
 }

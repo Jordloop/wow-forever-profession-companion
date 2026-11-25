@@ -37,6 +37,7 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
             SELECT r.canonical_id AS "id", r.profession, r.name,
                    r.learned_skill AS "learnedSkill", r.output_quantity AS "outputQuantity",
                    i.canonical_id AS "outputItemId", i.name AS "outputItemName",
+                   i.source_provider AS "outputItemSourceProvider",
                    r.verification_status AS "verificationStatus", r.provenance,
                    r.source_provider AS "sourceProvider",
                    r.source_observed_at AS "sourceObservedAt", r.retrieved_at AS "retrievedAt"
@@ -51,6 +52,9 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
         return jdbc.queryForList("""
             SELECT r.profession, r.canonical_id AS "recipeId",
                    i.canonical_id AS "itemId", i.name, rm.quantity,
+                   i.source_provider AS "itemSourceProvider",
+                   i.source_observed_at AS "itemSourceObservedAt",
+                   i.retrieved_at AS "itemRetrievedAt",
                    rm.verification_status AS "verificationStatus",
                    COALESCE(rm.provenance, r.provenance) AS provenance,
                    COALESCE(rm.source_provider, r.source_provider) AS "sourceProvider",
@@ -107,11 +111,13 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
     @Override
     public Optional<Item> findByCanonicalId(long canonicalId) {
         return jdbc.query("""
-            SELECT id, canonical_id, name FROM catalog_item WHERE canonical_id = ?
+            SELECT id, canonical_id, name, source_provider, source_observed_at, retrieved_at
+            FROM catalog_item WHERE canonical_id = ?
             """,
             rs -> rs.next()
                     ? Optional.of(new Item(rs.getLong("id"), rs.getLong("canonical_id"),
-                            rs.getString("name")))
+                            rs.getString("name"), rs.getString("source_provider"),
+                            instant(rs, "source_observed_at"), instant(rs, "retrieved_at")))
                     : Optional.empty(),
             canonicalId);
     }
@@ -131,14 +137,16 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
         String placeholders = placeholders(canonicalIds.size());
         Object[] args = canonicalIds.toArray();
         return jdbc.query("""
-            SELECT id, canonical_id, name FROM catalog_item
+            SELECT id, canonical_id, name, source_provider, source_observed_at, retrieved_at
+            FROM catalog_item
             WHERE canonical_id IN (""" + placeholders + ")",
             rs -> {
                 Map<Long, Item> result = new HashMap<>();
                 while (rs.next()) {
                     result.put(rs.getLong("canonical_id"),
                             new Item(rs.getLong("id"), rs.getLong("canonical_id"),
-                                    rs.getString("name")));
+                                    rs.getString("name"), rs.getString("source_provider"),
+                                    instant(rs, "source_observed_at"), instant(rs, "retrieved_at")));
                 }
                 return result;
             }, args);
@@ -152,14 +160,16 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
         String placeholders = placeholders(internalIds.size());
         Object[] args = internalIds.toArray();
         return jdbc.query("""
-            SELECT id, canonical_id, name FROM catalog_item
+            SELECT id, canonical_id, name, source_provider, source_observed_at, retrieved_at
+            FROM catalog_item
             WHERE id IN (""" + placeholders + ")",
             rs -> {
                 Map<Long, Item> result = new HashMap<>();
                 while (rs.next()) {
                     result.put(rs.getLong("id"),
                             new Item(rs.getLong("id"), rs.getLong("canonical_id"),
-                                    rs.getString("name")));
+                                    rs.getString("name"), rs.getString("source_provider"),
+                                    instant(rs, "source_observed_at"), instant(rs, "retrieved_at")));
                 }
                 return result;
             }, args);
@@ -201,5 +211,12 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
 
     private static String placeholders(int count) {
         return String.join(",", Collections.nCopies(count, "?"));
+    }
+
+    private static java.time.Instant instant(
+            java.sql.ResultSet resultSet, String column) throws java.sql.SQLException {
+        java.time.OffsetDateTime value =
+                resultSet.getObject(column, java.time.OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
     }
 }

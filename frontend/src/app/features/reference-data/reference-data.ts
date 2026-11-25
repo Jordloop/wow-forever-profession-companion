@@ -5,6 +5,8 @@ import { forkJoin, type Observable } from 'rxjs';
 import {
   ApiService,
   type EffectiveReferenceField,
+  type ProfessionRecipe,
+  type RecipeMaterial,
   type ReferenceCorrection,
 } from '../../core/api.service';
 import { workspaces } from '../../core/workspaces';
@@ -20,8 +22,8 @@ type ReferenceRow = {
   minimumSkill: number | null;
   rankCap: number | null;
   eligibilityStatus: string;
-  verificationStatus: string;
-  provenance: string;
+  verificationStatus: string | null;
+  provenance: string | null;
   fields: Record<string, EffectiveReferenceField>;
 };
 
@@ -37,7 +39,6 @@ type GatheringAssertion = {
   evidenceUrl: string | null;
   evidenceNote: string | null;
   confirmedAt: string | null;
-  promoted: boolean;
   provenance: string;
 };
 
@@ -50,18 +51,29 @@ type GatheringAssertion = {
       Review source reference values, manage manual corrections, and record gathering observations.
     </p>
 
-    @if (loading()) {
+    @if (!loaded() && loading()) {
       <section class="panel" role="status">Loading reference data…</section>
     }
     @if (error()) {
       <section class="panel error" role="alert">{{ error() }}</section>
+    }
+    @if (loading() && loaded()) {
+      <section class="panel" role="status">Refreshing reference data…</section>
     }
     @if (notice()) {
       <section class="panel notice" role="status">{{ notice() }}</section>
     }
 
     <section class="panel">
-      <h2>{{ editingCorrectionId() ? 'Update manual correction' : 'Add manual correction' }}</h2>
+      <h2>
+        {{
+          reviewingCorrectionId()
+            ? 'Resolve manual correction review'
+            : editingCorrectionId()
+              ? 'Update manual correction'
+              : 'Add manual correction'
+        }}
+      </h2>
       <p>
         Corrections are UNVERIFIED by default. User confirmation records your attestation; it is not
         independent or provider verification.
@@ -72,14 +84,24 @@ type GatheringAssertion = {
       <div class="form-grid">
         <label
           >Profession
-          <select [(ngModel)]="profession">
+          <select
+            [(ngModel)]="profession"
+            (ngModelChange)="onProfessionChange($event)"
+            [disabled]="saving() || !!editingCorrectionId()"
+          >
+            <option value="">Choose profession…</option>
             <option value="Mining">Mining</option>
             <option value="Herbalism">Herbalism</option>
           </select>
         </label>
         <label
           >Subject
-          <select [(ngModel)]="subjectType" (ngModelChange)="onSubjectTypeChange()">
+          <select
+            [(ngModel)]="subjectType"
+            (ngModelChange)="onSubjectTypeChange()"
+            [disabled]="saving() || !!editingCorrectionId()"
+          >
+            <option value="">Choose subject type…</option>
             <option value="training">Training</option>
             <option value="recipe">Recipe</option>
             <option value="recipe_material">Recipe material</option>
@@ -89,16 +111,24 @@ type GatheringAssertion = {
         @if (subjectType === 'recipe_material') {
           <label
             >Canonical recipe ID
-            <input [(ngModel)]="recipeContextId" autocomplete="off" />
+            <input
+              [(ngModel)]="recipeContextId"
+              autocomplete="off"
+              [disabled]="saving() || !!editingCorrectionId()"
+            />
           </label>
         }
         <label
           >{{ subjectKeyLabel() }}
-          <input [(ngModel)]="subjectKey" autocomplete="off" />
+          <input
+            [(ngModel)]="subjectKey"
+            autocomplete="off"
+            [disabled]="saving() || !!editingCorrectionId()"
+          />
         </label>
         <label
           >Field
-          <select [(ngModel)]="fieldName">
+          <select [(ngModel)]="fieldName" [disabled]="saving() || !!editingCorrectionId()">
             @for (field of supportedFields(); track field.value) {
               <option [value]="field.value">{{ field.label }}</option>
             }
@@ -113,7 +143,12 @@ type GatheringAssertion = {
               <option value="INELIGIBLE">INELIGIBLE</option>
             </select>
           } @else {
-            <input [(ngModel)]="correctedValue" inputmode="numeric" />
+            <input
+              [(ngModel)]="correctedValue"
+              [attr.inputmode]="
+                fieldName === 'name' || fieldName === 'displayName' ? null : 'numeric'
+              "
+            />
           }
         </label>
         <label
@@ -140,8 +175,10 @@ type GatheringAssertion = {
       </div>
       <div class="actions">
         <button (click)="saveCorrection()" [disabled]="saving()">Save correction</button>
-        @if (editingCorrectionId()) {
-          <button class="secondary" (click)="resetCorrectionForm()">Cancel edit</button>
+        @if (editingCorrectionId() || reviewingCorrectionId()) {
+          <button class="secondary" (click)="resetCorrectionForm()">
+            {{ reviewingCorrectionId() ? 'Cancel review' : 'Cancel edit' }}
+          </button>
         }
       </div>
     </section>
@@ -156,7 +193,7 @@ type GatheringAssertion = {
       <div class="form-grid">
         <label
           >Profession
-          <select [(ngModel)]="assertionProfession">
+          <select [(ngModel)]="assertionProfession" (ngModelChange)="onProfessionChange($event)">
             <option value="Mining">Mining</option>
             <option value="Herbalism">Herbalism</option>
           </select>
@@ -205,7 +242,7 @@ type GatheringAssertion = {
     </section>
 
     <h2>Effective reference values</h2>
-    @if (!loading() && referenceRows().length === 0) {
+    @if (loaded() && !error() && referenceRows().length === 0) {
       <section class="panel">
         <p>No provider or manual reference data is currently available.</p>
       </section>
@@ -241,6 +278,39 @@ type GatheringAssertion = {
             @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
               <div>Underlying source: {{ displayValue(field.value.sourceValue) }}</div>
             }
+            @for (source of field.value.sources; track sourceKey(source)) {
+              <div class="source-observation">
+                Source observation: {{ displayValue(source.value) }} ·
+                {{ source.provider || 'Unknown provider' }} ·
+                {{ source.eligible ? 'Eligible' : 'Not eligible' }}
+                · Observed {{ source.sourceObservedAt || 'unknown' }} · Retrieved
+                {{ source.retrievedAt || 'unknown' }}
+                @if (source.provenance) {
+                  · {{ source.provenance }}
+                }
+                <app-source-attribution [sources]="sourceNames([source])" />
+              </div>
+            }
+            @for (assertion of field.value.assertions; track assertionKey(assertion)) {
+              <div class="source-observation">
+                Manual assertion: {{ displayValue(assertion.value) }} ·
+                {{ assertion.verificationStatus }} · {{ assertion.evidenceKind || 'No evidence' }} ·
+                Confirmed {{ assertion.confirmedAt || 'not confirmed' }}
+                @if (assertion.provenance) {
+                  · {{ assertion.provenance }}
+                }
+                @if (assertion.evidenceUrl) {
+                  ·
+                  <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer"
+                    >Open evidence</a
+                  >
+                }
+                @if (assertion.evidenceNote) {
+                  · {{ assertion.evidenceNote }}
+                }
+                <app-source-attribution [sources]="evidenceSources(assertion.evidenceUrl)" />
+              </div>
+            }
             @if (field.value.correctionEvidenceUrl) {
               <a
                 [href]="field.value.correctionEvidenceUrl"
@@ -249,18 +319,173 @@ type GatheringAssertion = {
               >
                 Open correction evidence
               </a>
+              <app-source-attribution
+                [sources]="evidenceSources(field.value.correctionEvidenceUrl)"
+              />
             }
             @if (field.value.correctionEvidenceNote) {
               <div>{{ field.value.correctionEvidenceNote }}</div>
             }
-            <app-source-attribution [sources]="sourceNames(field.value.sources)" />
+            @if (canCorrect(reference, field.name)) {
+              <button
+                class="secondary"
+                (click)="beginCorrection(reference, field.name)"
+                [disabled]="saving()"
+              >
+                Correct this field
+              </button>
+            }
           </div>
         }
       </section>
     }
 
+    <h2>Recipe and material references</h2>
+    @if (loaded() && !error() && recipes().length === 0) {
+      <section class="panel"><p>No recipe reference data is currently available.</p></section>
+    }
+    @for (recipe of recipes(); track recipe.id) {
+      <section class="panel">
+        <strong>{{ recipe.name || 'Unknown recipe name' }}</strong>
+        <small>{{ recipe.profession }} · Recipe {{ recipe.id }}</small>
+        @if (recipe.outputItemName) {
+          <div>
+            Output item: {{ recipe.outputItemName }}
+            <app-source-attribution [sources]="providerSources(recipe.outputItemSourceProvider)" />
+          </div>
+          <small>
+            Item source {{ recipe.outputItemSourceProvider || 'unknown' }} · Observed
+            {{ recipe.outputItemSourceObservedAt || 'unknown' }} · Retrieved
+            {{ recipe.outputItemRetrievedAt || 'unknown' }}
+          </small>
+        }
+        @for (field of fieldEntries(recipe.effectiveFields); track field.name) {
+          <div class="field-detail">
+            <strong>{{ field.name }}:</strong>
+            Effective {{ displayValue(field.value.effectiveValue) }}
+            <span>({{ field.value.precedence }} · {{ field.value.verificationStatus }})</span>
+            @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
+              <div>Underlying source: {{ displayValue(field.value.sourceValue) }}</div>
+            }
+            @for (source of field.value.sources; track sourceKey(source)) {
+              <div class="source-observation">
+                Source observation: {{ displayValue(source.value) }} ·
+                {{ source.provider || 'Unknown provider' }} ·
+                {{ source.eligible ? 'Eligible' : 'Not eligible' }}
+                · Observed {{ source.sourceObservedAt || 'unknown' }} · Retrieved
+                {{ source.retrievedAt || 'unknown' }}
+                @if (source.provenance) {
+                  · {{ source.provenance }}
+                }
+                <app-source-attribution [sources]="sourceNames([source])" />
+              </div>
+            }
+            @if (field.value.correctionEvidenceUrl) {
+              <a
+                [href]="field.value.correctionEvidenceUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Open correction evidence</a
+              >
+              <app-source-attribution
+                [sources]="evidenceSources(field.value.correctionEvidenceUrl)"
+              />
+            }
+            @if (field.value.correctionEvidenceNote) {
+              <div>{{ field.value.correctionEvidenceNote }}</div>
+            }
+            @if (canCorrect(recipe, field.name)) {
+              <button
+                class="secondary"
+                (click)="beginRecipeCorrection(recipe, field.name)"
+                [disabled]="saving()"
+              >
+                Correct this field
+              </button>
+            }
+          </div>
+        }
+        <button class="secondary" (click)="selectRecipe(recipe)" [disabled]="loadingMaterials()">
+          {{
+            selectedRecipeId() === recipe.id ? 'Selected for material review' : 'Review materials'
+          }}
+        </button>
+      </section>
+    }
+    @if (loadingMaterials()) {
+      <section class="panel" role="status">Loading recipe materials…</section>
+    }
+    @if (
+      selectedRecipeId() &&
+      materialsForRecipeId() === selectedRecipeId() &&
+      !loadingMaterials() &&
+      materials().length === 0
+    ) {
+      <section class="panel"><p>No material references are recorded for this recipe.</p></section>
+    }
+    @if (materialsForRecipeId() === selectedRecipeId()) {
+      @for (material of materials(); track material.recipeId + ':' + material.itemId) {
+        <section class="panel">
+          <strong>{{ material.name }} ({{ material.itemId }})</strong>
+          <small>Recipe {{ material.recipeId }} · {{ material.profession }}</small>
+          <app-source-attribution [sources]="providerSources(material.itemSourceProvider)" />
+          <small>
+            Item source {{ material.itemSourceProvider || 'unknown' }} · Observed
+            {{ material.itemSourceObservedAt || 'unknown' }} · Retrieved
+            {{ material.itemRetrievedAt || 'unknown' }}
+          </small>
+          @for (field of fieldEntries(material.effectiveFields); track field.name) {
+            <div class="field-detail">
+              <strong>{{ field.name }}:</strong>
+              Effective {{ displayValue(field.value.effectiveValue) }}
+              <span>({{ field.value.precedence }} · {{ field.value.verificationStatus }})</span>
+              @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
+                <div>Underlying source: {{ displayValue(field.value.sourceValue) }}</div>
+              }
+              @for (source of field.value.sources; track sourceKey(source)) {
+                <div class="source-observation">
+                  Source observation: {{ displayValue(source.value) }} ·
+                  {{ source.provider || 'Unknown provider' }} ·
+                  {{ source.eligible ? 'Eligible' : 'Not eligible' }}
+                  · Observed {{ source.sourceObservedAt || 'unknown' }} · Retrieved
+                  {{ source.retrievedAt || 'unknown' }}
+                  @if (source.provenance) {
+                    · {{ source.provenance }}
+                  }
+                  <app-source-attribution [sources]="sourceNames([source])" />
+                </div>
+              }
+              @if (field.value.correctionEvidenceUrl) {
+                <a
+                  [href]="field.value.correctionEvidenceUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Open correction evidence</a
+                >
+                <app-source-attribution
+                  [sources]="evidenceSources(field.value.correctionEvidenceUrl)"
+                />
+              }
+              @if (field.value.correctionEvidenceNote) {
+                <div>{{ field.value.correctionEvidenceNote }}</div>
+              }
+              @if (canCorrect(material, field.name)) {
+                <button
+                  class="secondary"
+                  (click)="beginMaterialCorrection(material, field.name)"
+                  [disabled]="saving()"
+                >
+                  Correct this field
+                </button>
+              }
+            </div>
+          }
+        </section>
+      }
+    }
+
     <h2>Manual corrections and review items</h2>
-    @if (!loading() && corrections().length === 0) {
+    @if (loaded() && !error() && corrections().length === 0) {
       <section class="panel"><p>No manual corrections or legacy review items.</p></section>
     }
     @for (correction of corrections(); track correction.id) {
@@ -272,7 +497,8 @@ type GatheringAssertion = {
         <p>Value: {{ correction.correctedValue ?? 'Invalid or missing legacy value' }}</p>
         <small
           >{{ correction.state }} · {{ correction.precedence }} ·
-          {{ correction.verificationStatus }}</small
+          {{ correction.verificationStatus }} · Evidence:
+          {{ correction.evidenceKind || 'none recorded' }}</small
         >
         @if (correction.resolutionIssue) {
           <p role="alert">{{ correction.resolutionIssue }}</p>
@@ -284,6 +510,7 @@ type GatheringAssertion = {
           <a [href]="correction.evidenceUrl" target="_blank" rel="noopener noreferrer"
             >Open evidence</a
           >
+          <app-source-attribution [sources]="evidenceSources(correction.evidenceUrl)" />
         }
         @if (correction.evidenceNote) {
           <p>{{ correction.evidenceNote }}</p>
@@ -313,7 +540,7 @@ type GatheringAssertion = {
     }
 
     <h2>Gathering assertions</h2>
-    @if (!loading() && assertions().length === 0) {
+    @if (loaded() && !error() && assertions().length === 0) {
       <section class="panel"><p>No manual gathering assertions are recorded.</p></section>
     }
     @for (assertion of assertions(); track assertion.id) {
@@ -327,10 +554,11 @@ type GatheringAssertion = {
           Eligibility: {{ assertion.eligibilityStatus }} · Minimum skill:
           {{ assertion.minimumSkill ?? 'Unknown' }}
         </p>
-        <small
-          >{{ assertion.verificationStatus }} ·
-          {{ assertion.promoted ? 'Promoted' : 'Fallback only' }}</small
-        >
+        <small>{{ assertion.verificationStatus }} · Gap-filling reference</small>
+        <small>
+          Evidence: {{ assertion.evidenceKind || 'none recorded' }} · Confirmed:
+          {{ assertion.confirmedAt || 'not confirmed' }} · {{ assertion.provenance }}
+        </small>
         @if (assertion.verificationStatus === 'USER_CONFIRMED') {
           <p>User-confirmed; not independently or provider verified.</p>
         }
@@ -344,14 +572,16 @@ type GatheringAssertion = {
         }
         <app-source-attribution [sources]="assertionSources(assertion)" />
         <div class="actions">
+          <button
+            class="secondary"
+            (click)="beginAssertionCorrection(assertion, 'eligibilityStatus')"
+            [disabled]="saving()"
+          >
+            Correct eligibility
+          </button>
           @if (assertion.verificationStatus === 'UNVERIFIED') {
             <button class="secondary" (click)="confirmAssertion(assertion)" [disabled]="saving()">
               Confirm as user
-            </button>
-          }
-          @if (assertion.verificationStatus === 'USER_CONFIRMED') {
-            <button class="secondary" (click)="togglePromotion(assertion)" [disabled]="saving()">
-              {{ assertion.promoted ? 'Stop promotion' : 'Promote over known source' }}
             </button>
           }
           <button class="danger" (click)="removeAssertion(assertion)" [disabled]="saving()">
@@ -401,6 +631,11 @@ type GatheringAssertion = {
         border-top: 1px solid var(--border);
         padding: 8px 0;
       }
+      .source-observation {
+        margin: 6px 0;
+        padding-left: 8px;
+        border-left: 2px solid var(--border);
+      }
       .field-detail span,
       small {
         color: var(--muted);
@@ -425,12 +660,18 @@ export class ReferenceDataPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'reference-data')!;
   private readonly api = inject(ApiService);
   readonly loading = signal(false);
+  readonly loaded = signal(false);
   readonly saving = signal(false);
   readonly error = signal<string | null>(null);
   readonly notice = signal<string | null>(null);
   readonly referenceRows = signal<ReferenceRow[]>([]);
   readonly corrections = signal<ReferenceCorrection[]>([]);
   readonly assertions = signal<GatheringAssertion[]>([]);
+  readonly recipes = signal<ProfessionRecipe[]>([]);
+  readonly materials = signal<RecipeMaterial[]>([]);
+  readonly selectedRecipeId = signal<string | null>(null);
+  readonly materialsForRecipeId = signal<string | null>(null);
+  readonly loadingMaterials = signal(false);
 
   profession = 'Mining';
   subjectType = 'training';
@@ -498,24 +739,41 @@ export class ReferenceDataPage {
   }
 
   load() {
+    const hadLoaded = this.loaded();
     this.loading.set(true);
     this.error.set(null);
     forkJoin({
-      reference: this.api.professionReference(),
+      reference: this.api.professionReference(this.profession),
       corrections: this.api.corrections(),
-      assertions: this.api.gatheringAssertions(),
+      assertions: this.api.gatheringAssertions(this.profession),
+      recipes: this.api.recipes(this.profession),
     }).subscribe({
       next: (value) => {
         this.referenceRows.set(value.reference as ReferenceRow[]);
         this.corrections.set(value.corrections);
         this.assertions.set(value.assertions);
+        this.recipes.set(value.recipes);
+        this.loaded.set(true);
         this.loading.set(false);
       },
       error: () => {
         this.loading.set(false);
-        this.error.set('Reference data could not be loaded. Try again.');
+        this.error.set(
+          hadLoaded
+            ? 'Refresh failed. Showing the last successfully loaded reference data.'
+            : 'Reference data could not be loaded. Try again.',
+        );
       },
     });
+  }
+
+  onProfessionChange(profession: string) {
+    this.profession = profession;
+    this.assertionProfession = profession;
+    this.selectedRecipeId.set(null);
+    this.materialsForRecipeId.set(null);
+    this.materials.set([]);
+    this.load();
   }
 
   saveCorrection() {
@@ -536,8 +794,17 @@ export class ReferenceDataPage {
       evidenceUrl: this.evidenceUrl.trim(),
       evidenceNote: this.evidenceNote.trim(),
     };
-    if (!request.subjectKey || !request.fieldName || !request.correctedValue.trim()) {
-      this.error.set('Subject, field and a non-blank corrected value are required.');
+    if (
+      !request.profession ||
+      !this.supportedSubjectTypes().includes(request.subjectType) ||
+      !request.subjectKey ||
+      (request.subjectType === 'recipe_material' && !this.recipeContextId.trim()) ||
+      !request.fieldName ||
+      !request.correctedValue.trim()
+    ) {
+      this.error.set(
+        'Choose a profession, subject, complete identity, field and non-blank corrected value.',
+      );
       return;
     }
     this.saveWith(
@@ -593,7 +860,7 @@ export class ReferenceDataPage {
   editCorrection(correction: ReferenceCorrection) {
     this.editingCorrectionId.set(correction.id);
     this.reviewingCorrectionId.set(null);
-    this.profession = correction.profession ?? 'Mining';
+    this.profession = correction.profession ?? '';
     this.subjectType = correction.subjectType;
     this.contextKey = correction.contextKey;
     if (correction.subjectType === 'recipe_material') {
@@ -613,12 +880,15 @@ export class ReferenceDataPage {
   reviewCorrection(correction: ReferenceCorrection) {
     this.reviewingCorrectionId.set(correction.id);
     this.editingCorrectionId.set(null);
-    this.profession = correction.profession ?? 'Mining';
-    this.subjectType =
-      correction.subjectType === 'training' || correction.subjectType === 'recipe'
-        ? correction.subjectType
-        : 'recipe';
-    this.contextKey = '';
+    this.profession = correction.profession ?? '';
+    this.subjectType = this.supportedSubjectTypes().includes(correction.subjectType)
+      ? correction.subjectType
+      : '';
+    this.contextKey = correction.contextKey;
+    this.recipeContextId =
+      correction.subjectType === 'recipe_material'
+        ? this.recipeIdFromContext(correction.contextKey)
+        : '';
     this.subjectKey = correction.subjectKey;
     this.fieldName = correction.fieldName;
     if (!this.supportedFields().some((field) => field.value === this.fieldName)) {
@@ -651,16 +921,6 @@ export class ReferenceDataPage {
     );
   }
 
-  togglePromotion(assertion: GatheringAssertion) {
-    const promoted = !assertion.promoted;
-    this.saveWith(
-      this.api.promoteGatheringAssertion(assertion.id, promoted),
-      promoted
-        ? 'Assertion promoted over known source values.'
-        : 'Assertion returned to fallback precedence.',
-    );
-  }
-
   removeAssertion(assertion: GatheringAssertion) {
     this.saveWith(
       this.api.removeGatheringAssertion(assertion.id),
@@ -672,18 +932,162 @@ export class ReferenceDataPage {
     return Object.entries(fields).map(([name, value]) => ({ name, value }));
   }
 
+  sourceKey(source: EffectiveReferenceField['sources'][number]) {
+    return [
+      source.provider,
+      source.sourceObservedAt,
+      source.retrievedAt,
+      String(source.value),
+      source.provenance,
+    ].join('|');
+  }
+
+  assertionKey(assertion: EffectiveReferenceField['assertions'][number]) {
+    return [
+      assertion.evidenceKind,
+      assertion.confirmedAt,
+      assertion.value,
+      assertion.evidenceUrl,
+    ].join('|');
+  }
+
   displayValue(value: unknown) {
     return value === null || value === undefined || value === '' ? 'Unknown' : String(value);
   }
 
   sourceNames(sources: EffectiveReferenceField['sources']): readonly DataSource[] {
-    return sources.some((source) => source.provider?.toUpperCase() === 'FOREVERDB')
+    return sources.some(
+      (source) =>
+        source.provider?.toUpperCase() === 'FOREVERDB' ||
+        source.provenance?.toUpperCase().includes('FOREVERDB'),
+    )
       ? ['foreverdb']
       : [];
   }
 
+  providerSources(provider: string | null): readonly DataSource[] {
+    return provider?.toUpperCase() === 'FOREVERDB' ? ['foreverdb'] : [];
+  }
+
+  evidenceSources(url: string | null): readonly DataSource[] {
+    if (!url) return [];
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return host === 'foreverdb.net' || host.endsWith('.foreverdb.net') ? ['foreverdb'] : [];
+    } catch {
+      return [];
+    }
+  }
+
   assertionSources(assertion: GatheringAssertion): readonly DataSource[] {
-    return assertion.provenance.includes('FOREVERDB') ? ['foreverdb'] : [];
+    return assertion.provenance.toUpperCase().includes('FOREVERDB')
+      ? ['foreverdb']
+      : this.evidenceSources(assertion.evidenceUrl);
+  }
+
+  beginAssertionCorrection(assertion: GatheringAssertion, fieldName: string) {
+    this.editingCorrectionId.set(null);
+    this.reviewingCorrectionId.set(null);
+    this.profession = assertion.profession;
+    this.subjectType = 'gathering';
+    this.contextKey = 'activity:GATHERING';
+    this.recipeContextId = '';
+    this.subjectKey = String(assertion.subjectKey);
+    this.fieldName = fieldName;
+    this.correctedValue = '';
+    this.evidenceKind = '';
+    this.evidenceUrl = '';
+    this.evidenceNote = '';
+  }
+
+  canCorrect(record: ReferenceRow | ProfessionRecipe | RecipeMaterial, fieldName: string) {
+    if ('subjectType' in record) {
+      return this.supportedFieldsFor(record.subjectType).includes(fieldName);
+    }
+    if ('outputQuantity' in record) {
+      return ['name', 'learnedSkill', 'outputQuantity', 'outputItemId'].includes(fieldName);
+    }
+    return fieldName === 'quantity';
+  }
+
+  beginCorrection(reference: ReferenceRow, fieldName: string) {
+    this.editingCorrectionId.set(null);
+    this.reviewingCorrectionId.set(null);
+    this.profession = reference.profession;
+    this.subjectType = reference.subjectType;
+    this.contextKey = reference.contextKey;
+    this.recipeContextId =
+      reference.subjectType === 'recipe_material'
+        ? this.recipeIdFromContext(reference.contextKey)
+        : '';
+    this.subjectKey = reference.subjectKey;
+    this.fieldName = fieldName;
+    this.correctedValue = '';
+    this.evidenceKind = '';
+    this.evidenceUrl = '';
+    this.evidenceNote = '';
+  }
+
+  beginRecipeCorrection(recipe: ProfessionRecipe, fieldName: string) {
+    this.editingCorrectionId.set(null);
+    this.reviewingCorrectionId.set(null);
+    this.profession = recipe.profession;
+    this.subjectType = 'recipe';
+    this.contextKey = '';
+    this.recipeContextId = '';
+    this.subjectKey = recipe.id;
+    this.fieldName = fieldName;
+    this.correctedValue = '';
+    this.evidenceKind = '';
+    this.evidenceUrl = '';
+    this.evidenceNote = '';
+  }
+
+  beginMaterialCorrection(material: RecipeMaterial, fieldName: string) {
+    this.editingCorrectionId.set(null);
+    this.reviewingCorrectionId.set(null);
+    this.profession = material.profession;
+    this.subjectType = 'recipe_material';
+    this.contextKey = this.recipeMaterialContext(material.recipeId);
+    this.recipeContextId = material.recipeId;
+    this.subjectKey = String(material.itemId);
+    this.fieldName = fieldName;
+    this.correctedValue = '';
+    this.evidenceKind = '';
+    this.evidenceUrl = '';
+    this.evidenceNote = '';
+  }
+
+  selectRecipe(recipe: ProfessionRecipe) {
+    this.selectedRecipeId.set(recipe.id);
+    this.loadingMaterials.set(true);
+    this.error.set(null);
+    this.api.recipeMaterials(recipe.id).subscribe({
+      next: (materials) => {
+        this.materials.set(materials);
+        this.materialsForRecipeId.set(recipe.id);
+        this.loadingMaterials.set(false);
+      },
+      error: () => {
+        this.loadingMaterials.set(false);
+        this.error.set('Recipe materials could not be loaded. Try again.');
+      },
+    });
+  }
+
+  private supportedFieldsFor(subjectType: string) {
+    switch (subjectType) {
+      case 'training':
+        return ['displayName', 'minimumSkill', 'rankCap'];
+      case 'gathering':
+        return ['eligibilityStatus', 'minimumSkill'];
+      default:
+        return [];
+    }
+  }
+
+  private supportedSubjectTypes() {
+    return ['training', 'recipe', 'recipe_material', 'gathering'];
   }
 
   resetCorrectionForm() {

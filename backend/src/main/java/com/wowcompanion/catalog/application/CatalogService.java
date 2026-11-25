@@ -61,21 +61,27 @@ public class CatalogService implements CatalogPublication {
             ReferenceEffectiveRead.ResolvedSubject subject = resolved.get(recipeIdentity(record));
             Map<String, Object> result = new LinkedHashMap<>(record);
             result.put("effectiveFields", subject.fields());
-            result.put("effectiveName", effectiveValue(subject, "name"));
-            result.put("effectiveLearnedSkill", effectiveValue(subject, "learnedSkill"));
-            result.put("effectiveOutputQuantity", effectiveValue(subject, "outputQuantity"));
+            result.put("name", effectiveValue(subject, "name"));
+            result.put("learnedSkill", effectiveValue(subject, "learnedSkill"));
+            result.put("outputQuantity", effectiveValue(subject, "outputQuantity"));
             Object effectiveItemId = effectiveValue(subject, "outputItemId");
-            result.put("effectiveOutputItemId", effectiveItemId);
+            result.put("outputItemId", effectiveItemId);
             CatalogLookup.Item item = effectiveItemId instanceof Number number
                     ? outputItems.get(number.longValue()) : null;
-            result.put("effectiveOutputItemName", item == null ? null : item.name());
+            result.put("outputItemName", item == null ? null : item.name());
+            result.put("outputItemSourceProvider", item == null ? null : item.sourceProvider());
+            result.put("outputItemSourceObservedAt",
+                    item == null ? null : item.sourceObservedAt());
+            result.put("outputItemRetrievedAt", item == null ? null : item.retrievedAt());
+            result.put("verificationStatus", null);
+            result.put("provenance", null);
             effectiveRecipes.add(result);
         }
         effectiveRecipes.sort(Comparator
                 .comparing((Map<String, Object> record) ->
-                        numberValue(record.get("effectiveLearnedSkill")),
+                        numberValue(record.get("learnedSkill")),
                         Comparator.nullsFirst(Integer::compareTo))
-                .thenComparing(record -> stringValue(record.get("effectiveName")),
+                .thenComparing(record -> stringValue(record.get("name")),
                         Comparator.nullsFirst(String.CASE_INSENSITIVE_ORDER))
                 .thenComparing(record -> stringValue(record.get("id"))));
         return List.copyOf(effectiveRecipes);
@@ -95,7 +101,9 @@ public class CatalogService implements CatalogPublication {
             ReferenceEffectiveRead.ResolvedSubject subject = resolved.get(materialIdentity(record));
             Map<String, Object> result = new LinkedHashMap<>(record);
             result.put("effectiveFields", subject.fields());
-            result.put("effectiveQuantity", effectiveValue(subject, "quantity"));
+            result.put("quantity", effectiveValue(subject, "quantity"));
+            result.put("verificationStatus", null);
+            result.put("provenance", null);
             effectiveMaterials.add(result);
         }
         return List.copyOf(effectiveMaterials);
@@ -139,11 +147,8 @@ public class CatalogService implements CatalogPublication {
         Instant observed = instantValue(record.get("sourceObservedAt"));
         Instant retrieved = instantValue(record.get("retrievedAt"));
         String status = stringValue(record.get("verificationStatus"));
-        boolean eligible = "FOREVERDB".equals(provider)
-                && provenance != null && !provenance.isBlank()
-                && observed != null && retrieved != null;
         ReferenceEffectiveRead.SourceValue source = new ReferenceEffectiveRead.SourceValue(
-                null, provider, provenance, observed, retrieved, status, eligible);
+                null, provider, provenance, observed, retrieved, status, "PROVIDER");
         Map<String, List<ReferenceEffectiveRead.SourceValue>> fields = Map.of(
                 "name", List.of(withValue(source, record.get("name"))),
                 "learnedSkill", List.of(withValue(source, record.get("learnedSkill"))),
@@ -157,12 +162,9 @@ public class CatalogService implements CatalogPublication {
         String provenance = stringValue(record.get("provenance"));
         Instant observed = instantValue(record.get("sourceObservedAt"));
         Instant retrieved = instantValue(record.get("retrievedAt"));
-        boolean eligible = "FOREVERDB".equals(provider)
-                && provenance != null && !provenance.isBlank()
-                && observed != null && retrieved != null;
         ReferenceEffectiveRead.SourceValue source = new ReferenceEffectiveRead.SourceValue(
                 record.get("quantity"), provider, provenance, observed, retrieved,
-                stringValue(record.get("verificationStatus")), eligible);
+                stringValue(record.get("verificationStatus")), "PROVIDER");
         return new ReferenceEffectiveRead.Subject(
                 materialIdentity(record),
                 Map.of("quantity", List.of(source)));
@@ -186,7 +188,7 @@ public class CatalogService implements CatalogPublication {
             ReferenceEffectiveRead.SourceValue source, Object value) {
         return new ReferenceEffectiveRead.SourceValue(
                 value, source.provider(), source.provenance(), source.sourceObservedAt(),
-                source.retrievedAt(), source.verificationStatus(), source.eligible());
+                source.retrievedAt(), source.verificationStatus(), source.sourceKind());
     }
 
     private static Object effectiveValue(

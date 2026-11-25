@@ -10,6 +10,8 @@ describe('ReferenceDataPage', () => {
     professionReference: ReturnType<typeof vi.fn>;
     corrections: ReturnType<typeof vi.fn>;
     gatheringAssertions: ReturnType<typeof vi.fn>;
+    recipes: ReturnType<typeof vi.fn>;
+    recipeMaterials: ReturnType<typeof vi.fn>;
     saveCorrection: ReturnType<typeof vi.fn>;
     updateCorrection: ReturnType<typeof vi.fn>;
     resolveCorrection: ReturnType<typeof vi.fn>;
@@ -17,7 +19,6 @@ describe('ReferenceDataPage', () => {
     removeCorrection: ReturnType<typeof vi.fn>;
     saveGatheringAssertion: ReturnType<typeof vi.fn>;
     confirmGatheringAssertion: ReturnType<typeof vi.fn>;
-    promoteGatheringAssertion: ReturnType<typeof vi.fn>;
     removeGatheringAssertion: ReturnType<typeof vi.fn>;
   };
 
@@ -26,6 +27,8 @@ describe('ReferenceDataPage', () => {
       professionReference: vi.fn(() => of([])),
       corrections: vi.fn(() => of([])),
       gatheringAssertions: vi.fn(() => of([])),
+      recipes: vi.fn(() => of([])),
+      recipeMaterials: vi.fn(() => of([])),
       saveCorrection: vi.fn(() => of({})),
       updateCorrection: vi.fn(() => of({})),
       resolveCorrection: vi.fn(() => of({})),
@@ -33,7 +36,6 @@ describe('ReferenceDataPage', () => {
       removeCorrection: vi.fn(() => of({})),
       saveGatheringAssertion: vi.fn(() => of({})),
       confirmGatheringAssertion: vi.fn(() => of({})),
-      promoteGatheringAssertion: vi.fn(() => of({})),
       removeGatheringAssertion: vi.fn(() => of({})),
     };
     await TestBed.configureTestingModule({
@@ -46,7 +48,7 @@ describe('ReferenceDataPage', () => {
     fixture.detectChanges();
   });
 
-  it('distinguishes an empty reference workspace from a failed load', () => {
+  it('distinguishes successful empty data from refresh failure without clearing prior state', () => {
     expect(fixture.nativeElement.textContent).toContain(
       'No provider or manual reference data is currently available.',
     );
@@ -54,7 +56,26 @@ describe('ReferenceDataPage', () => {
     fixture.componentInstance.load();
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain(
+      'Refresh failed. Showing the last successfully loaded reference data.',
+    );
+    expect(fixture.nativeElement.textContent).not.toContain(
+      'No provider or manual reference data is currently available.',
+    );
+    expect(fixture.componentInstance.loaded()).toBe(true);
+  });
+
+  it('does not show empty success states after an initial load failure', async () => {
+    api.professionReference.mockReturnValue(throwError(() => new Error('unavailable')));
+    const failedFixture = TestBed.createComponent(ReferenceDataPage);
+    failedFixture.detectChanges();
+    await failedFixture.whenStable();
+    failedFixture.detectChanges();
+
+    expect(failedFixture.nativeElement.textContent).toContain(
       'Reference data could not be loaded. Try again.',
+    );
+    expect(failedFixture.nativeElement.textContent).not.toContain(
+      'No provider or manual reference data is currently available.',
     );
   });
 
@@ -106,6 +127,15 @@ describe('ReferenceDataPage', () => {
                   verificationStatus: 'UNVERIFIED',
                   eligible: true,
                 },
+                {
+                  value: 2,
+                  provider: 'FOREVERDB',
+                  provenance: 'Conflicting legacy observation',
+                  sourceObservedAt: null,
+                  retrievedAt: null,
+                  verificationStatus: 'UNVERIFIED',
+                  eligible: false,
+                },
               ],
               effectiveValue: 1,
               precedence: 'PRIMARY_SOURCE',
@@ -124,6 +154,27 @@ describe('ReferenceDataPage', () => {
         },
       ]),
     );
+    api.corrections.mockReturnValue(
+      of([
+        {
+          id: 8,
+          profession: 'Mining',
+          subjectType: 'training',
+          contextKey: '',
+          subjectKey: 'apprentice',
+          fieldName: 'minimumSkill',
+          correctedValue: '2',
+          evidenceKind: 'EXTERNAL_REFERENCE',
+          evidenceUrl: 'https://foreverdb.net/reference',
+          evidenceNote: null,
+          precedence: 'MANUAL',
+          state: 'ACTIVE',
+          resolutionIssue: null,
+          verificationStatus: 'UNVERIFIED',
+          confirmedAt: null,
+        },
+      ]),
+    );
     fixture.componentInstance.load();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -132,5 +183,86 @@ describe('ReferenceDataPage', () => {
       'app-source-attribution a[href="https://foreverdb.net"]',
     ) as HTMLAnchorElement | null;
     expect(link?.textContent).toBe('ForeverDB.net');
+    expect(fixture.nativeElement.textContent).toContain('Conflicting legacy observation');
+    expect(fixture.nativeElement.textContent).toContain('Source observation: 2');
+    expect(fixture.nativeElement.textContent).toContain('Open evidence');
+    expect(
+      fixture.nativeElement.querySelectorAll(
+        'app-source-attribution a[href="https://foreverdb.net"]',
+      ).length,
+    ).toBeGreaterThan(1);
+    const buttons = fixture.nativeElement.querySelectorAll(
+      'button',
+    ) as NodeListOf<HTMLButtonElement>;
+    const correctionButton = Array.from(buttons).find((button) =>
+      button.textContent?.includes('Correct this field'),
+    );
+    correctionButton?.click();
+    expect(fixture.componentInstance.subjectKey).toBe('apprentice');
+    expect(fixture.componentInstance.fieldName).toBe('minimumSkill');
+  });
+
+  it('selects a recipe and loads its materials for contextual correction', async () => {
+    const recipe = {
+      id: 'MINING_RECIPE',
+      profession: 'Mining',
+      name: 'Copper Smelting',
+      learnedSkill: 1,
+      outputQuantity: 1,
+      outputItemId: 2840,
+      outputItemName: 'Copper Bar',
+      outputItemSourceProvider: 'FOREVERDB',
+      outputItemSourceObservedAt: null,
+      outputItemRetrievedAt: null,
+      verificationStatus: null,
+      provenance: null,
+      effectiveFields: {},
+    };
+    api.recipes.mockReturnValue(of([recipe]));
+    api.recipeMaterials.mockReturnValue(
+      of([
+        {
+          recipeId: 'MINING_RECIPE',
+          profession: 'Mining',
+          itemId: 2770,
+          name: 'Copper Ore',
+          quantity: 1,
+          itemSourceProvider: 'FOREVERDB',
+          itemSourceObservedAt: null,
+          itemRetrievedAt: null,
+          verificationStatus: null,
+          provenance: null,
+          effectiveFields: {},
+        },
+      ]),
+    );
+    fixture.componentInstance.load();
+    await fixture.whenStable();
+    fixture.componentInstance.beginRecipeCorrection(recipe, 'name');
+    expect(fixture.componentInstance.subjectType).toBe('recipe');
+    expect(fixture.componentInstance.subjectKey).toBe('MINING_RECIPE');
+    expect(fixture.componentInstance.fieldName).toBe('name');
+
+    fixture.componentInstance.selectRecipe(recipe);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.recipeMaterials).toHaveBeenCalledWith('MINING_RECIPE');
+    expect(fixture.nativeElement.textContent).toContain('Copper Ore');
+    expect(fixture.nativeElement.textContent).toContain('ForeverDB.net');
+  });
+
+  it('preserves correction drafts when a save fails', () => {
+    api.saveCorrection.mockReturnValue(throwError(() => new Error('rejected')));
+    fixture.componentInstance.subjectKey = 'apprentice';
+    fixture.componentInstance.correctedValue = '35';
+    fixture.componentInstance.evidenceNote = 'Observed in game';
+
+    fixture.componentInstance.saveCorrection();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.subjectKey).toBe('apprentice');
+    expect(fixture.componentInstance.correctedValue).toBe('35');
+    expect(fixture.componentInstance.evidenceNote).toBe('Observed in game');
+    expect(fixture.nativeElement.textContent).toContain('could not be saved');
   });
 });

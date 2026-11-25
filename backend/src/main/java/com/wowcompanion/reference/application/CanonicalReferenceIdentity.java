@@ -38,6 +38,13 @@ public final class CanonicalReferenceIdentity {
         return recipeId;
     }
 
+    public static String serialize(ReferenceEffectiveRead.Identity identity) {
+        return component(identity.profession())
+                + component(identity.subjectType())
+                + component(identity.contextKey())
+                + component(identity.subjectKey());
+    }
+
     public static String requireProfession(String profession) {
         if (!"Mining".equals(profession) && !"Herbalism".equals(profession)) {
             throw new InvalidRequestException(
@@ -56,5 +63,9 @@ public final class CanonicalReferenceIdentity {
     private static InvalidRequestException invalidIdentity() {
         return new InvalidRequestException(
                 "REFERENCE_IDENTITY_INVALID", "The reference subject identity is invalid.");
+    }
+
+    private static String component(String value) {
+        return value.length() + ":" + value;
     }
 }

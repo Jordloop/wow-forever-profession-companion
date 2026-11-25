@@ -33,9 +33,8 @@ class ReferenceCorrectionMigrationTest {
         Flyway.configure().dataSource(dataSource).load().migrate();
         jdbc.update("""
                 INSERT INTO manual_gathering_assertion
-                    (profession, item_id, evidence_kind, evidence_note)
-                SELECT 'Mining', id, 'MANUAL_NOTE', 'Observed in game'
-                FROM catalog_item WHERE canonical_id = 3000000000
+                    (profession, canonical_item_id, evidence_kind, evidence_note)
+                VALUES ('Mining', 3000000000, 'MANUAL_NOTE', 'Observed in game')
                 """);
 
         assertCorrection(jdbc, "training", "unique-training", "displayName",
@@ -48,18 +47,27 @@ class ReferenceCorrectionMigrationTest {
                 "NEEDS_REVIEW", null, "0");
         assertCorrection(jdbc, "training", "missing-training", "rankCap",
                 "NEEDS_REVIEW", null, "100");
+        assertCorrection(jdbc, "training", "crossed-training", "minimumSkill",
+                "NEEDS_REVIEW", "Mining", "180");
+        assertCorrection(jdbc, "training", "crossed-training", "rankCap",
+                "NEEDS_REVIEW", "Mining", "170");
+        assertCorrection(jdbc, "training", "source-bounds", "rankCap",
+                "NEEDS_REVIEW", "Mining", "20");
         assertCorrection(jdbc, "recipe", "UNIQUE_RECIPE", "unknownField",
                 "NEEDS_REVIEW", null, "legacy");
         assertCorrection(jdbc, "recipe", "OVERSIZED_RECIPE", "outputItemId",
                 "NEEDS_REVIEW", null, "9223372036854775808");
-        assertEquals(7L, jdbc.queryForObject(
+        assertEquals(10L, jdbc.queryForObject(
                 "SELECT count(*) FROM reference_correction", Long.class));
-        assertEquals(1L, jdbc.queryForObject("""
+        assertEquals(2L, jdbc.queryForObject("""
                 SELECT count(*) FROM profession_reference_source
                 WHERE context_key = '' AND eligibility_status IS NULL
                 """, Long.class));
         assertEquals(1L, jdbc.queryForObject("""
                 SELECT count(*) FROM manual_gathering_assertion
+                """, Long.class));
+        assertEquals(3000000000L, jdbc.queryForObject("""
+                SELECT canonical_item_id FROM manual_gathering_assertion
                 """, Long.class));
         assertEquals("UNKNOWN", jdbc.queryForObject("""
                 SELECT eligibility_status FROM manual_gathering_assertion
@@ -88,6 +96,15 @@ class ReferenceCorrectionMigrationTest {
                         'UNVERIFIED', 'Manual')
                 """);
         jdbc.update("""
+                INSERT INTO profession_reference
+                    (profession, subject_type, subject_key, display_name,
+                     verification_status, provenance)
+                VALUES ('Mining', 'training', 'crossed-training', 'Crossed training',
+                        'UNVERIFIED', 'Manual'),
+                       ('Mining', 'training', 'source-bounds', 'Source bounds',
+                        'UNVERIFIED', 'Manual')
+                """);
+        jdbc.update("""
                 INSERT INTO profession_recipe
                     (canonical_id, profession, name, output_item_id, verification_status, provenance)
                 SELECT 'UNIQUE_RECIPE', 'Mining', 'Recipe', id, 'UNVERIFIED', 'Manual'
@@ -104,14 +121,20 @@ class ReferenceCorrectionMigrationTest {
         addCorrection(jdbc, "training", "ambiguous-training", "minimumSkill", "80");
         addCorrection(jdbc, "recipe", "UNIQUE_RECIPE", "outputQuantity", "0");
         addCorrection(jdbc, "training", "missing-training", "rankCap", "100");
+        addCorrection(jdbc, "training", "crossed-training", "minimumSkill", "180");
+        addCorrection(jdbc, "training", "crossed-training", "rankCap", "170");
+        addCorrection(jdbc, "training", "source-bounds", "rankCap", "20");
         addCorrection(jdbc, "recipe", "UNIQUE_RECIPE", "unknownField", "legacy");
         addCorrection(jdbc, "recipe", "OVERSIZED_RECIPE", "outputItemId", "9223372036854775808");
         jdbc.update("""
                 INSERT INTO profession_reference_source
                     (provider, profession, subject_type, subject_key, display_name,
-                     verification_status, provenance, source_observed_at, retrieved_at)
+                     minimum_skill, rank_cap, verification_status, provenance,
+                     source_observed_at, retrieved_at)
                 VALUES ('FOREVERDB', 'Mining', 'training', 'source-training', 'Source training',
-                        'UNVERIFIED', 'ForeverDB attribution', NOW(), NOW())
+                        NULL, NULL, 'UNVERIFIED', 'ForeverDB attribution', NOW(), NOW()),
+                       ('FOREVERDB', 'Mining', 'training', 'source-bounds', 'Source bounds',
+                        25, 75, 'UNVERIFIED', 'ForeverDB source bounds', NOW(), NOW())
                 """);
         jdbc.update("""
                 INSERT INTO sync_execution

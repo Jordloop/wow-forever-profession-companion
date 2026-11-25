@@ -14,6 +14,7 @@ describe('ProfessionsPage effective reference consumption', () => {
 
   const providerField = (value: unknown): EffectiveReferenceField => ({
     sourceValue: value,
+    assertions: [],
     sources: [
       {
         value,
@@ -46,20 +47,21 @@ describe('ProfessionsPage effective reference consumption', () => {
           {
             id: 'RECIPE_1',
             profession: 'Mining',
-            name: 'Source recipe name',
-            learnedSkill: 20,
-            outputQuantity: 1,
+            name: 'Corrected recipe name',
+            learnedSkill: 25,
+            outputQuantity: 2,
             outputItemId: 2840,
             outputItemName: 'Copper Bar',
+            outputItemSourceProvider: 'FOREVERDB',
+            outputItemSourceObservedAt: null,
+            outputItemRetrievedAt: null,
             verificationStatus: 'UNVERIFIED',
             provenance: 'ForeverDB recipe reference',
-            effectiveName: 'Corrected recipe name',
-            effectiveLearnedSkill: 25,
-            effectiveOutputQuantity: 2,
-            effectiveOutputItemId: 2840,
-            effectiveOutputItemName: 'Copper Bar',
             effectiveFields: {
-              name: providerField('Corrected recipe name'),
+              name: {
+                ...providerField('Corrected recipe name'),
+                sourceValue: 'Source recipe name',
+              },
               learnedSkill: providerField(25),
               outputQuantity: providerField(2),
               outputItemId: providerField(2840),
@@ -73,9 +75,13 @@ describe('ProfessionsPage effective reference consumption', () => {
           {
             itemId: 2770,
             name: 'Copper Ore',
-            quantity: 3,
-            effectiveQuantity: 8,
-            effectiveFields: { quantity: providerField(8) },
+            itemSourceProvider: 'FOREVERDB',
+            itemSourceObservedAt: null,
+            itemRetrievedAt: null,
+            quantity: 8,
+            effectiveFields: {
+              quantity: { ...providerField(8), sourceValue: 3 },
+            },
           },
         ]),
       ),

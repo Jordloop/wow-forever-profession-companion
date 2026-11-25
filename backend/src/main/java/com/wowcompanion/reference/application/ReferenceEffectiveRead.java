@@ -14,19 +14,57 @@ public interface ReferenceEffectiveRead {
             Instant sourceObservedAt,
             Instant retrievedAt,
             String verificationStatus,
-            boolean eligible) {}
+            String sourceKind,
+            boolean eligible) {
+        public SourceValue(
+                Object value,
+                String provider,
+                String provenance,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                String verificationStatus,
+                String sourceKind) {
+            this(value, provider, provenance, sourceObservedAt, retrievedAt,
+                    verificationStatus, sourceKind, false);
+        }
 
-    record Subject(Identity identity, Map<String, List<SourceValue>> fields) {
+        public SourceValue {
+            eligible = ReferenceSourcePolicy.isEligible(
+                    provider, provenance, sourceObservedAt, retrievedAt);
+        }
+    }
+
+    record ManualAssertionValue(
+            Object value,
+            String verificationStatus,
+            String evidenceKind,
+            String evidenceUrl,
+            String evidenceNote,
+            Instant confirmedAt,
+            String provenance) {}
+
+    record Subject(
+            Identity identity,
+            Map<String, List<SourceValue>> fields,
+            Map<String, List<ManualAssertionValue>> assertions) {
         public Subject {
             fields = fields.entrySet().stream().collect(
                     java.util.stream.Collectors.toUnmodifiableMap(
                             Map.Entry::getKey, entry -> List.copyOf(entry.getValue())));
+            assertions = assertions.entrySet().stream().collect(
+                    java.util.stream.Collectors.toUnmodifiableMap(
+                            Map.Entry::getKey, entry -> List.copyOf(entry.getValue())));
+        }
+
+        public Subject(Identity identity, Map<String, List<SourceValue>> fields) {
+            this(identity, fields, Map.of());
         }
     }
 
     record FieldValue(
             Object sourceValue,
             List<SourceValue> sources,
+            List<ManualAssertionValue> assertions,
             Object effectiveValue,
             String precedence,
             String verificationStatus,
@@ -38,7 +76,12 @@ public interface ReferenceEffectiveRead {
             String correctionEvidenceKind,
             String correctionEvidenceUrl,
             String correctionEvidenceNote,
-            boolean unresolved) {}
+            boolean unresolved) {
+        public FieldValue {
+            sources = List.copyOf(sources);
+            assertions = List.copyOf(assertions);
+        }
+    }
 
     record ResolvedSubject(Identity identity, Map<String, FieldValue> fields) {
         public ResolvedSubject {

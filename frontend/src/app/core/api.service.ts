@@ -20,6 +20,15 @@ export interface EffectiveReferenceField {
     verificationStatus: string | null;
     eligible: boolean;
   }>;
+  assertions: Array<{
+    value: unknown;
+    verificationStatus: string;
+    evidenceKind: string | null;
+    evidenceUrl: string | null;
+    evidenceNote: string | null;
+    confirmedAt: string | null;
+    provenance: string | null;
+  }>;
   effectiveValue: unknown;
   precedence: string;
   verificationStatus: string;
@@ -32,6 +41,36 @@ export interface EffectiveReferenceField {
   correctionEvidenceUrl: string | null;
   correctionEvidenceNote: string | null;
   unresolved: boolean;
+}
+
+export interface ProfessionRecipe {
+  id: string;
+  profession: string;
+  name: string | null;
+  learnedSkill: number | null;
+  outputQuantity: number | null;
+  outputItemId: number | null;
+  outputItemName: string | null;
+  outputItemSourceProvider: string | null;
+  outputItemSourceObservedAt: string | null;
+  outputItemRetrievedAt: string | null;
+  verificationStatus: string | null;
+  provenance: string | null;
+  effectiveFields: Record<string, EffectiveReferenceField>;
+}
+
+export interface RecipeMaterial {
+  recipeId: string;
+  profession: string;
+  itemId: number;
+  name: string;
+  itemSourceProvider: string | null;
+  itemSourceObservedAt: string | null;
+  itemRetrievedAt: string | null;
+  quantity: number | null;
+  verificationStatus: string | null;
+  provenance: string | null;
+  effectiveFields: Record<string, EffectiveReferenceField>;
 }
 
 export interface ReferenceCorrection {
@@ -327,38 +366,15 @@ export class ApiService {
   }
 
   recipes(profession = '') {
-    return this.http.get<
-      Array<{
-        id: string;
-        profession: string;
-        name: string;
-        learnedSkill: number | null;
-        outputQuantity: number | null;
-        outputItemId: number | null;
-        outputItemName: string | null;
-        verificationStatus: string;
-        provenance: string;
-        sourceProvider: string | null;
-        effectiveName: string | null;
-        effectiveLearnedSkill: number | null;
-        effectiveOutputQuantity: number | null;
-        effectiveOutputItemId: number | null;
-        effectiveOutputItemName: string | null;
-        effectiveFields: Record<string, EffectiveReferenceField>;
-      }>
-    >(`/api/v1/catalog/recipes?profession=${encodeURIComponent(profession)}`);
+    return this.http.get<ProfessionRecipe[]>(
+      `/api/v1/catalog/recipes?profession=${encodeURIComponent(profession)}`,
+    );
   }
 
   recipeMaterials(recipeId: string) {
-    return this.http.get<
-      Array<{
-        itemId: number;
-        name: string;
-        quantity: number;
-        effectiveQuantity: number | null;
-        effectiveFields: Record<string, EffectiveReferenceField>;
-      }>
-    >(`/api/v1/catalog/recipes/${recipeId}/materials`);
+    return this.http.get<RecipeMaterial[]>(
+      `/api/v1/catalog/recipes/${encodeURIComponent(recipeId)}/materials`,
+    );
   }
 
   professionReference(profession = '') {
@@ -373,8 +389,8 @@ export class ApiService {
         minimumSkill: number | null;
         rankCap: number | null;
         eligibilityStatus: string;
-        verificationStatus: string;
-        provenance: string;
+        verificationStatus: string | null;
+        provenance: string | null;
         fields: Record<string, EffectiveReferenceField>;
       }>
     >(`/api/v1/reference/professions?profession=${encodeURIComponent(profession)}`);
@@ -454,7 +470,6 @@ export class ApiService {
         evidenceUrl: string | null;
         evidenceNote: string | null;
         confirmedAt: string | null;
-        promoted: boolean;
         provenance: string;
       }>
     >(`/api/v1/reference/gathering-assertions?profession=${encodeURIComponent(profession)}`);
@@ -474,10 +489,6 @@ export class ApiService {
 
   confirmGatheringAssertion(id: number) {
     return this.http.put(`/api/v1/reference/gathering-assertions/${id}/confirm`, {});
-  }
-
-  promoteGatheringAssertion(id: number, promoted: boolean) {
-    return this.http.put(`/api/v1/reference/gathering-assertions/${id}/promotion`, { promoted });
   }
 
   removeGatheringAssertion(id: number) {

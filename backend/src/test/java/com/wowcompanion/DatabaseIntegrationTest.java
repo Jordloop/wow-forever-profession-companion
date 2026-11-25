@@ -813,8 +813,10 @@ class DatabaseIntegrationTest {
 
         HttpResponse<String> sourceRecipes = get("/api/v1/catalog/recipes?profession=Mining");
         assertEquals(200, sourceRecipes.statusCode());
-        assertTrue(sourceRecipes.body().contains("\"effectiveName\":\"Source Recipe\""));
-        assertTrue(sourceRecipes.body().contains("\"effectiveLearnedSkill\":20"));
+        assertTrue(sourceRecipes.body().contains("\"name\":\"Source Recipe\""));
+        assertTrue(sourceRecipes.body().contains("\"name\":\"A Source Recipe\""));
+        assertTrue(sourceRecipes.body().contains("\"learnedSkill\":20"));
+        assertTrue(sourceRecipes.body().contains("\"outputItemSourceProvider\":\"FOREVERDB\""));
 
         HttpRequest recipeCorrection = authorizedJsonRequest(
                 "/api/v1/reference/corrections", origin, csrf)
@@ -830,9 +832,11 @@ class DatabaseIntegrationTest {
         long recipeCorrectionId = responseId(savedRecipeCorrection.body());
 
         HttpResponse<String> correctedRecipes = get("/api/v1/catalog/recipes?profession=Mining");
-        assertTrue(correctedRecipes.body().contains("\"effectiveName\":\"Corrected Recipe\""));
-        assertTrue(correctedRecipes.body().contains("\"name\":\"Source Recipe\""));
+        assertTrue(correctedRecipes.body().contains("\"name\":\"Corrected Recipe\""));
+        assertTrue(correctedRecipes.body().contains("\"sourceValue\":\"Source Recipe\""));
         assertTrue(correctedRecipes.body().contains("\"precedence\":\"MANUAL\""));
+        assertTrue(correctedRecipes.body().indexOf("\"name\":\"A Source Recipe\"")
+                < correctedRecipes.body().indexOf("\"name\":\"Corrected Recipe\""));
 
         HttpRequest confirmRecipe = authorizedJsonRequest(
                 "/api/v1/reference/corrections/" + recipeCorrectionId + "/confirm", origin, csrf)
@@ -842,6 +846,25 @@ class DatabaseIntegrationTest {
                 confirmRecipe, HttpResponse.BodyHandlers.ofString()).statusCode());
         assertTrue(get("/api/v1/reference/corrections").body()
                 .contains("\"verificationStatus\":\"USER_CONFIRMED\""));
+
+        HttpRequest confirmedStatusUpdate = authorizedJsonRequest(
+                "/api/v1/reference/corrections/" + recipeCorrectionId, origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"correctedValue":"Rejected status","verificationStatus":"USER_CONFIRMED"}
+                    """))
+                .build();
+        assertEquals(400, httpClient.send(
+                confirmedStatusUpdate, HttpResponse.BodyHandlers.ofString()).statusCode());
+        HttpRequest confirmedStatusResolution = authorizedJsonRequest(
+                "/api/v1/reference/corrections/" + recipeCorrectionId + "/resolve", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"profession":"Mining","subjectType":"recipe","subjectKey":"CP06_RECIPE",
+                     "fieldName":"name","correctedValue":"Rejected status",
+                     "verificationStatus":"USER_CONFIRMED"}
+                    """))
+                .build();
+        assertEquals(400, httpClient.send(
+                confirmedStatusResolution, HttpResponse.BodyHandlers.ofString()).statusCode());
 
         HttpRequest updateRecipe = authorizedJsonRequest(
                 "/api/v1/reference/corrections", origin, csrf)
@@ -864,7 +887,7 @@ class DatabaseIntegrationTest {
         assertEquals(200, httpClient.send(
                 removeRecipe, HttpResponse.BodyHandlers.ofString()).statusCode());
         assertTrue(get("/api/v1/catalog/recipes?profession=Mining").body()
-                .contains("\"effectiveName\":\"Source Recipe\""));
+                .contains("\"name\":\"Source Recipe\""));
 
         HttpRequest missingGatheringAssertion = authorizedJsonRequest(
                 "/api/v1/reference/gathering-assertions", origin, csrf)
@@ -877,8 +900,24 @@ class DatabaseIntegrationTest {
         HttpResponse<String> missingAssertion = httpClient.send(
                 missingGatheringAssertion, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, missingAssertion.statusCode());
+        long missingAssertionId = responseId(missingAssertion.body());
         assertTrue(get("/api/v1/reference/professions?profession=Mining").body()
-                .contains("\"subjectKey\":\"990000001\""));
+                .contains("\"eligibilityStatus\":\"UNKNOWN\""));
+        HttpRequest confirmUnknownAssertion = authorizedJsonRequest(
+                "/api/v1/reference/gathering-assertions/" + missingAssertionId + "/confirm",
+                origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("{}"))
+                .build();
+        assertEquals(200, httpClient.send(
+                confirmUnknownAssertion, HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertTrue(get("/api/v1/reference/professions?profession=Mining").body()
+                .contains("\"eligibilityStatus\":\"UNKNOWN\""));
+        HttpRequest removeUnknownAssertion = authorizedJsonRequest(
+                "/api/v1/reference/gathering-assertions/" + missingAssertionId, origin, csrf)
+                .DELETE()
+                .build();
+        assertEquals(200, httpClient.send(
+                removeUnknownAssertion, HttpResponse.BodyHandlers.ofString()).statusCode());
 
         HttpRequest materialCorrection = authorizedJsonRequest(
                 "/api/v1/reference/corrections", origin, csrf)
@@ -895,8 +934,9 @@ class DatabaseIntegrationTest {
         long materialCorrectionId = responseId(savedMaterialCorrection.body());
         HttpResponse<String> effectiveMaterials =
                 get("/api/v1/catalog/recipes/CP06_RECIPE/materials");
-        assertTrue(effectiveMaterials.body().contains("\"quantity\":3"));
-        assertTrue(effectiveMaterials.body().contains("\"effectiveQuantity\":9"));
+        assertTrue(effectiveMaterials.body().contains("\"quantity\":9"));
+        assertTrue(effectiveMaterials.body().contains("\"sourceValue\":3"));
+        assertTrue(effectiveMaterials.body().contains("\"itemSourceProvider\":\"FOREVERDB\""));
 
         HttpRequest removeMaterial = authorizedJsonRequest(
                 "/api/v1/reference/corrections/" + materialCorrectionId, origin, csrf)
@@ -905,7 +945,7 @@ class DatabaseIntegrationTest {
         assertEquals(200, httpClient.send(
                 removeMaterial, HttpResponse.BodyHandlers.ofString()).statusCode());
         assertTrue(get("/api/v1/catalog/recipes/CP06_RECIPE/materials").body()
-                .contains("\"effectiveQuantity\":3"));
+                .contains("\"quantity\":3"));
 
         HttpRequest assertionForKnownSource = authorizedJsonRequest(
                 "/api/v1/reference/gathering-assertions", origin, csrf)
@@ -919,8 +959,9 @@ class DatabaseIntegrationTest {
                 assertionForKnownSource, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, savedAssertion.statusCode());
         long assertionId = responseId(savedAssertion.body());
-        assertTrue(get("/api/v1/reference/professions?profession=Mining").body()
-                .contains("\"eligibilityStatus\":\"ELIGIBLE\""));
+        String knownSourceReference = get("/api/v1/reference/professions?profession=Mining").body();
+        assertTrue(knownSourceReference.contains("\"eligibilityStatus\":\"ELIGIBLE\""));
+        assertTrue(knownSourceReference.contains("\"minimumSkill\":15"));
 
         HttpRequest confirmAssertion = authorizedJsonRequest(
                 "/api/v1/reference/gathering-assertions/" + assertionId + "/confirm", origin, csrf)
@@ -928,14 +969,10 @@ class DatabaseIntegrationTest {
                 .build();
         assertEquals(200, httpClient.send(
                 confirmAssertion, HttpResponse.BodyHandlers.ofString()).statusCode());
-        HttpRequest promoteAssertion = authorizedJsonRequest(
-                "/api/v1/reference/gathering-assertions/" + assertionId + "/promotion", origin, csrf)
-                .PUT(HttpRequest.BodyPublishers.ofString("{\"promoted\":true}"))
-                .build();
-        assertEquals(200, httpClient.send(
-                promoteAssertion, HttpResponse.BodyHandlers.ofString()).statusCode());
-        assertTrue(get("/api/v1/reference/professions?profession=Mining").body()
-                .contains("\"eligibilityStatus\":\"UNKNOWN\""));
+        String confirmedSourceReference =
+                get("/api/v1/reference/professions?profession=Mining").body();
+        assertTrue(confirmedSourceReference.contains("\"eligibilityStatus\":\"ELIGIBLE\""));
+        assertTrue(confirmedSourceReference.contains("\"minimumSkill\":15"));
 
         HttpRequest removeAssertion = authorizedJsonRequest(
                 "/api/v1/reference/gathering-assertions/" + assertionId, origin, csrf)
@@ -1486,6 +1523,15 @@ class DatabaseIntegrationTest {
                      output_quantity, verification_status, provenance, source_provider,
                      source_observed_at, retrieved_at)
                 SELECT 'CP06_RECIPE', 'Mining', 'Source Recipe', 20, item.id, 1,
+                       'UNVERIFIED', 'CP06 ForeverDB reference', 'FOREVERDB', NOW(), NOW()
+                FROM catalog_item item WHERE item.canonical_id = 990000001
+                """);
+        jdbcTemplate.update("""
+                INSERT INTO profession_recipe
+                    (canonical_id, profession, name, learned_skill, output_item_id,
+                     output_quantity, verification_status, provenance, source_provider,
+                     source_observed_at, retrieved_at)
+                SELECT 'CP06_RECIPE_2', 'Mining', 'A Source Recipe', 20, item.id, 1,
                        'UNVERIFIED', 'CP06 ForeverDB reference', 'FOREVERDB', NOW(), NOW()
                 FROM catalog_item item WHERE item.canonical_id = 990000001
                 """);

@@ -15,7 +15,9 @@ public interface ReferenceRepository {
 
     boolean referenceSubjectExists(ReferenceEffectiveRead.Identity identity);
 
-    Map<String, Object> trainingBounds(ReferenceEffectiveRead.Identity identity);
+    List<Map<String, Object>> trainingSources(ReferenceEffectiveRead.Identity identity);
+
+    void lockTrainingIdentity(ReferenceEffectiveRead.Identity identity);
 
     List<Map<String, Object>> correctionValues(List<ReferenceEffectiveRead.Identity> identities);
 
@@ -52,8 +54,6 @@ public interface ReferenceRepository {
             String evidenceNote);
 
     void confirmGatheringAssertion(long id);
-
-    void promoteGatheringAssertion(long id, boolean promoted);
 
     void removeGatheringAssertion(long id);
 

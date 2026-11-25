@@ -54,6 +54,15 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         this.subjectLookup = subjectLookup;
     }
 
+    private static Map<String, Object> withGatheringItemName(
+            Map<String, Object> row, Map<Long, String> itemNames) {
+        long canonicalItemId = ((Number) row.get("canonicalItemId")).longValue();
+        Map<String, Object> result = new LinkedHashMap<>(row);
+        result.put("subjectKey", Long.toString(canonicalItemId));
+        result.put("displayName", itemNames.get(canonicalItemId));
+        return result;
+    }
+
     public List<Map<String, Object>> corrections() {
         return repository.corrections();
     }
@@ -61,19 +70,26 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
     public List<Map<String, Object>> gatheringAssertions(String profession) {
         String selectedProfession = profession == null || profession.isBlank()
                 ? "" : CanonicalReferenceIdentity.requireProfession(profession);
-        return repository.gatheringAssertions(selectedProfession);
+        List<Map<String, Object>> rows = repository.gatheringAssertions(selectedProfession);
+        Set<Long> canonicalIds = rows.stream()
+                .map(row -> ((Number) row.get("canonicalItemId")).longValue())
+                .collect(java.util.stream.Collectors.toSet());
+        Map<Long, String> itemNames = subjectLookup.itemNames(canonicalIds);
+        return rows.stream().map(row -> withGatheringItemName(row, itemNames)).toList();
     }
 
     public List<Map<String, Object>> professionReference(String profession) {
         String selectedProfession = profession == null || profession.isBlank()
                 ? "" : CanonicalReferenceIdentity.requireProfession(profession);
         Map<Identity, Map<String, List<SourceValue>>> sourceFields = new LinkedHashMap<>();
+        Map<Identity, Map<String, List<ManualAssertionValue>>> assertionFields =
+                new LinkedHashMap<>();
         Map<Identity, String> displayNames = new HashMap<>();
         for (Map<String, Object> row : repository.professionReference(selectedProfession)) {
             Identity identity = identity(row);
             Map<String, List<SourceValue>> fields =
                     sourceFields.computeIfAbsent(identity, ignored -> new LinkedHashMap<>());
-            SourceValue source = sourceValue(row, false);
+            SourceValue source = sourceValue(row);
             addSource(fields, "displayName", row.get("displayName"), source);
             addSource(fields, "minimumSkill", row.get("minimumSkill"), source);
             addSource(fields, "rankCap", row.get("rankCap"), source);
@@ -81,9 +97,9 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
                 addSource(fields, "eligibilityStatus", row.get("eligibilityStatus"), source);
             }
             displayNames.merge(identity, String.valueOf(row.get("displayName")),
-                    (left, right) -> betterDisplayName(left, right, row));
+                    (left, right) -> preferCurrentProviderName(left, right, row));
         }
-        for (Map<String, Object> assertion : repository.gatheringAssertions(selectedProfession)) {
+        for (Map<String, Object> assertion : gatheringAssertions(selectedProfession)) {
             Identity identity = new Identity(
                     string(assertion.get("profession")),
                     "gathering",
@@ -91,25 +107,36 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
                     string(assertion.get("subjectKey")));
             Map<String, List<SourceValue>> fields =
                     sourceFields.computeIfAbsent(identity, ignored -> new LinkedHashMap<>());
-            boolean promoted = Boolean.TRUE.equals(assertion.get("promoted"));
-            String provenance = promoted ? "MANUAL_ASSERTION_PROMOTED" : "MANUAL_ASSERTION";
-            SourceValue source = new SourceValue(
-                    null,
-                    provenance,
-                    provenance,
-                    null,
-                    null,
+            Map<String, List<ManualAssertionValue>> assertions =
+                    assertionFields.computeIfAbsent(identity, ignored -> new LinkedHashMap<>());
+            ManualAssertionValue assertionValue = new ManualAssertionValue(
+                    assertion.get("minimumSkill"),
                     string(assertion.get("verificationStatus")),
-                    false);
-            addSource(fields, "minimumSkill", assertion.get("minimumSkill"), source);
-            addSource(fields, "eligibilityStatus", assertion.get("eligibilityStatus"), source);
+                    nullableString(assertion.get("evidenceKind")),
+                    nullableString(assertion.get("evidenceUrl")),
+                    nullableString(assertion.get("evidenceNote")),
+                    instant(assertion.get("confirmedAt")),
+                    nullableString(assertion.get("provenance")));
+            assertions.computeIfAbsent("minimumSkill", ignored -> new ArrayList<>())
+                    .add(assertionValue);
+            assertions.computeIfAbsent("eligibilityStatus", ignored -> new ArrayList<>())
+                    .add(new ManualAssertionValue(
+                            assertion.get("eligibilityStatus"),
+                            assertionValue.verificationStatus(),
+                            assertionValue.evidenceKind(),
+                            assertionValue.evidenceUrl(),
+                            assertionValue.evidenceNote(),
+                            assertionValue.confirmedAt(),
+                            assertionValue.provenance()));
             displayNames.put(identity, string(assertion.get("displayName")));
         }
 
-        List<Subject> subjects = sourceFields.entrySet().stream()
-                .map(entry -> new Subject(entry.getKey(),
-                        entry.getValue().entrySet().stream().collect(Collectors.toMap(
-                                Map.Entry::getKey, Map.Entry::getValue))))
+        Set<Identity> identities = new LinkedHashSet<>(sourceFields.keySet());
+        identities.addAll(assertionFields.keySet());
+        List<Subject> subjects = identities.stream()
+                .map(identity -> new Subject(identity,
+                        sourceFields.getOrDefault(identity, Map.of()),
+                        assertionFields.getOrDefault(identity, Map.of())))
                 .toList();
         Map<Identity, ResolvedSubject> resolvedByIdentity = resolveBatch(subjects).stream()
                 .collect(Collectors.toMap(ResolvedSubject::identity, subject -> subject));
@@ -231,19 +258,16 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
             throw invalid("CANONICAL_ITEM_NOT_FOUND",
                     "Gathering assertions require an existing canonical catalog item.");
         }
-        return repository.saveGatheringAssertion(
+        Map<String, Object> saved = repository.saveGatheringAssertion(
                 profession, command.canonicalItemId(), command.minimumSkill(), eligibility,
                 evidence.kind(), evidence.url(), evidence.note());
+        return withGatheringItemName(
+                saved, subjectLookup.itemNames(Set.of(command.canonicalItemId())));
     }
 
     @Transactional
     public void confirmGatheringAssertion(long id) {
         repository.confirmGatheringAssertion(id);
-    }
-
-    @Transactional
-    public void promoteGatheringAssertion(long id, boolean promoted) {
-        repository.promoteGatheringAssertion(id, promoted);
     }
 
     @Transactional
@@ -290,25 +314,22 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
     private ResolvedSubject resolveSubject(
             Subject subject, Map<String, Map<String, Object>> corrections) {
         Set<String> fields = new LinkedHashSet<>(subject.fields().keySet());
+        fields.addAll(subject.assertions().keySet());
         fields.addAll(corrections.keySet());
         Map<String, FieldValue> resolutions = new LinkedHashMap<>();
         for (String fieldName : fields) {
-            List<SourceValue> sources = subject.fields().getOrDefault(fieldName, List.of());
-            SourceValue primary = sources.stream()
-                    .filter(SourceValue::eligible)
-                    .filter(source -> !isManualAssertion(source))
-                    .findFirst().orElse(null);
-            SourceValue promotedAssertion = sources.stream()
-                    .filter(source -> "MANUAL_ASSERTION_PROMOTED".equals(source.provenance()))
-                    .findFirst().orElse(null);
-            SourceValue manualAssertion = sources.stream()
-                    .filter(source -> "MANUAL_ASSERTION".equals(source.provenance()))
+            List<SourceValue> sources = ReferenceSourcePolicy.orderObservations(
+                    subject.fields().getOrDefault(fieldName, List.of()));
+            List<ManualAssertionValue> assertions =
+                    subject.assertions().getOrDefault(fieldName, List.of());
+            SourceValue primary = ReferenceSourcePolicy.primarySource(sources).orElse(null);
+            ManualAssertionValue manualAssertion = assertions.stream()
+                    .filter(assertion -> assertion.value() != null)
                     .findFirst().orElse(null);
             Map<String, Object> correction = corrections.get(fieldName);
             Object effectiveValue;
             String precedence;
             String verificationStatus;
-            SourceValue selectedSource;
             Long correctionId = null;
             String evidenceKind = null;
             String evidenceUrl = null;
@@ -319,50 +340,41 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
                         string(correction.get("correctedValue")));
                 precedence = "MANUAL";
                 verificationStatus = string(correction.get("verificationStatus"));
-                selectedSource = null;
                 correctionId = ((Number) correction.get("id")).longValue();
                 evidenceKind = nullableString(correction.get("evidenceKind"));
                 evidenceUrl = nullableString(correction.get("evidenceUrl"));
                 evidenceNote = nullableString(correction.get("evidenceNote"));
-            } else if (promotedAssertion != null && promotedAssertion.value() != null) {
-                effectiveValue = promotedAssertion.value();
-                precedence = "PROMOTED_MANUAL_ASSERTION";
-                verificationStatus = promotedAssertion.verificationStatus();
-                selectedSource = promotedAssertion;
             } else if (primary != null && !isUnknown(primary.value())) {
                 effectiveValue = primary.value();
                 precedence = "PRIMARY_SOURCE";
                 verificationStatus = primary.verificationStatus();
-                selectedSource = primary;
             } else if (manualAssertion != null) {
                 effectiveValue = manualAssertion.value();
-                precedence = "MANUAL_ASSERTION";
+                precedence = "MANUAL_ASSERTION_GAP_FILL";
                 verificationStatus = manualAssertion.verificationStatus();
-                selectedSource = manualAssertion;
             } else if (primary != null) {
                 effectiveValue = primary.value();
                 precedence = "PRIMARY_SOURCE";
                 verificationStatus = primary.verificationStatus();
-                selectedSource = primary;
             } else {
                 effectiveValue = null;
                 precedence = "UNKNOWN";
                 verificationStatus = "UNVERIFIED";
-                selectedSource = sources.isEmpty() ? null : sources.get(0);
             }
-            Object sourceValue = selectedSource == null
-                    ? sources.stream().filter(source -> !isManualAssertion(source))
-                            .map(SourceValue::value).findFirst().orElse(null)
-                    : selectedSource.value();
             boolean unresolved = correction == null && primary == null
-                    && manualAssertion == null && promotedAssertion == null
+                    && manualAssertion == null
                     && !sources.isEmpty();
             resolutions.put(fieldName, new FieldValue(
-                    sourceValue, sources, effectiveValue, precedence, verificationStatus,
-                    selectedSource == null ? null : selectedSource.provider(),
-                    selectedSource == null ? null : selectedSource.provenance(),
-                    selectedSource == null ? null : selectedSource.sourceObservedAt(),
-                    selectedSource == null ? null : selectedSource.retrievedAt(),
+                    primary == null ? null : primary.value(),
+                    sources,
+                    assertions,
+                    effectiveValue,
+                    precedence,
+                    verificationStatus,
+                    primary == null ? null : primary.provider(),
+                    primary == null ? null : primary.provenance(),
+                    primary == null ? null : primary.sourceObservedAt(),
+                    primary == null ? null : primary.retrievedAt(),
                     correctionId, evidenceKind, evidenceUrl, evidenceNote, unresolved));
         }
         return new ResolvedSubject(subject.identity(), resolutions);
@@ -381,27 +393,10 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         row.put("rankCap", effective(resolved, "rankCap"));
         row.put("eligibilityStatus", effective(resolved, "eligibilityStatus") == null
                 ? UNKNOWN : effective(resolved, "eligibilityStatus"));
-        row.put("verificationStatus", strongestVerification(resolved));
-        row.put("provenance", strongestProvenance(resolved));
+        row.put("verificationStatus", null);
+        row.put("provenance", null);
         row.put("fields", resolved.fields());
         return row;
-    }
-
-    private static String strongestVerification(ResolvedSubject resolved) {
-        return resolved.fields().values().stream()
-                .map(FieldValue::verificationStatus)
-                .filter("USER_CONFIRMED"::equals)
-                .findFirst().orElse("UNVERIFIED");
-    }
-
-    private static String strongestProvenance(ResolvedSubject resolved) {
-        return resolved.fields().values().stream()
-                .filter(field -> field.precedence().equals("PRIMARY_SOURCE")
-                        || field.precedence().equals("MANUAL_ASSERTION")
-                        || field.precedence().equals("PROMOTED_MANUAL_ASSERTION"))
-                .map(FieldValue::provenance)
-                .filter(value -> value != null && !value.isBlank())
-                .findFirst().orElse("UNKNOWN");
     }
 
     private static Object effective(ResolvedSubject subject, String fieldName) {
@@ -417,22 +412,21 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         fields.computeIfAbsent(fieldName, ignored -> new ArrayList<>())
                 .add(new SourceValue(value, source.provider(), source.provenance(),
                         source.sourceObservedAt(), source.retrievedAt(),
-                        source.verificationStatus(), source.eligible()));
+                        source.verificationStatus(), source.sourceKind()));
     }
 
-    private static SourceValue sourceValue(Map<String, Object> row, boolean assertion) {
+    private static SourceValue sourceValue(Map<String, Object> row) {
         String provider = nullableString(row.get("sourceProvider"));
         String provenance = nullableString(row.get("provenance"));
         Instant observedAt = instant(row.get("sourceObservedAt"));
         Instant retrievedAt = instant(row.get("retrievedAt"));
-        boolean eligible = !assertion && "FOREVERDB".equals(provider)
-                && provenance != null && !provenance.isBlank()
-                && observedAt != null && retrievedAt != null;
         return new SourceValue(null, provider, provenance, observedAt, retrievedAt,
-                nullableString(row.get("verificationStatus")), eligible);
+                nullableString(row.get("verificationStatus")),
+                nullableString(row.get("sourceKind")));
     }
 
-    private static String betterDisplayName(String left, String right, Map<String, Object> row) {
+    private static String preferCurrentProviderName(
+            String left, String right, Map<String, Object> row) {
         if ("PROVIDER".equals(row.get("sourceKind")) && "FOREVERDB".equals(row.get("sourceProvider"))) {
             return right;
         }
@@ -442,8 +436,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
     private void validateSubject(Identity identity, boolean requireReferenceSource) {
         boolean exists = switch (identity.subjectType()) {
             case "training" -> repository.referenceSubjectExists(identity);
-            case "gathering" -> repository.referenceSubjectExists(identity)
-                    && subjectLookup.exists(identity);
+            case "gathering" -> subjectLookup.exists(identity);
             case "recipe", "recipe_material" -> subjectLookup.exists(identity);
             default -> false;
         };
@@ -520,11 +513,24 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
                 || !Set.of("minimumSkill", "rankCap").contains(fieldName)) {
             return;
         }
-        Map<String, Object> bounds = repository.trainingBounds(identity);
-        Integer minimum = "minimumSkill".equals(fieldName)
-                ? Integer.valueOf(value) : integer(bounds.get("minimumSkill"));
-        Integer cap = "rankCap".equals(fieldName)
-                ? Integer.valueOf(value) : integer(bounds.get("rankCap"));
+        repository.lockTrainingIdentity(identity);
+        Map<String, List<SourceValue>> fields = new LinkedHashMap<>();
+        for (Map<String, Object> row : repository.trainingSources(identity)) {
+            SourceValue source = sourceValue(row);
+            addSource(fields, "minimumSkill", row.get("minimumSkill"), source);
+            addSource(fields, "rankCap", row.get("rankCap"), source);
+        }
+        Map<String, Map<String, Object>> corrections = new HashMap<>();
+        for (Map<String, Object> correction : repository.correctionValues(List.of(identity))) {
+            corrections.put(string(correction.get("fieldName")), correction);
+        }
+        corrections.put(fieldName, Map.of(
+                "id", -1L,
+                "correctedValue", value,
+                "verificationStatus", "UNVERIFIED"));
+        ResolvedSubject resolved = resolveSubject(new Subject(identity, fields), corrections);
+        Integer minimum = integer(effective(resolved, "minimumSkill"));
+        Integer cap = integer(effective(resolved, "rankCap"));
         if (minimum != null && cap != null && cap < minimum) {
             throw invalid("TRAINING_INTERVAL_INVALID",
                     "Rank cap must be at least the minimum skill for the same training interval.");
@@ -665,11 +671,6 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         }
         long number = Long.parseLong(value);
         return "outputItemId".equals(fieldName) ? number : (int) number;
-    }
-
-    private static boolean isManualAssertion(SourceValue value) {
-        return value.provenance() != null
-                && value.provenance().startsWith("MANUAL_ASSERTION");
     }
 
     private static boolean isUnknown(Object value) {

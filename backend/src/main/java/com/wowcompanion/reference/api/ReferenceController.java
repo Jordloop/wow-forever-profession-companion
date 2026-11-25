@@ -32,8 +32,6 @@ public class ReferenceController {
             String evidenceUrl,
             String evidenceNote) {}
 
-    public record PromotionRequest(boolean promoted) {}
-
     private final ReferenceService service;
 
     public ReferenceController(ReferenceService service) {
@@ -53,24 +51,21 @@ public class ReferenceController {
 
     @PutMapping("/reference/corrections")
     public Map<String, Object> correction(@RequestBody CorrectionRequest request) {
-        if (request.verificationStatus() != null
-                && !"UNVERIFIED".equals(request.verificationStatus())) {
-            throw new InvalidRequestException(
-                    "CORRECTION_CONFIRMATION_REQUIRED",
-                    "Corrections are unverified until explicitly confirmed.");
-        }
+        validateCorrectionStatus(request);
         return service.correction(command(request));
     }
 
     @PutMapping("/reference/corrections/{id}")
     public Map<String, Object> updateCorrection(
             @PathVariable long id, @RequestBody CorrectionRequest request) {
+        validateCorrectionStatus(request);
         return service.updateCorrection(id, command(request));
     }
 
     @PutMapping("/reference/corrections/{id}/resolve")
     public Map<String, Object> resolveCorrection(
             @PathVariable long id, @RequestBody CorrectionRequest request) {
+        validateCorrectionStatus(request);
         return service.resolveCorrection(id, command(request));
     }
 
@@ -106,13 +101,6 @@ public class ReferenceController {
         return Map.of("id", id, "verificationStatus", "USER_CONFIRMED");
     }
 
-    @PutMapping("/reference/gathering-assertions/{id}/promotion")
-    public Map<String, Object> promoteGatheringAssertion(
-            @PathVariable long id, @RequestBody PromotionRequest request) {
-        service.promoteGatheringAssertion(id, request.promoted());
-        return Map.of("id", id, "promoted", request.promoted());
-    }
-
     @DeleteMapping("/reference/gathering-assertions/{id}")
     public void removeGatheringAssertion(@PathVariable long id) {
         service.removeGatheringAssertion(id);
@@ -123,5 +111,14 @@ public class ReferenceController {
                 request.profession(), request.subjectType(), request.contextKey(),
                 request.subjectKey(), request.fieldName(), request.correctedValue(),
                 request.evidenceKind(), request.evidenceUrl(), request.evidenceNote());
+    }
+
+    private static void validateCorrectionStatus(CorrectionRequest request) {
+        if (request.verificationStatus() != null
+                && !"UNVERIFIED".equals(request.verificationStatus())) {
+            throw new InvalidRequestException(
+                    "CORRECTION_CONFIRMATION_REQUIRED",
+                    "Corrections are unverified until explicitly confirmed.");
+        }
     }
 }

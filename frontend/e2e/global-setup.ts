@@ -37,7 +37,9 @@ export default async function globalSetup(): Promise<() => void> {
       '-c',
       `INSERT INTO catalog_item (canonical_id, name, verification_status)
        VALUES (2770, 'Copper Ore', 'UNVERIFIED'),
-              (2840, 'Copper Bar', 'UNVERIFIED')
+              (2840, 'Copper Bar', 'UNVERIFIED'),
+              (990000101, 'CP06 Reference Fixture Production Compose', 'UNVERIFIED'),
+              (990000102, 'CP06 Reference Fixture Development Proxy', 'UNVERIFIED')
        ON CONFLICT (canonical_id) DO NOTHING`,
     ]);
   } catch (error) {
