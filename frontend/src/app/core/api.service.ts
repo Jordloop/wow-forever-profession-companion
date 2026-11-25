@@ -12,13 +12,33 @@ export interface CatalogItem {
 export interface MarketItem extends CatalogItem {
   minimumCopper: number | null;
   medianCopper: number | null;
+  quantityWeightedMedianCopper?: number | null;
   supply: number | null;
+  supplyComplete?: boolean;
+  listingCount?: number | null;
+  maximumCopper?: number | null;
+  maximumVerified?: boolean;
+  medianMethod?: string;
+  listingRecordsSupported?: boolean;
   observedAt: string;
   retrievedAt: string;
+  publishedAt?: string | null;
   provenance: string;
   region: string;
   ruleset: string;
   faction: string;
+}
+
+export interface MarketListing {
+  providerListingId: string | null;
+  unitPriceCopper: number;
+  availableQuantity: number | null;
+  timeLeft: string | null;
+  provider: string;
+  provenance: string;
+  observedAt: string;
+  retrievedAt: string;
+  publishedAt: string;
 }
 
 export interface Character {
@@ -27,6 +47,66 @@ export interface Character {
   professions?: Array<{ profession: string; skillLevel: number; rankCap: number | null }>;
   inventory?: Array<{ itemId: number; name: string; quantity: number | null; updatedAt: string }>;
   goals?: Array<{ profession: string; targetSkill: number; strategy: string }>;
+}
+
+export interface SyncWorkflowStatus {
+  workflow: string;
+  datasetKey: string;
+  provider: string | null;
+  availability: string;
+  status: string;
+  phase: string | null;
+  progressCurrent: number | null;
+  progressTotal: number | null;
+  activeExecutionId: string | null;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  observedAt: string | null;
+  retrievedAt: string | null;
+  publishedAt: string | null;
+  nextEligibleAt: string | null;
+  contentFingerprint: string | null;
+  cached: boolean;
+  failureReason: string | null;
+}
+
+export interface SyncExecution {
+  id: string;
+  workflow: string;
+  datasetKey: string;
+  triggerType: string;
+  provider: string | null;
+  correlationId: string;
+  status: string;
+  phase: string | null;
+  progressCurrent: number | null;
+  progressTotal: number | null;
+  queuedAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  nextAttemptAt: string | null;
+  sourceObservedAt: string | null;
+  retrievedAt: string | null;
+  publishedAt: string | null;
+  cached: boolean;
+  failureCode: string | null;
+  failureReason: string | null;
+}
+
+export interface SyncProviderAttempt {
+  id: number;
+  executionId: string | null;
+  attemptNumber: number | null;
+  workflow: string;
+  provider: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  status: string;
+  retryAfterAt: string | null;
+  sourceObservedAt: string | null;
+  retrievedAt: string | null;
+  failureCode: string | null;
+  failureReason: string | null;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -52,28 +132,26 @@ export class ApiService {
     >(`/api/v1/markets/${itemId}/history`);
   }
 
-  syncStatus() {
-    return this.http.get<
-      Array<{
-        workflow: string;
-        status: string;
-        lastSuccessAt: string | null;
-        observedAt: string | null;
-        failureReason: string | null;
-      }>
-    >('/api/v1/sync/status');
+  marketListings(itemId: number, limit = 100, offset = 0) {
+    return this.http.get<MarketListing[]>(
+      `/api/v1/markets/${itemId}/listings?limit=${limit}&offset=${offset}`,
+    );
   }
 
-  syncAttempts() {
-    return this.http.get<
-      Array<{
-        workflow: string;
-        startedAt: string;
-        completedAt: string | null;
-        status: string;
-        failureReason: string | null;
-      }>
-    >('/api/v1/sync/attempts');
+  syncStatus() {
+    return this.http.get<SyncWorkflowStatus[]>('/api/v1/sync/status');
+  }
+
+  triggerSync(workflow: string) {
+    return this.http.post<SyncExecution>(`/api/v1/sync/${encodeURIComponent(workflow)}/run`, null);
+  }
+
+  syncExecutions(limit = 50) {
+    return this.http.get<SyncExecution[]>(`/api/v1/sync/executions?limit=${limit}`);
+  }
+
+  syncAttempts(limit = 50) {
+    return this.http.get<SyncProviderAttempt[]>(`/api/v1/sync/attempts?limit=${limit}`);
   }
 
   watchlist() {
@@ -83,8 +161,16 @@ export class ApiService {
         name: string;
         minimumCopper: number | null;
         medianCopper: number | null;
+        quantityWeightedMedianCopper: number | null;
+        supply: number | null;
+        supplyComplete: boolean | null;
+        listingCount: number | null;
+        maximumCopper: number | null;
+        maximumVerified: boolean | null;
+        listingRecordsSupported: boolean | null;
         observedAt: string | null;
         retrievedAt: string | null;
+        publishedAt: string | null;
         provenance: string | null;
       }>
     >('/api/v1/markets/watchlist');

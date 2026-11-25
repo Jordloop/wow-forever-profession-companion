@@ -71,8 +71,9 @@ test('shows catalog items without inventing market or synchronization data', asy
   await expect(page.getByText(/Smelt Bronze/)).toHaveCount(0);
 
   await page.goto('/settings');
-  await expect(page.getByText('No synchronization workflows are configured.')).toBeVisible();
-  await expect(page.getByText('No sync attempts recorded.')).toBeVisible();
+  await expect(page.getByText('Provider: Not configured').first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Provider attempt history' })).toBeVisible();
+  await expect(page.getByText('No provider attempts recorded.')).toBeVisible();
 });
 
 test('creates and selects a character through the user workflow', async ({ page }, testInfo) => {

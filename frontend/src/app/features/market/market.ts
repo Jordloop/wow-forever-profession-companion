@@ -1,12 +1,13 @@
 import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { ApiService, CatalogItem, MarketItem } from '../../core/api.service';
+import { ApiService, CatalogItem, MarketItem, MarketListing } from '../../core/api.service';
 import { workspaces } from '../../core/workspaces';
+import { SourceAttribution, type DataSource } from '../../shared/source-attribution';
 
 @Component({
   selector: 'app-market-page',
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, SourceAttribution],
   template: `
     <h1>{{ workspace.title }}</h1>
     <p class="muted">{{ workspace.description }}</p>
@@ -35,10 +36,13 @@ import { workspaces } from '../../core/workspaces';
       @for (item of watched(); track item.itemId) {
         <div class="watch-row">
           <button type="button" (click)="selectById(item.itemId)">{{ item.name }}</button>
-          <span
-            >{{ money(item.minimumCopper) }} minimum ·
-            {{ item.observedAt ?? 'Unknown observation' }}</span
-          >
+          <span>
+            {{ money(item.minimumCopper) }} minimum · Supply
+            {{ item.supplyComplete && item.supply != null ? item.supply : 'Unknown' }} ·
+            {{ item.listingCount ?? 'Unknown' }} listing records · Observed
+            {{ item.observedAt ?? 'unknown' }} · Retrieved {{ item.retrievedAt ?? 'unknown' }}
+          </span>
+          <app-source-attribution [sources]="sourceNames(item.provenance)" />
           <button type="button" (click)="removeWatch(item.itemId)">Remove</button>
         </div>
       }
@@ -49,10 +53,64 @@ import { workspaces } from '../../core/workspaces';
     @if (selectedMarket(); as market) {
       <section class="panel">
         <h2>{{ market.name }}</h2>
-        <p>Minimum: {{ money(market.minimumCopper) }} · Median: {{ money(market.medianCopper) }}</p>
-        <p class="muted">Observed {{ market.observedAt }} · Source {{ market.provenance }}</p>
+        <p>
+          Minimum unit price: {{ money(market.minimumCopper) }} · Listing-weighted median:
+          {{ money(market.medianCopper) }}
+        </p>
+        <p>
+          Available supply:
+          {{ market.supplyComplete && market.supply != null ? market.supply : 'Unknown' }} · Auction
+          listing records:
+          {{ market.listingCount ?? 'Unknown' }}
+        </p>
+        @if (market.quantityWeightedMedianCopper != null) {
+          <p>Quantity-weighted lower median: {{ money(market.quantityWeightedMedianCopper) }}</p>
+        }
+        @if (market.maximumVerified && market.maximumCopper != null) {
+          <p>Verified maximum unit price: {{ money(market.maximumCopper) }}</p>
+        }
+        <p class="muted">
+          Observed {{ market.observedAt }} · Retrieved {{ market.retrievedAt }} · Source
+          {{ market.provenance }}
+        </p>
+        @if (market.publishedAt) {
+          <p class="muted">Published {{ market.publishedAt }}</p>
+        }
+        <app-source-attribution [sources]="sourceNames(market.provenance)" />
         <button type="button" (click)="toggleWatch(market.id)">Toggle watchlist</button>
       </section>
+      @if (market.listingRecordsSupported) {
+        <section class="panel">
+          <h2>Current auction listings</h2>
+          @for (listing of listings(); track listing.providerListingId ?? $index) {
+            <div class="listing-row">
+              <span>{{ money(listing.unitPriceCopper) }} per unit</span>
+              <span>
+                {{
+                  listing.availableQuantity == null
+                    ? 'Quantity unavailable'
+                    : 'Quantity ' + listing.availableQuantity
+                }}
+              </span>
+              <span>{{ listing.timeLeft ?? 'Duration unavailable' }}</span>
+              <app-source-attribution
+                [sources]="sourceNames(listing.provenance + ' ' + listing.provider)"
+              />
+            </div>
+          }
+          @if (listingLoading()) {
+            <p class="muted">Loading current listings…</p>
+          } @else if (listingError()) {
+            <p class="muted">{{ listingError() }}</p>
+            <button type="button" (click)="loadMoreListings()">Retry listing load</button>
+          } @else if (listings().length === 0) {
+            <p class="muted">The published snapshot contains no current listings.</p>
+          }
+          @if (hasMoreListings()) {
+            <button type="button" (click)="loadMoreListings()">Load more listings</button>
+          }
+        </section>
+      }
     }
     @if (selected() && !selectedMarket()) {
       <section class="panel">
@@ -137,6 +195,13 @@ import { workspaces } from '../../core/workspaces';
         border-bottom: 1px solid var(--border);
         padding: 6px 0;
       }
+      .listing-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        border-bottom: 1px solid var(--border);
+        padding: 8px 0;
+      }
       .history-chart {
         width: 100%;
         min-height: 220px;
@@ -152,6 +217,10 @@ export class MarketPage {
   readonly selected = signal<CatalogItem | null>(null);
   readonly selectedMarket = signal<MarketItem | null>(null);
   readonly marketLoading = signal(false);
+  readonly listings = signal<MarketListing[]>([]);
+  readonly listingLoading = signal(false);
+  readonly listingError = signal<string | null>(null);
+  readonly hasMoreListings = signal(false);
   readonly history = signal<
     Array<{
       observedAt: string;
@@ -166,7 +235,16 @@ export class MarketPage {
       name: string;
       minimumCopper: number | null;
       medianCopper: number | null;
+      quantityWeightedMedianCopper: number | null;
+      supply: number | null;
+      supplyComplete: boolean | null;
+      listingCount: number | null;
+      maximumCopper: number | null;
+      maximumVerified: boolean | null;
+      listingRecordsSupported: boolean | null;
       observedAt: string | null;
+      retrievedAt: string | null;
+      publishedAt: string | null;
       provenance: string | null;
     }>
   >([]);
@@ -187,16 +265,27 @@ export class MarketPage {
   select(item: CatalogItem) {
     this.selected.set(item);
     this.selectedMarket.set(null);
+    this.listings.set([]);
+    this.listingError.set(null);
+    this.hasMoreListings.set(false);
     this.history.set([]);
     this.marketLoading.set(true);
     this.api.market(item.id).subscribe({
       next: (value) => {
+        if (this.selected()?.id !== item.id) return;
         this.selectedMarket.set(value);
         this.marketLoading.set(false);
+        if (value.listingRecordsSupported) {
+          this.loadListings(item.id, 0, false);
+        }
       },
-      error: () => this.marketLoading.set(false),
+      error: () => {
+        if (this.selected()?.id === item.id) this.marketLoading.set(false);
+      },
     });
-    this.api.history(item.id).subscribe((value) => this.history.set(value));
+    this.api.history(item.id).subscribe((value) => {
+      if (this.selected()?.id === item.id) this.history.set(value);
+    });
   }
 
   selectById(itemId: number) {
@@ -226,6 +315,39 @@ export class MarketPage {
 
   removeWatch(itemId: number) {
     this.api.removeWatchlist(itemId).subscribe(() => this.loadWatchlist());
+  }
+
+  loadMoreListings() {
+    const itemId = this.selected()?.id;
+    if (itemId != null && !this.listingLoading()) {
+      this.loadListings(itemId, this.listings().length, true);
+    }
+  }
+
+  sourceNames(provenance: string | null): DataSource[] {
+    const normalized = (provenance ?? '').toLowerCase();
+    return (['foreverdb', 'blizzard', 'tk'] as DataSource[]).filter((source) =>
+      normalized.includes(source),
+    );
+  }
+
+  private loadListings(itemId: number, offset: number, append: boolean) {
+    this.listingLoading.set(true);
+    this.listingError.set(null);
+    this.api.marketListings(itemId, 100, offset).subscribe({
+      next: (value) => {
+        if (this.selected()?.id !== itemId) return;
+        this.listings.update((existing) => (append ? [...existing, ...value] : value));
+        this.hasMoreListings.set(value.length === 100);
+        this.listingLoading.set(false);
+      },
+      error: () => {
+        if (this.selected()?.id === itemId) {
+          this.listingLoading.set(false);
+          this.listingError.set('Could not load current auction listings.');
+        }
+      },
+    });
   }
 
   chartX(index: number) {
