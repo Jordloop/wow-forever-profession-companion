@@ -1,6 +1,7 @@
 package com.wowcompanion.character.persistence;
 
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,21 +36,21 @@ public class JdbcCharacterRepository implements CharacterRepository {
     }
 
     @Override
-    public void createCharacter(UUID id, String name, Timestamp now) {
+    public void createCharacter(UUID id, String name, Instant now) {
         jdbc.update("""
             INSERT INTO character_profile (id, name, created_at, updated_at)
             VALUES (?, ?, ?, ?)
-            """, id, name, now, now);
+            """, id, name, Timestamp.from(now), Timestamp.from(now));
     }
 
     @Override
     public void addProfession(UUID characterId, String profession, int skillLevel,
-                              Integer rankCap, Timestamp now) {
+                              Integer rankCap, Instant now) {
         jdbc.update("""
             INSERT INTO character_profession
               (character_id, profession, skill_level, rank_cap, updated_at)
             VALUES (?, ?, ?, ?, ?)
-            """, characterId, profession, skillLevel, rankCap, now);
+            """, characterId, profession, skillLevel, rankCap, Timestamp.from(now));
     }
 
     @Override

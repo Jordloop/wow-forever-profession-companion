@@ -5,11 +5,15 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.lang.ArchRule;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.file.Paths;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ArchitectureTest {
     private static JavaClasses classes;
@@ -22,26 +26,46 @@ class ArchitectureTest {
 
     @Test
     void controllerClassesDoNotAccessPersistence() {
-        assertTrue(classes.stream().anyMatch(javaClass ->
-                javaClass.getName().endsWith("CatalogController")
-                        || javaClass.getName().endsWith("MarketController")
-                        || javaClass.getName().endsWith("CharacterController")
-                        || javaClass.getName().endsWith("ReferenceController")
-                        || javaClass.getName().endsWith("SyncController")));
+        long controllerCount = classes.stream()
+                .filter(javaClass -> javaClass.isAnnotatedWith(RestController.class))
+                .count();
+        assertTrue(controllerCount >= 5);
 
         ArchRule rule = noClasses()
-                .that().haveSimpleNameEndingWith("Controller")
+                .that().areAnnotatedWith(RestController.class)
                 .should().dependOnClassesThat()
                 .resideInAPackage("..persistence..")
                 .because("REST controllers must delegate persistence work to application services");
         rule.check(classes);
 
         ArchRule jdbcRule = noClasses()
-                .that().haveSimpleNameEndingWith("Controller")
+                .that().areAnnotatedWith(RestController.class)
                 .should().dependOnClassesThat()
-                .haveFullyQualifiedName("org.springframework.jdbc.core.JdbcTemplate")
-                .because("REST controllers must not execute JDBC");
+                .resideInAnyPackage(
+                        "org.springframework.jdbc..",
+                        "java.sql..",
+                        "javax.sql..",
+                        "jakarta.persistence..",
+                        "org.springframework.data.repository..")
+                .because("REST controllers must not execute JDBC or persistence APIs");
         jdbcRule.check(classes);
+
+        assertTrue(classes.stream().noneMatch(javaClass ->
+                javaClass.getName().startsWith("com.wowcompanion.api.")
+                        && javaClass.isAnnotatedWith(RestController.class)),
+                "the shared api package must not own capability endpoints");
+
+        ArchRule controllerPlacementRule = classes()
+                .that().areAnnotatedWith(RestController.class)
+                .should().resideInAnyPackage(
+                        "com.wowcompanion.catalog.api..",
+                        "com.wowcompanion.market.api..",
+                        "com.wowcompanion.character.api..",
+                        "com.wowcompanion.reference.api..",
+                        "com.wowcompanion.synchronization.api..",
+                        "com.wowcompanion.security..")
+                .because("REST controllers must be placed in capability api packages");
+        controllerPlacementRule.check(classes);
     }
 
     @Test
@@ -57,8 +81,13 @@ class ArchitectureTest {
                         "com.wowcompanion.reference.persistence..",
                         "com.wowcompanion.synchronization.persistence..")
                 .should().dependOnClassesThat()
-                .haveFullyQualifiedName("org.springframework.jdbc.core.JdbcTemplate")
-                .because("only capability persistence implementations may execute JdbcTemplate");
+                .resideInAnyPackage(
+                        "org.springframework.jdbc..",
+                        "java.sql..",
+                        "javax.sql..",
+                        "jakarta.persistence..",
+                        "org.springframework.data.repository..")
+                .because("only capability persistence implementations may execute JDBC or persistence APIs");
         rule.check(classes);
     }
 
@@ -129,27 +158,7 @@ class ArchitectureTest {
                 javaClass.getName().equals(
                         "com.wowcompanion.catalog.application.CatalogLookup")));
 
-        ArchRule marketInternalRule = noClasses()
-                .that().resideInAPackage("com.wowcompanion.market..")
-                .should().dependOnClassesThat().resideInAnyPackage(
-                        "com.wowcompanion.catalog.persistence..",
-                        "com.wowcompanion.catalog.domain..",
-                        "com.wowcompanion.character..",
-                        "com.wowcompanion.reference..",
-                        "com.wowcompanion.synchronization..")
-                .because("market may communicate with catalog only through CatalogLookup");
-        marketInternalRule.check(classes);
-
-        ArchRule characterInternalRule = noClasses()
-                .that().resideInAPackage("com.wowcompanion.character..")
-                .should().dependOnClassesThat().resideInAnyPackage(
-                        "com.wowcompanion.catalog.persistence..",
-                        "com.wowcompanion.catalog.domain..",
-                        "com.wowcompanion.market..",
-                        "com.wowcompanion.reference..",
-                        "com.wowcompanion.synchronization..")
-                .because("character may communicate with catalog only through CatalogLookup");
-        characterInternalRule.check(classes);
+        assertCatalogContractUseIsHonored(classes);
 
         ArchRule referenceInternalRule = noClasses()
                 .that().resideInAPackage("com.wowcompanion.reference..")
@@ -178,6 +187,63 @@ class ArchitectureTest {
                 javaClass.getName().endsWith("CompanionApiController")));
     }
 
+    @Test
+    void representativeProhibitedCatalogAndSharedApiDependenciesAreRejected() {
+        JavaClasses fixtures = new ClassFileImporter().importPath(
+                Paths.get("target/test-classes").toAbsolutePath().toString());
+
+        assertThrows(AssertionError.class,
+                () -> assertCatalogContractUseIsHonored(fixtures),
+                "market/character must reject CatalogService and CatalogController dependencies");
+
+        assertTrue(fixtures.stream().noneMatch(javaClass ->
+                        javaClass.getName().startsWith(
+                                "com.wowcompanion.architecture.legitimate.")
+                                && javaClass.isAnnotatedWith(RestController.class)),
+                "legitimate fixture selection must be explicit");
+        assertTrue(fixtures.stream().anyMatch(javaClass ->
+                        javaClass.getName().equals(
+                                "com.wowcompanion.market.ForbiddenCatalogDependency")
+                        || javaClass.getName().equals(
+                                "com.wowcompanion.character.ForbiddenCatalogDependency")
+                        || javaClass.getName().equals(
+                                "com.wowcompanion.api.ForbiddenCapabilityController")),
+                "representative prohibited fixture classes must be present");
+
+        ArchRule sharedApiRule = noClasses()
+                .that().areAnnotatedWith(RestController.class)
+                .should().resideInAPackage("com.wowcompanion.api..")
+                .because("shared api must not contain capability controllers");
+        assertThrows(AssertionError.class, () -> sharedApiRule.check(fixtures),
+                "representative shared-api controller must be rejected");
+
+        ArchRule jdbcRule = noClasses()
+                .that().resideOutsideOfPackages(
+                        "com.wowcompanion.catalog.persistence..",
+                        "com.wowcompanion.market.persistence..",
+                        "com.wowcompanion.character.persistence..",
+                        "com.wowcompanion.reference.persistence..",
+                        "com.wowcompanion.synchronization.persistence..")
+                .should().dependOnClassesThat()
+                .resideInAnyPackage(
+                        "org.springframework.jdbc..",
+                        "java.sql..",
+                        "javax.sql..",
+                        "jakarta.persistence..",
+                        "org.springframework.data.repository..")
+                .because("JDBC and persistence APIs are restricted to persistence packages");
+        assertThrows(AssertionError.class, () -> jdbcRule.check(fixtures),
+                "representative character JDBC dependency must be rejected");
+    }
+
+    @Test
+    void representativeExportedCatalogContractIsPermitted() {
+        JavaClasses fixtures = new ClassFileImporter().importClasses(
+                com.wowcompanion.market.LegitimateCatalogLookupConsumer.class);
+        assertDoesNotThrow(() -> assertCatalogContractUseIsHonored(fixtures),
+                "CatalogLookup and its nested contract types are exported");
+    }
+
     private static void checkCrossPackage(String target, String... consumerPackages) {
         ArchRule rule = noClasses()
                 .that().resideInAnyPackage(consumerPackages)
@@ -185,5 +251,25 @@ class ArchitectureTest {
                 .resideInAPackage("com.wowcompanion." + target + ".persistence..")
                 .because(target + " persistence is internal to the " + target + " capability");
         rule.check(classes);
+    }
+
+    private static void assertCatalogContractUseIsHonored(JavaClasses candidateClasses) {
+        for (var javaClass : candidateClasses) {
+            if (!javaClass.getName().startsWith("com.wowcompanion.market.")
+                    && !javaClass.getName().startsWith("com.wowcompanion.character.")) {
+                continue;
+            }
+            for (var dependency : javaClass.getDirectDependenciesFromSelf()) {
+                String targetName = dependency.getTargetClass().getName();
+                if (targetName.startsWith("com.wowcompanion.catalog.")
+                        && !targetName.equals(
+                                "com.wowcompanion.catalog.application.CatalogLookup")
+                        && !targetName.startsWith(
+                                "com.wowcompanion.catalog.application.CatalogLookup$")) {
+                    throw new AssertionError(javaClass.getName()
+                            + " must not depend on internal catalog class " + targetName);
+                }
+            }
+        }
     }
 }

@@ -1,6 +1,5 @@
 package com.wowcompanion.character.application;
 
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -45,7 +44,7 @@ public class CharacterService {
             validateProfessions(command.professions());
         }
         UUID id = UUID.randomUUID();
-        Timestamp now = Timestamp.from(Instant.now());
+        Instant now = Instant.now();
         String name = command.name().trim();
         repository.createCharacter(id, name, now);
         if (command.professions() != null) {

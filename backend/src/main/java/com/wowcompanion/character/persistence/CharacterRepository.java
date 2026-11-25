@@ -1,6 +1,6 @@
 package com.wowcompanion.character.persistence;
 
-import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -11,10 +11,10 @@ public interface CharacterRepository {
 
     Optional<Map<String, Object>> findCharacter(UUID id);
 
-    void createCharacter(UUID id, String name, Timestamp now);
+    void createCharacter(UUID id, String name, Instant now);
 
     void addProfession(UUID characterId, String profession, int skillLevel,
-                       Integer rankCap, Timestamp now);
+                       Integer rankCap, Instant now);
 
     void updateCharacter(UUID id, String name);
 

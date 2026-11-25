@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 
 const workspaces = [
   { path: 'overview', title: 'Overview' },
@@ -72,11 +73,26 @@ test('shows honest empty market and synchronization states', async ({ page }) =>
   await expect(page.getByText('No sync attempts recorded.')).toBeVisible();
 });
 
-test('creates and selects a character through the user workflow', async ({ page }) => {
+test('creates and selects a character through the user workflow', async ({ page }, testInfo) => {
+  const fixtureName = `Browser Fixture ${testInfo.project.name}-${testInfo.workerIndex}-${randomUUID().slice(0, 8)}`;
+
   await page.goto('/characters');
-  await page.getByLabel('Name').fill('Browser Fixture');
+  await page.getByLabel('Name').fill(fixtureName);
   await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Browser Fixture', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Select', exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Character' })).toHaveValue(/.+/);
+
+  const characterHeading = page.getByRole('heading', {
+    name: fixtureName,
+    exact: true,
+  });
+  await expect(characterHeading).toBeVisible();
+  const characterCard = characterHeading.locator('xpath=ancestor::section');
+
+  try {
+    await characterCard.getByRole('button', { name: 'Select', exact: true }).click();
+    await expect(page.getByRole('combobox', { name: 'Character' })).toHaveValue(/.+/);
+  } finally {
+    page.once('dialog', (dialog) => dialog.accept());
+    await characterCard.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(characterHeading).toHaveCount(0);
+  }
 });
