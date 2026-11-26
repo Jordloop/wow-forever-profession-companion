@@ -6,7 +6,7 @@ import { App } from './app';
 import { routes } from './app.routes';
 import { workspaces } from './core/workspaces';
 import { ApplicationContext } from './core/application-context';
-import { ApiService, SyncExecution, SyncWorkflowStatus } from './core/api.service';
+import { ApiService, type Character, SyncExecution, SyncWorkflowStatus } from './core/api.service';
 import { SynchronizationCoordinator } from './core/synchronization-coordinator';
 import { SourceAttribution } from './shared/source-attribution';
 import { of, Subject, throwError } from 'rxjs';
@@ -58,7 +58,7 @@ const queuedMarketRun: SyncExecution = {
 function apiStub() {
   let queued = false;
   return {
-    characters: () => of([]),
+    characters: () => of([] as Character[]),
     syncStatus: () =>
       of([
         queued
@@ -175,7 +175,9 @@ describe('Frontend foundation', () => {
 
   it('reports a startup character-list failure without clearing existing state', async () => {
     const api = apiStub();
-    vi.spyOn(api, 'characters').mockReturnValueOnce(throwError(() => new Error('unavailable')));
+    vi.spyOn(api, 'characters')
+      .mockReturnValueOnce(throwError(() => new Error('unavailable')))
+      .mockReturnValueOnce(of([{ id: 'recovered', name: 'Recovered Character' }]));
     await TestBed.configureTestingModule({
       imports: [App],
       providers: [provideRouter(routes), { provide: ApiService, useValue: api }],
@@ -190,6 +192,14 @@ describe('Frontend foundation', () => {
     expect(fixture.nativeElement.textContent).toContain(
       'Characters could not be loaded. Try again.',
     );
+    const retry = fixture.nativeElement.querySelector(
+      'button[aria-label="Retry character list"]',
+    ) as HTMLButtonElement;
+    retry.click();
+    fixture.detectChanges();
+
+    expect(context.characters()).toEqual([{ id: 'recovered', name: 'Recovered Character' }]);
+    expect(context.characterListError()).toBeNull();
   });
 
   it('shows a visible ForeverDB link when that source is used', () => {

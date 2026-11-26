@@ -23,10 +23,23 @@ type ProfessionName = 'Mining' | 'Herbalism';
       <section class="panel" role="status">Loading characters…</section>
     }
     @if (listError()) {
-      <section class="panel error" role="alert">{{ listError() }}</section>
+      <section class="panel error" role="alert">
+        {{ listError() }}
+        <button
+          type="button"
+          aria-label="Retry character list"
+          (click)="load()"
+          [disabled]="loading()"
+        >
+          Retry
+        </button>
+      </section>
     }
     @if (loading() && loaded()) {
       <section class="panel" role="status">Refreshing characters…</section>
+    }
+    @if (loaded() && !loading() && characters().length === 0 && !listError()) {
+      <section class="panel" role="status">No characters yet.</section>
     }
     <section class="panel">
       <h2>Create character</h2>
@@ -83,10 +96,14 @@ type ProfessionName = 'Mining' | 'Herbalism';
           <p role="status">{{ characterNotices()[character.id] }}</p>
         }
         @if (expandedId() === character.id) {
-          @if (loadingCharacterId() === character.id && !character.professions) {
+          @if (
+            loadingCharacterId() === character.id &&
+            detailLoadedId() !== character.id &&
+            !characterNotices()[character.id]
+          ) {
             <p role="status">Loading {{ character.name }}…</p>
           }
-          @if (character.professions) {
+          @if (detailLoadedId() === character.id && character.professions) {
             <div class="editor">
               <h3>Character details</h3>
               <label
@@ -231,6 +248,7 @@ export class CharactersPage {
   readonly characterErrors = signal<Record<string, string>>({});
   readonly characterNotices = signal<Record<string, string>>({});
   readonly loadingCharacterId = signal<string | null>(null);
+  readonly detailLoadedId = signal<string | null>(null);
   readonly creating = signal(false);
   name = '';
   includeMining = false;
@@ -255,6 +273,7 @@ export class CharactersPage {
       if (expandedCharacter && selectedCharacter !== expandedCharacter) {
         this.expandedId.set(null);
         this.loadingCharacterId.set(null);
+        this.detailLoadedId.set(null);
         this.detailRequest += 1;
       }
     });
@@ -268,21 +287,18 @@ export class CharactersPage {
     this.listError.set(null);
     this.api.characters().subscribe({
       next: (value) => {
-        if (request !== this.listRequest || !this.context.setCharacters(value, contextRequest)) {
-          return;
+        if (request !== this.listRequest) return;
+        if (this.context.setCharacters(value, contextRequest)) {
+          this.characters.set(value);
+          this.loaded.set(true);
         }
-        this.characters.set(value);
-        this.loaded.set(true);
         this.loading.set(false);
       },
       error: () => {
-        if (
-          request !== this.listRequest ||
-          !this.context.failCharacterListRequest(contextRequest)
-        ) {
-          return;
+        if (request !== this.listRequest) return;
+        if (this.context.failCharacterListRequest(contextRequest)) {
+          this.listError.set('Characters could not be loaded. Try again.');
         }
-        this.listError.set('Characters could not be loaded. Try again.');
         this.loading.set(false);
       },
     });
@@ -341,6 +357,7 @@ export class CharactersPage {
     const selectedCharacter = this.context.characterId();
     this.expandedId.set(character.id);
     this.loadingCharacterId.set(character.id);
+    this.detailLoadedId.set(null);
     this.setCharacterMessage(character.id, null);
     this.api.character(character.id).subscribe({
       next: (value) => {
@@ -368,6 +385,7 @@ export class CharactersPage {
           this.goalTargets[key] = goal?.targetSkill ?? profession.skillLevel;
           this.goalStrategies[key] = goal?.strategy ?? 'Balanced';
         }
+        this.detailLoadedId.set(character.id);
         this.loadingCharacterId.set(null);
       },
       error: () => {
@@ -390,6 +408,7 @@ export class CharactersPage {
   }
 
   rename(character: Character): void {
+    if (!this.isDetailReady(character.id)) return;
     const name = this.editName.trim();
     if (!name) {
       this.setCharacterMessage(character.id, 'Enter a character name.');
@@ -413,6 +432,7 @@ export class CharactersPage {
   }
 
   saveProfession(character: Character, profession: ProfessionName): void {
+    if (!this.isDetailReady(character.id)) return;
     const skillLevel = profession === 'Mining' ? this.editMining : this.editHerbalism;
     if (!this.validSkill(skillLevel)) {
       this.setCharacterMessage(character.id, `Enter a ${profession} skill from 1 to 330.`);
@@ -431,6 +451,7 @@ export class CharactersPage {
   }
 
   saveGoal(character: Character, profession: string): void {
+    if (!this.isDetailReady(character.id)) return;
     if (!this.hasProfession(character, profession)) {
       this.setCharacterMessage(
         character.id,
@@ -455,6 +476,7 @@ export class CharactersPage {
   }
 
   removeProfession(character: Character, profession: string): void {
+    if (!this.isDetailReady(character.id)) return;
     if (
       !confirm(
         `Remove ${profession} from ${character.name}? This also deletes this character's ${profession} goal, if one exists. This cannot be undone.`,
@@ -504,6 +526,10 @@ export class CharactersPage {
 
   private validSkill(value: number): boolean {
     return Number.isInteger(value) && value >= 1 && value <= 330;
+  }
+
+  private isDetailReady(characterId: string): boolean {
+    return this.expandedId() === characterId && this.detailLoadedId() === characterId;
   }
 
   private setCharacterMessage(

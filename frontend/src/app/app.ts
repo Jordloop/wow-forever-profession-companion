@@ -66,6 +66,14 @@ export class App {
     this.context.selectCharacter(id);
   }
 
+  retryCharacterList(): void {
+    const request = this.context.beginCharacterListRequest();
+    this.api.characters().subscribe({
+      next: (value) => this.context.setCharacters(value, request),
+      error: () => this.context.failCharacterListRequest(request),
+    });
+  }
+
   refreshCurrentMarket() {
     this.synchronization
       .trigger('current-market', this.marketDatasetKey(), this.context.market())

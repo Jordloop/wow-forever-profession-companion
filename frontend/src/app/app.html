@@ -48,6 +48,9 @@
     </select>
     @if (context.characterListError()) {
       <small role="alert">{{ context.characterListError() }}</small>
+      <button type="button" aria-label="Retry character list" (click)="retryCharacterList()">
+        Retry
+      </button>
     }
   </header>
   <app-error-notice />

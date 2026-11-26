@@ -81,6 +81,7 @@ describe('CharactersPage', () => {
 
   it('keeps the existing list visible when a later list request fails', () => {
     fixture.componentInstance.characters.set([miningCharacter]);
+    fixture.componentInstance.loaded.set(true);
     api.characters.mockReturnValue(throwError(() => new Error('unavailable')));
 
     fixture.componentInstance.load();
@@ -93,7 +94,35 @@ describe('CharactersPage', () => {
     expect(fixture.nativeElement.textContent).not.toContain('No characters');
   });
 
-  it('ignores stale character-list successes and failures', () => {
+  it('retries a failed list and distinguishes initial failure from an empty result', () => {
+    const component = fixture.componentInstance;
+    component.characters.set([]);
+    component.loaded.set(false);
+    api.characters
+      .mockReturnValueOnce(throwError(() => new Error('unavailable')))
+      .mockReturnValueOnce(of([]));
+
+    component.load();
+    fixture.detectChanges();
+
+    expect(component.loaded()).toBe(false);
+    expect(component.listError()).toBe('Characters could not be loaded. Try again.');
+    expect(fixture.nativeElement.textContent).not.toContain('No characters yet.');
+    const retry = fixture.nativeElement.querySelector(
+      'button[aria-label="Retry character list"]',
+    ) as HTMLButtonElement | null;
+    expect(retry).not.toBeNull();
+
+    retry?.click();
+    fixture.detectChanges();
+
+    expect(component.loaded()).toBe(true);
+    expect(component.characters()).toEqual([]);
+    expect(component.listError()).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('No characters yet.');
+  });
+
+  it('ignores a stale character-list failure after a newer success', () => {
     const stale = new Subject<Character[]>();
     const latest = new Subject<Character[]>();
     api.characters.mockReturnValueOnce(stale).mockReturnValueOnce(latest);
@@ -108,6 +137,54 @@ describe('CharactersPage', () => {
     expect(context.characters().map((character) => character.id)).toEqual([herbalismCharacter.id]);
     expect(fixture.componentInstance.listError()).toBeNull();
     expect(context.characterListError()).toBeNull();
+    expect(fixture.componentInstance.loading()).toBe(false);
+  });
+
+  it('does not let an older list success restore removed characters or clear another selection', () => {
+    const stale = new Subject<Character[]>();
+    const latest = new Subject<Character[]>();
+    api.characters.mockReturnValueOnce(stale).mockReturnValueOnce(latest);
+    const initial = [miningCharacter, herbalismCharacter];
+    fixture.componentInstance.characters.set(initial);
+    context.setCharacters(initial.map(({ id, name }) => ({ id, name })));
+    context.selectCharacter(herbalismCharacter.id);
+
+    fixture.componentInstance.load();
+    fixture.componentInstance.load();
+    latest.next([herbalismCharacter]);
+    stale.next(initial);
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.characters()).toEqual([herbalismCharacter]);
+    expect(context.characters().map(({ id, name }) => ({ id, name }))).toEqual([
+      { id: herbalismCharacter.id, name: herbalismCharacter.name },
+    ]);
+    expect(context.characterId()).toBe(herbalismCharacter.id);
+  });
+
+  it('settles a workspace list request invalidated by a completed mutation', () => {
+    const pendingList = new Subject<Character[]>();
+    api.characters.mockReturnValue(pendingList);
+    fixture.componentInstance.characters.set([miningCharacter]);
+    context.setCharacters([miningCharacter]);
+    context.selectCharacter(miningCharacter.id);
+    fixture.componentInstance.open(miningCharacter);
+    fixture.componentInstance.editName = 'Renamed Mining Character';
+
+    fixture.componentInstance.load();
+    expect(fixture.componentInstance.loading()).toBe(true);
+
+    api.updateCharacter.mockReturnValue(
+      of({ ...miningCharacter, name: 'Renamed Mining Character' }),
+    );
+    fixture.componentInstance.rename(miningCharacter);
+    pendingList.next([miningCharacter]);
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.loading()).toBe(false);
+    expect(fixture.componentInstance.characters()[0].name).toBe('Renamed Mining Character');
+    expect(context.characters()[0].name).toBe('Renamed Mining Character');
+    expect(context.characterId()).toBe(miningCharacter.id);
   });
 
   it('ignores stale detail successes when a different character was opened later', () => {
@@ -179,6 +256,58 @@ describe('CharactersPage', () => {
     expect(fixture.componentInstance.editName).toBe(miningCharacter.name);
   });
 
+  it('does not expose cached editor values while another character detail is pending or failed', () => {
+    const pendingHerbalism = new Subject<Character>();
+    const cachedHerbalism: Character = {
+      ...herbalismCharacter,
+      goals: [{ profession: 'Herbalism', targetSkill: 80, strategy: 'Economy' }],
+      inventory: [{ itemId: 2447, name: 'Peacebloom', quantity: 5, updatedAt: '2026-01-01' }],
+    };
+    api.character.mockImplementation((id: string) =>
+      id === miningCharacter.id ? of(miningCharacter) : pendingHerbalism,
+    );
+    fixture.componentInstance.characters.set([miningCharacter, cachedHerbalism]);
+
+    fixture.componentInstance.open(miningCharacter);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.editName).toBe(miningCharacter.name);
+
+    fixture.componentInstance.open(herbalismCharacter);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.editor')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Loading Herbalism Character');
+
+    const goalKey = fixture.componentInstance.goalKey(herbalismCharacter.id, 'Herbalism');
+    fixture.componentInstance.goalTargets[goalKey] = 40;
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    );
+    fixture.componentInstance.rename(herbalismCharacter);
+    fixture.componentInstance.saveProfession(herbalismCharacter, 'Herbalism');
+    fixture.componentInstance.saveGoal(herbalismCharacter, 'Herbalism');
+    fixture.componentInstance.removeProfession(herbalismCharacter, 'Herbalism');
+    expect(api.updateCharacter).not.toHaveBeenCalled();
+    expect(api.setProfession).not.toHaveBeenCalled();
+    expect(api.setGoal).not.toHaveBeenCalled();
+    expect(api.removeProfession).not.toHaveBeenCalled();
+
+    pendingHerbalism.error(new Error('unavailable'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.editor')).toBeNull();
+    expect(
+      fixture.componentInstance.characters().find((item) => item.id === herbalismCharacter.id),
+    ).toEqual(cachedHerbalism);
+    fixture.componentInstance.rename(herbalismCharacter);
+    fixture.componentInstance.saveProfession(herbalismCharacter, 'Herbalism');
+    fixture.componentInstance.saveGoal(herbalismCharacter, 'Herbalism');
+    fixture.componentInstance.removeProfession(herbalismCharacter, 'Herbalism');
+    expect(api.updateCharacter).not.toHaveBeenCalled();
+    expect(api.setProfession).not.toHaveBeenCalled();
+    expect(api.setGoal).not.toHaveBeenCalled();
+    expect(api.removeProfession).not.toHaveBeenCalled();
+  });
+
   it('preserves known rank caps and associates goal mutations with the selected character profession', () => {
     const component = fixture.componentInstance;
     component.characters.set([miningCharacter]);
@@ -231,6 +360,7 @@ describe('CharactersPage', () => {
     const characters = [miningCharacter, herbalismCharacter];
     fixture.componentInstance.characters.set(characters);
     context.setCharacters(characters.map(({ id, name }) => ({ id, name })));
+    fixture.componentInstance.open(miningCharacter);
     fixture.componentInstance.editName = 'Renamed Mining Character';
 
     fixture.componentInstance.rename(miningCharacter);
@@ -250,6 +380,7 @@ describe('CharactersPage', () => {
     const pendingRename = new Subject<Character>();
     api.updateCharacter.mockReturnValue(pendingRename);
     fixture.componentInstance.characters.set([miningCharacter, herbalismCharacter]);
+    fixture.componentInstance.open(miningCharacter);
     fixture.componentInstance.editName = 'Renamed Mining Character';
 
     fixture.componentInstance.rename(miningCharacter);
@@ -270,6 +401,7 @@ describe('CharactersPage', () => {
   it('surfaces character mutation failures against the character they belong to', () => {
     api.updateCharacter.mockReturnValue(throwError(() => new Error('unavailable')));
     fixture.componentInstance.characters.set([miningCharacter]);
+    fixture.componentInstance.open(miningCharacter);
     fixture.componentInstance.editName = 'Renamed';
 
     fixture.componentInstance.rename(miningCharacter);
