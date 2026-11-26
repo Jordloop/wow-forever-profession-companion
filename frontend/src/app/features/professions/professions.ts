@@ -2,6 +2,7 @@ import { Component, effect, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import {
   ApiService,
+  type Character,
   type EffectiveReferenceField,
   type ProfessionReference,
   type ProfessionRecipe,
@@ -13,6 +14,7 @@ import {
   SourceAttribution,
   sourceAttribution,
   sourceAttributionForSources,
+  sourceAttributionForValue,
 } from '../../shared/source-attribution';
 
 @Component({
@@ -27,7 +29,12 @@ import {
         <section class="panel" role="status">Loading profession data…</section>
       }
       @if (error()) {
-        <section class="panel error" role="alert">{{ error() }}</section>
+        <section class="panel error" role="alert">
+          {{ error() }}
+          <button type="button" (click)="load(profession())" [disabled]="loading()">
+            Retry profession data
+          </button>
+        </section>
       }
       <div class="tabs" role="group" aria-label="Profession">
         <button
@@ -47,100 +54,193 @@ import {
           Herbalism
         </button>
       </div>
-      @for (recipe of recipes(); track recipe.id) {
-        <section class="panel">
-          <strong>{{ recipe.name || 'Unknown recipe' }}</strong>
-          <p>
-            Learned skill: {{ recipe.learnedSkill ?? 'Unknown' }} · Output:
-            {{ recipe.outputQuantity ?? 'Unknown' }} {{ recipe.outputItemName ?? 'Unknown item' }}
-          </p>
-          <app-source-attribution
-            [sources]="attributionForProvider(recipe.outputItemSourceProvider)"
-          />
-          <small>
-            Item source {{ recipe.outputItemSourceProvider || 'unknown' }} · Observed
-            {{ recipe.outputItemSourceObservedAt || 'unknown' }} · Retrieved
-            {{ recipe.outputItemRetrievedAt || 'unknown' }}
-          </small>
-          @for (field of fieldEntries(recipe.effectiveFields); track field.name) {
-            <div class="field-detail">
-              {{ field.name }}: {{ displayValue(field.value.effectiveValue) }} ({{
-                field.value.precedence
-              }}
-              · {{ field.value.verificationStatus }})
-              @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
-                <span>Source: {{ displayValue(field.value.sourceValue) }}</span>
+      <section class="panel">
+        <h2>{{ profession() }}</h2>
+        @if (characterLoading()) {
+          <p role="status">Loading character skills…</p>
+        } @else if (characterError()) {
+          <p role="alert">{{ characterError() }}</p>
+          <button type="button" (click)="loadCharacter()">Retry character skills</button>
+        } @else if (character(); as selectedCharacter) {
+          <p>Skill: {{ characterSkill(selectedCharacter) }}</p>
+        }
+      </section>
+      <section class="panel">
+        <h2>Recipes</h2>
+        @if (!loading() && !error() && recipes().length === 0) {
+          <p>No recipe reference is available for this profession.</p>
+        }
+        @for (recipe of recipes(); track recipe.id) {
+          <div class="reference">
+            <strong>{{ recipe.name || 'Unknown recipe' }}</strong>
+            <p>
+              Learned skill: {{ recipe.learnedSkill ?? 'Unknown' }} · Output:
+              {{ recipe.outputQuantity ?? 'Unknown' }} {{ recipe.outputItemName ?? 'Unknown item' }}
+            </p>
+            <app-source-attribution
+              [sources]="attributionForProvider(recipe.outputItemSourceProvider)"
+            />
+            <app-source-attribution [sources]="effectiveSources(recipe.effectiveFields)" />
+            <details>
+              <summary>Recipe provenance and fields</summary>
+              <small>
+                Item source {{ recipe.outputItemSourceProvider || 'unknown' }} · Observed
+                {{ recipe.outputItemSourceObservedAt || 'unknown' }} · Retrieved
+                {{ recipe.outputItemRetrievedAt || 'unknown' }}
+              </small>
+              @for (field of fieldEntries(recipe.effectiveFields); track field.name) {
+                <div class="field-detail">
+                  {{ field.name }}: {{ displayValue(field.value.effectiveValue) }} ({{
+                    field.value.precedence
+                  }}
+                  · {{ field.value.verificationStatus }})
+                  @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
+                    <span>Source: {{ displayValue(field.value.sourceValue) }}</span>
+                    <app-source-attribution
+                      [sources]="
+                        attributionForSources([
+                          ...field.value.sources,
+                          {
+                            provider: field.value.sourceProvider,
+                            provenance: field.value.provenance,
+                          },
+                        ])
+                      "
+                    />
+                  } @else if (field.value.precedence === 'PRIMARY_SOURCE') {
+                    <app-source-attribution
+                      [sources]="
+                        attributionForProvider(field.value.sourceProvider, field.value.provenance)
+                      "
+                    />
+                  }
+                </div>
               }
-              <app-source-attribution [sources]="attributionForSources(field.value.sources)" />
-            </div>
-          }
-          <button (click)="showMaterials(recipe.id)">Show materials</button>
-          @if (selectedRecipe() === recipe.id) {
-            @for (material of materials(); track material.itemId) {
-              <div>
-                {{ material.quantity ?? 'Unknown' }} × {{ material.name }}
+            </details>
+            <button (click)="showMaterials(recipe.id)">Show materials</button>
+            @if (selectedRecipe() === recipe.id) {
+              @for (material of materials(); track material.itemId) {
+                <div>
+                  {{ material.quantity ?? 'Unknown' }} × {{ material.name }}
+                  <app-source-attribution
+                    [sources]="attributionForProvider(material.itemSourceProvider)"
+                  />
+                  <small>
+                    Item source {{ material.itemSourceProvider || 'unknown' }} · Observed
+                    {{ material.itemSourceObservedAt || 'unknown' }} · Retrieved
+                    {{ material.itemRetrievedAt || 'unknown' }}
+                  </small>
+                  @if (material.effectiveFields['quantity']; as quantityField) {
+                    @if (quantityField.sourceValue != null) {
+                      <small>Source quantity: {{ quantityField.sourceValue }}</small>
+                    }
+                    <small
+                      >{{ quantityField.precedence }} ·
+                      {{ quantityField.verificationStatus }}</small
+                    >
+                    @if (
+                      quantityField.precedence === 'PRIMARY_SOURCE' ||
+                      quantityField.sourceValue != null
+                    ) {
+                      <app-source-attribution
+                        [sources]="
+                          attributionForSources([
+                            ...quantityField.sources,
+                            {
+                              provider: quantityField.sourceProvider,
+                              provenance: quantityField.provenance,
+                            },
+                          ])
+                        "
+                      />
+                    }
+                  }
+                </div>
+              }
+            }
+          </div>
+        }
+      </section>
+      <section class="panel">
+        <h2>Training and gathering reference</h2>
+        @if (!loading() && !error() && referenceData().length === 0) {
+          <p>No training or gathering reference is available for this profession.</p>
+        }
+        @for (
+          reference of referenceData();
+          track reference.subjectType + reference.contextKey + reference.subjectKey
+        ) {
+          <div class="reference">
+            <strong>{{
+              reference.displayName || reference.sourceDisplayName || reference.subjectKey
+            }}</strong>
+            <p>
+              Minimum skill: {{ reference.minimumSkill ?? 'Unknown' }}
+              @if (reference.subjectType === 'training') {
+                · Rank cap: {{ reference.rankCap ?? 'Unknown' }}
+              }
+              @if (reference.subjectType === 'gathering') {
+                · Eligibility: {{ reference.eligibilityStatus }}
+              }
+            </p>
+            <app-source-attribution [sources]="effectiveSources(reference.fields)" />
+            @if (!reference.displayName && reference.sourceDisplayName) {
+              @if (reference.sourceDisplayNameFromCatalog) {
                 <app-source-attribution
-                  [sources]="attributionForProvider(material.itemSourceProvider)"
+                  label="Catalog name source:"
+                  [sources]="attributionForProvider(reference.itemSourceProvider)"
                 />
-                <small>
-                  Item source {{ material.itemSourceProvider || 'unknown' }} · Observed
-                  {{ material.itemSourceObservedAt || 'unknown' }} · Retrieved
-                  {{ material.itemRetrievedAt || 'unknown' }}
-                </small>
-                @if (material.effectiveFields['quantity']?.sourceValue !== null) {
-                  <small
-                    >Source quantity: {{ material.effectiveFields['quantity']?.sourceValue }}</small
-                  >
-                }
-                <small>
-                  {{ material.effectiveFields['quantity']?.precedence }} ·
-                  {{ material.effectiveFields['quantity']?.verificationStatus }}
-                </small>
+              } @else {
                 <app-source-attribution
+                  label="Record name source:"
                   [sources]="
-                    attributionForSources(material.effectiveFields['quantity']?.sources ?? [])
+                    attributionForValue(
+                      reference.fields['displayName']?.sources ?? [],
+                      reference.sourceDisplayName
+                    )
                   "
                 />
-              </div>
-            }
-          }
-        </section>
-      }
-      <h2>Training and gathering reference</h2>
-      @for (
-        reference of referenceData();
-        track reference.subjectType + reference.contextKey + reference.subjectKey
-      ) {
-        <section class="panel">
-          <strong>{{
-            reference.displayName || reference.sourceDisplayName || reference.subjectKey
-          }}</strong>
-          <p>
-            Minimum skill: {{ reference.minimumSkill ?? 'Unknown' }}
-            @if (reference.subjectType === 'training') {
-              · Rank cap: {{ reference.rankCap ?? 'Unknown' }}
-            }
-            @if (reference.subjectType === 'gathering') {
-              · Eligibility: {{ reference.eligibilityStatus }}
-            }
-          </p>
-          @if (!reference.displayName && reference.sourceDisplayName) {
-            <small>Source label is evidence only; no eligible effective label is available.</small>
-          }
-          @for (field of fieldEntries(reference.fields); track field.name) {
-            <div class="field-detail">
-              {{ field.name }}: {{ displayValue(field.value.effectiveValue) }} ({{
-                field.value.precedence
-              }}
-              · {{ field.value.verificationStatus }})
-              @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
-                <span>Source: {{ displayValue(field.value.sourceValue) }}</span>
               }
-              <app-source-attribution [sources]="attributionForSources(field.value.sources)" />
-            </div>
-          }
-        </section>
-      }
+            }
+            <details>
+              <summary>Reference provenance and fields</summary>
+              @if (!reference.displayName && reference.sourceDisplayName) {
+                <small
+                  >Source label is evidence only; no eligible effective label is available.</small
+                >
+              }
+              @for (field of fieldEntries(reference.fields); track field.name) {
+                <div class="field-detail">
+                  {{ field.name }}: {{ displayValue(field.value.effectiveValue) }} ({{
+                    field.value.precedence
+                  }}
+                  · {{ field.value.verificationStatus }})
+                  @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
+                    <span>Source: {{ displayValue(field.value.sourceValue) }}</span>
+                    <app-source-attribution
+                      [sources]="
+                        attributionForSources([
+                          ...field.value.sources,
+                          {
+                            provider: field.value.sourceProvider,
+                            provenance: field.value.provenance,
+                          },
+                        ])
+                      "
+                    />
+                  } @else if (field.value.precedence === 'PRIMARY_SOURCE') {
+                    <app-source-attribution
+                      [sources]="
+                        attributionForProvider(field.value.sourceProvider, field.value.provenance)
+                      "
+                    />
+                  }
+                </div>
+              }
+            </details>
+          </div>
+        }
+      </section>
     }
   `,
   styles: [
@@ -148,6 +248,14 @@ import {
       .field-detail {
         border-top: 1px solid var(--border);
         padding: 8px 0;
+      }
+      .reference {
+        border-top: 1px solid var(--border);
+        padding: 8px 0;
+      }
+      summary {
+        cursor: pointer;
+        margin: 6px 0;
       }
       .field-detail span {
         display: block;
@@ -165,6 +273,7 @@ export class ProfessionsPage {
   private readonly api = inject(ApiService);
   readonly attributionForProvider = sourceAttribution;
   readonly attributionForSources = sourceAttributionForSources;
+  readonly attributionForValue = sourceAttributionForValue;
   readonly profession = signal('Mining');
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
@@ -172,10 +281,18 @@ export class ProfessionsPage {
   readonly selectedRecipe = signal<string | null>(null);
   readonly materials = signal<RecipeMaterial[]>([]);
   readonly referenceData = signal<ProfessionReference[]>([]);
+  readonly character = signal<Character | null>(null);
+  readonly characterLoading = signal(false);
+  readonly characterError = signal<string | null>(null);
   private loadRequest = 0;
   private materialsRequest = 0;
+  private characterRequest = 0;
 
   constructor() {
+    effect(() => {
+      const characterId = this.context.characterId();
+      this.loadCharacter(characterId);
+    });
     effect(() => {
       const characterId = this.context.characterId();
       const profession = this.profession();
@@ -184,7 +301,34 @@ export class ProfessionsPage {
     });
   }
 
+  loadCharacter(characterId = this.context.characterId()): void {
+    const request = ++this.characterRequest;
+    this.character.set(null);
+    this.characterError.set(null);
+    this.characterLoading.set(!!characterId);
+    if (!characterId) return;
+    this.api.character(characterId).subscribe({
+      next: (value) => {
+        if (request !== this.characterRequest || this.context.characterId() !== characterId) return;
+        this.character.set(value);
+        this.characterLoading.set(false);
+      },
+      error: () => {
+        if (request !== this.characterRequest || this.context.characterId() !== characterId) return;
+        this.characterLoading.set(false);
+        this.characterError.set('Character skills could not be loaded. Try again.');
+      },
+    });
+  }
+
+  characterSkill(character: Character): string {
+    const skill = character.professions?.find((item) => item.profession === this.profession());
+    if (!skill) return character.professions ? 'Not assigned' : 'Unknown';
+    return `${skill.skillLevel} / ${skill.rankCap ?? 'Unknown'}`;
+  }
+
   choose(profession: string) {
+    if (this.profession() === profession) return;
     this.profession.set(profession);
     this.selectedRecipe.set(null);
     this.materials.set([]);
@@ -291,6 +435,14 @@ export class ProfessionsPage {
 
   fieldEntries(fields: Record<string, EffectiveReferenceField>) {
     return Object.entries(fields).map(([name, value]) => ({ name, value }));
+  }
+
+  effectiveSources(fields: Record<string, EffectiveReferenceField>) {
+    return this.attributionForSources(
+      Object.values(fields)
+        .filter((field) => field.precedence === 'PRIMARY_SOURCE' && field.effectiveValue != null)
+        .map((field) => ({ provider: field.sourceProvider, provenance: field.provenance })),
+    );
   }
 
   displayValue(value: unknown) {

@@ -27,6 +27,15 @@ public class JdbcCharacterRepository implements CharacterRepository {
     }
 
     @Override
+    public List<Map<String, Object>> listCharacterProfessions() {
+        return jdbc.queryForList("""
+            SELECT character_id AS "characterId", profession, skill_level AS "skillLevel",
+                   rank_cap AS "rankCap"
+            FROM character_profession ORDER BY character_id, profession
+            """);
+    }
+
+    @Override
     public Optional<Map<String, Object>> findCharacter(UUID id) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
             SELECT id, name, created_at AS "createdAt", updated_at AS "updatedAt"
@@ -153,10 +162,20 @@ public class JdbcCharacterRepository implements CharacterRepository {
             SELECT v.item_id AS "internalItemId",
                    count(v.character_id) AS "characterCount",
                    sum(v.quantity) AS "recordedTotal",
-                   bool_or(v.quantity IS NULL) AS "hasUnknown"
+                   count(v.quantity) < (SELECT count(*) FROM character_profile) AS "hasUnknown",
+                   count(v.quantity) AS "knownCharacterCount",
+                   (SELECT count(*) FROM character_profile) AS "totalCharacterCount"
             FROM inventory_entry v
             GROUP BY v.item_id
             ORDER BY v.item_id
+            """);
+    }
+
+    @Override
+    public List<Map<String, Object>> inventoryHoldings() {
+        return jdbc.queryForList("""
+            SELECT item_id AS "internalItemId", character_id AS "characterId", quantity
+            FROM inventory_entry ORDER BY item_id, character_id
             """);
     }
 }

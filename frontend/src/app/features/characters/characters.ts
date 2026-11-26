@@ -42,146 +42,192 @@ type ProfessionName = 'Mining' | 'Herbalism';
       <section class="panel" role="status">No characters yet.</section>
     }
     <section class="panel">
-      <h2>Create character</h2>
-      <label>Name <input [(ngModel)]="name" name="newCharacterName" /></label>
-      <fieldset>
-        <legend>Professions (select at least one)</legend>
-        <label class="choice">
-          <input type="checkbox" [(ngModel)]="includeMining" name="includeMining" />
-          Include Mining
-        </label>
-        @if (includeMining) {
-          <label
-            >Mining skill
-            <input type="number" [(ngModel)]="mining" name="newMiningSkill" min="1" max="330" />
-          </label>
-        }
-        <label class="choice">
-          <input type="checkbox" [(ngModel)]="includeHerbalism" name="includeHerbalism" />
-          Include Herbalism
-        </label>
-        @if (includeHerbalism) {
-          <label
-            >Herbalism skill
-            <input
-              type="number"
-              [(ngModel)]="herbalism"
-              name="newHerbalismSkill"
-              min="1"
-              max="330"
-            />
-          </label>
-        }
-      </fieldset>
-      <button (click)="create()" [disabled]="creating()">
-        {{ creating() ? 'Creating…' : 'Create' }}
+      @if (characters().length) {
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Mining</th>
+                <th scope="col">Herbalism</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (character of characters(); track character.id) {
+                <tr>
+                  <th scope="row">{{ character.name }}</th>
+                  <td>{{ skillFor(character, 'Mining') }}</td>
+                  <td>{{ skillFor(character, 'Herbalism') }}</td>
+                  <td>
+                    <button
+                      (click)="select(character)"
+                      [attr.aria-label]="'Select ' + character.name"
+                    >
+                      Select
+                    </button>
+                    <button (click)="open(character)" [attr.aria-label]="'Open ' + character.name">
+                      Open
+                    </button>
+                    <button
+                      (click)="remove(character)"
+                      [attr.aria-label]="'Delete ' + character.name"
+                    >
+                      Delete
+                    </button>
+                    @if (characterErrors()[character.id]) {
+                      <span class="error" role="alert">{{ characterErrors()[character.id] }}</span>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+      <button (click)="creatingForm.set(!creatingForm())" [attr.aria-expanded]="creatingForm()">
+        {{ creatingForm() ? 'Close creation' : 'Create character' }}
       </button>
     </section>
-    @for (character of characters(); track character.id) {
+    @if (creatingForm()) {
       <section class="panel">
-        <div class="line">
-          <h2>{{ character.name }}</h2>
-          <div>
-            <button (click)="select(character)">Select</button>
-            <button (click)="remove(character)">Delete</button>
-          </div>
-        </div>
-        <button (click)="open(character)">
-          {{ expandedId() === character.id ? 'Reload details' : 'Open' }}
+        <h2>Create character</h2>
+        <label>Name <input [(ngModel)]="name" name="newCharacterName" /></label>
+        <fieldset>
+          <legend>Professions (select at least one)</legend>
+          <label class="choice">
+            <input type="checkbox" [(ngModel)]="includeMining" name="includeMining" />
+            Include Mining
+          </label>
+          @if (includeMining) {
+            <label
+              >Mining skill
+              <input type="number" [(ngModel)]="mining" name="newMiningSkill" min="1" max="330" />
+            </label>
+          }
+          <label class="choice">
+            <input type="checkbox" [(ngModel)]="includeHerbalism" name="includeHerbalism" />
+            Include Herbalism
+          </label>
+          @if (includeHerbalism) {
+            <label
+              >Herbalism skill
+              <input
+                type="number"
+                [(ngModel)]="herbalism"
+                name="newHerbalismSkill"
+                min="1"
+                max="330"
+              />
+            </label>
+          }
+        </fieldset>
+        <button (click)="create()" [disabled]="creating()">
+          {{ creating() ? 'Creating…' : 'Create' }}
         </button>
-        @if (characterErrors()[character.id]) {
-          <p class="error" role="alert">{{ characterErrors()[character.id] }}</p>
-        }
-        @if (characterNotices()[character.id]) {
-          <p role="status">{{ characterNotices()[character.id] }}</p>
-        }
-        @if (expandedId() === character.id) {
-          @if (
-            loadingCharacterId() === character.id &&
-            detailLoadedId() !== character.id &&
-            !characterNotices()[character.id]
-          ) {
-            <p role="status">Loading {{ character.name }}…</p>
-          }
-          @if (detailLoadedId() === character.id && character.professions) {
-            <div class="editor">
-              <h3>Character details</h3>
-              <label
-                >Name <input [(ngModel)]="editName" [name]="'editName' + character.id"
-              /></label>
-              <button (click)="rename(character)">Save name</button>
-              @if (character.professions.length === 0) {
-                <p>No professions are recorded for this character.</p>
-              }
-              @for (profession of character.professions; track profession.profession) {
-                <div class="line">
-                  <span>
-                    {{ profession.profession }} · skill {{ profession.skillLevel }} · rank cap
-                    {{ profession.rankCap ?? 'Unknown' }}
-                  </span>
-                  <button (click)="removeProfession(character, profession.profession)">
-                    Remove {{ profession.profession }}
-                  </button>
-                </div>
-                <div class="goal-editor">
-                  <h4>{{ profession.profession }} goal</h4>
-                  <label>
-                    Target skill
-                    <input
-                      type="number"
-                      [(ngModel)]="goalTargets[goalKey(character.id, profession.profession)]"
-                      [name]="'goalTarget' + character.id + profession.profession"
-                      min="1"
-                      max="330"
-                    />
-                  </label>
-                  <label>
-                    Strategy
-                    <select
-                      [(ngModel)]="goalStrategies[goalKey(character.id, profession.profession)]"
-                      [name]="'goalStrategy' + character.id + profession.profession"
-                    >
-                      <option value="Speed">Speed</option>
-                      <option value="Economy">Economy</option>
-                      <option value="Balanced">Balanced</option>
-                    </select>
-                  </label>
-                  <button (click)="saveGoal(character, profession.profession)">
-                    Save {{ profession.profession }} goal
-                  </button>
-                </div>
-              }
-              <h3>Profession skills</h3>
-              <label
-                >Mining skill
-                <input
-                  type="number"
-                  [(ngModel)]="editMining"
-                  [name]="'editMining' + character.id"
-                  min="1"
-                  max="330"
-                />
-              </label>
-              <button (click)="saveProfession(character, 'Mining')">
-                {{ hasProfession(character, 'Mining') ? 'Save Mining' : 'Add Mining' }}
-              </button>
-              <label
-                >Herbalism skill
-                <input
-                  type="number"
-                  [(ngModel)]="editHerbalism"
-                  [name]="'editHerbalism' + character.id"
-                  min="1"
-                  max="330"
-                />
-              </label>
-              <button (click)="saveProfession(character, 'Herbalism')">
-                {{ hasProfession(character, 'Herbalism') ? 'Save Herbalism' : 'Add Herbalism' }}
-              </button>
-            </div>
-          }
-        }
       </section>
+    }
+    @for (character of characters(); track character.id) {
+      @if (expandedId() === character.id) {
+        <section class="panel">
+          <div class="line">
+            <h2>{{ character.name }}</h2>
+            <button (click)="closeDetails()">Close details</button>
+          </div>
+          <button (click)="open(character)">
+            {{ expandedId() === character.id ? 'Reload details' : 'Open' }}
+          </button>
+          @if (characterNotices()[character.id]) {
+            <p role="status">{{ characterNotices()[character.id] }}</p>
+          }
+          @if (expandedId() === character.id) {
+            @if (
+              loadingCharacterId() === character.id &&
+              detailLoadedId() !== character.id &&
+              !characterNotices()[character.id]
+            ) {
+              <p role="status">Loading {{ character.name }}…</p>
+            }
+            @if (detailLoadedId() === character.id && character.professions) {
+              <div class="editor">
+                <h3>Character details</h3>
+                <label
+                  >Name <input [(ngModel)]="editName" [name]="'editName' + character.id"
+                /></label>
+                <button (click)="rename(character)">Save name</button>
+                @if (character.professions.length === 0) {
+                  <p>No professions are recorded for this character.</p>
+                }
+                @for (profession of character.professions; track profession.profession) {
+                  <div class="line">
+                    <span>
+                      {{ profession.profession }} · skill {{ profession.skillLevel }} · rank cap
+                      {{ profession.rankCap ?? 'Unknown' }}
+                    </span>
+                    <button (click)="removeProfession(character, profession.profession)">
+                      Remove {{ profession.profession }}
+                    </button>
+                  </div>
+                  <div class="goal-editor">
+                    <h4>{{ profession.profession }} goal</h4>
+                    <label>
+                      Target skill
+                      <input
+                        type="number"
+                        [(ngModel)]="goalTargets[goalKey(character.id, profession.profession)]"
+                        [name]="'goalTarget' + character.id + profession.profession"
+                        min="1"
+                        max="330"
+                      />
+                    </label>
+                    <label>
+                      Strategy
+                      <select
+                        [(ngModel)]="goalStrategies[goalKey(character.id, profession.profession)]"
+                        [name]="'goalStrategy' + character.id + profession.profession"
+                      >
+                        <option value="Speed">Speed</option>
+                        <option value="Economy">Economy</option>
+                        <option value="Balanced">Balanced</option>
+                      </select>
+                    </label>
+                    <button (click)="saveGoal(character, profession.profession)">
+                      Save {{ profession.profession }} goal
+                    </button>
+                  </div>
+                }
+                <h3>Profession skills</h3>
+                <label
+                  >Mining skill
+                  <input
+                    type="number"
+                    [(ngModel)]="editMining"
+                    [name]="'editMining' + character.id"
+                    min="1"
+                    max="330"
+                  />
+                </label>
+                <button (click)="saveProfession(character, 'Mining')">
+                  {{ hasProfession(character, 'Mining') ? 'Save Mining' : 'Add Mining' }}
+                </button>
+                <label
+                  >Herbalism skill
+                  <input
+                    type="number"
+                    [(ngModel)]="editHerbalism"
+                    [name]="'editHerbalism' + character.id"
+                    min="1"
+                    max="330"
+                  />
+                </label>
+                <button (click)="saveProfession(character, 'Herbalism')">
+                  {{ hasProfession(character, 'Herbalism') ? 'Save Herbalism' : 'Add Herbalism' }}
+                </button>
+              </div>
+            }
+          }
+        </section>
+      }
     }
   `,
   styles: [
@@ -228,6 +274,22 @@ type ProfessionName = 'Mining' | 'Herbalism';
         margin: 8px 0;
         padding-top: 8px;
       }
+      .table-scroll {
+        overflow-x: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+      }
+      th,
+      td {
+        padding: 8px;
+        border-bottom: 1px solid var(--border);
+      }
+      td button {
+        margin-right: 4px;
+      }
       .error {
         color: var(--danger, #f88);
       }
@@ -250,6 +312,7 @@ export class CharactersPage {
   readonly loadingCharacterId = signal<string | null>(null);
   readonly detailLoadedId = signal<string | null>(null);
   readonly creating = signal(false);
+  readonly creatingForm = signal(false);
   name = '';
   includeMining = false;
   includeHerbalism = false;
@@ -339,6 +402,7 @@ export class CharactersPage {
     this.api.createCharacter(this.name.trim(), professions).subscribe({
       next: () => {
         this.creating.set(false);
+        this.creatingForm.set(false);
         this.name = '';
         this.includeMining = false;
         this.includeHerbalism = false;
@@ -405,6 +469,13 @@ export class CharactersPage {
 
   select(character: Character): void {
     this.context.selectCharacter(character.id);
+  }
+
+  closeDetails(): void {
+    this.expandedId.set(null);
+    this.detailLoadedId.set(null);
+    this.loadingCharacterId.set(null);
+    this.detailRequest += 1;
   }
 
   rename(character: Character): void {
@@ -518,6 +589,11 @@ export class CharactersPage {
 
   hasProfession(character: Character, profession: string): boolean {
     return character.professions?.some((item) => item.profession === profession) ?? false;
+  }
+
+  skillFor(character: Character, profession: string): string {
+    const skill = character.professions?.find((item) => item.profession === profession)?.skillLevel;
+    return skill == null ? 'Unknown' : String(skill);
   }
 
   goalKey(characterId: string, profession: string): string {

@@ -11,6 +11,7 @@ test('records, confirms, edits, and removes contextual gathering corrections', a
 
   await page.goto('/reference-data');
   await expect(page.getByRole('heading', { name: 'Reference Data', exact: true })).toBeVisible();
+  await page.getByText('Manual gathering reference', { exact: true }).first().click();
   const assertionForm = page
     .locator('section.panel')
     .filter({ has: page.getByRole('heading', { name: 'Manual gathering reference' }) });
@@ -21,6 +22,9 @@ test('records, confirms, edits, and removes contextual gathering corrections', a
   await expect(
     page.getByRole('status').getByText('Gathering reference saved as unverified.'),
   ).toBeVisible();
+  await page.getByText('Browse effective reference values', { exact: true }).click();
+  await page.getByText('Gathering assertions', { exact: true }).first().click();
+  await page.getByText('Manual corrections and review items', { exact: true }).first().click();
   await expect(page.getByText(itemName, { exact: true }).first()).toBeVisible();
   await expect(page.getByText('Gathering eligibility: UNKNOWN')).toBeVisible();
 
@@ -42,10 +46,13 @@ test('records, confirms, edits, and removes contextual gathering corrections', a
   await correctionForm.getByRole('button', { name: 'Save correction' }).click();
   await expect(page.getByRole('status').getByText('Correction saved as unverified.')).toBeVisible();
   await expect(page.getByText('Gathering eligibility: ELIGIBLE')).toBeVisible();
-  const foreverDbAttribution = page.locator(
-    'app-source-attribution a[href="https://foreverdb.net"]',
+  await expect(page.getByRole('link', { name: 'Open evidence' }).first()).toHaveAttribute(
+    'href',
+    'https://foreverdb.net/cp06-test-reference',
   );
-  await expect(foreverDbAttribution.first()).toBeVisible();
+  await expect(page.locator('app-source-attribution a[href="https://foreverdb.net"]')).toHaveCount(
+    0,
+  );
 
   const correctionCard = page
     .locator('section.panel')

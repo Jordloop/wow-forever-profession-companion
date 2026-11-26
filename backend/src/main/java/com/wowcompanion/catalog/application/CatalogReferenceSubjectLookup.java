@@ -31,10 +31,11 @@ public class CatalogReferenceSubjectLookup implements ReferenceSubjectLookup {
     }
 
     @Override
-    public Map<Long, String> itemNames(Set<Long> canonicalIds) {
+    public Map<Long, ItemLabel> itemLabels(Set<Long> canonicalIds) {
         return catalog.findByCanonicalIds(canonicalIds).entrySet().stream()
                 .collect(java.util.stream.Collectors.toUnmodifiableMap(
-                        Map.Entry::getKey, entry -> entry.getValue().name()));
+                        Map.Entry::getKey, entry -> new ItemLabel(
+                                entry.getValue().name(), entry.getValue().sourceProvider())));
     }
 
     public String professionForRecipe(String canonicalRecipeId) {

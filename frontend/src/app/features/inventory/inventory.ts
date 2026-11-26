@@ -1,17 +1,34 @@
-import { CommonModule } from '@angular/common';
-import { Component, effect, inject, signal } from '@angular/core';
+import { CommonModule, DOCUMENT } from '@angular/common';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  QueryList,
+  ViewChild,
+  ViewChildren,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { finalize } from 'rxjs';
 import { ApiService, CatalogItem, Character } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { workspaces } from '../../core/workspaces';
+import {
+  SourceAttribution,
+  sourceAttribution,
+  sourceAttributionForSources,
+} from '../../shared/source-attribution';
 import { InventoryDrafts } from './inventory-drafts';
 
 type InventoryEntry = NonNullable<Character['inventory']>[number];
 
 @Component({
   selector: 'app-inventory-page',
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, SourceAttribution],
   template: `
     <h1>{{ workspace.title }}</h1>
     @if (!context.characterId()) {
@@ -35,11 +52,21 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
       @if (saveError()) {
         <section class="notice error" role="alert">
           <p>{{ saveError() }}</p>
+          <app-source-attribution
+            label="Catalog name source:"
+            [sources]="attributionForProvider(saveErrorItem()?.sourceProvider)"
+          />
           <small>Your unsaved edits are retained. Correct the values or retry the save.</small>
         </section>
       }
       @if (saveMessage()) {
-        <p class="notice success" role="status">{{ saveMessage() }}</p>
+        <div class="notice success" role="status">
+          {{ saveMessage() }}
+          <app-source-attribution
+            label="Catalog name source:"
+            [sources]="attributionForProvider(saveMessageItem()?.sourceProvider)"
+          />
+        </div>
       }
       @if (draftCount() > 0) {
         <section class="notice" role="status">
@@ -63,71 +90,8 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
         </section>
       }
       <section class="panel">
-        <h2>Single item quantity</h2>
-        <label>
-          Item
-          <select
-            aria-label="Inventory item"
-            [ngModel]="selectedItem"
-            (ngModelChange)="selectItem($event)"
-            [disabled]="itemsLoading() || inventoryLoading() || inventoryError() !== ''"
-          >
-            @for (item of items(); track item.id) {
-              <option [ngValue]="item">{{ item.name }}</option>
-            }
-          </select>
-        </label>
-        @if (selectedItem; as item) {
-          <label>
-            Quantity (blank means unknown)
-            <input
-              aria-label="Quantity (blank means unknown)"
-              type="number"
-              min="0"
-              step="1"
-              placeholder="Unknown"
-              [ngModel]="quantity"
-              (ngModelChange)="editSelectedQuantity($event)"
-              [disabled]="inventoryLoading() || inventoryError() !== ''"
-            />
-          </label>
-          @if (lastUpdated(item.id); as updatedAt) {
-            <p class="muted">
-              Last saved {{ updatedAt | date: 'medium' }}
-              @if (hasDraft(item.id)) {
-                · unsaved change
-              }
-            </p>
-          } @else {
-            <p class="muted">No quantity has been recorded for this character and item.</p>
-          }
-          <button
-            type="button"
-            [disabled]="
-              inventoryLoading() ||
-              inventoryError() !== '' ||
-              isSingleSaving() ||
-              isBulkSaving() ||
-              !isValidQuantity(quantity)
-            "
-            (click)="save()"
-          >
-            {{ isSingleSaving() ? 'Saving…' : 'Save quantity' }}
-          </button>
-          <button
-            type="button"
-            [disabled]="
-              inventoryLoading() || inventoryError() !== '' || isSingleSaving() || isBulkSaving()
-            "
-            (click)="setUnknown()"
-          >
-            Set unknown
-          </button>
-        }
-      </section>
-      <section class="panel">
         <div class="line">
-          <h2>Character holdings</h2>
+          <h2>{{ selectedCharacterName() }} holdings</h2>
           <button
             type="button"
             [disabled]="isBulkSaving() || inventoryLoading() || inventoryError() !== ''"
@@ -136,6 +100,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
             {{ bulkEditing() ? 'Stop editing' : 'Bulk edit' }}
           </button>
         </div>
+        <p class="muted">Edit a quantity and press Enter to save; blank means unknown.</p>
         <label>
           Add item
           <select
@@ -150,6 +115,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
             }
           </select>
         </label>
+        <app-source-attribution label="Catalog names source:" [sources]="catalogAttribution()" />
         <button
           type="button"
           [disabled]="!itemToAdd || inventoryLoading() || inventoryError() !== ''"
@@ -172,7 +138,13 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
               <tbody>
                 @for (item of visibleItems(); track item.id) {
                   <tr>
-                    <th scope="row">{{ item.name }}</th>
+                    <th scope="row">
+                      {{ item.name }}
+                      <app-source-attribution
+                        label="Catalog name source:"
+                        [sources]="attributionForProvider(item.sourceProvider)"
+                      />
+                    </th>
                     <td>
                       @if (bulkEditing()) {
                         <input
@@ -185,8 +157,40 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
                           (ngModelChange)="editItem(item.id, $event)"
                           [disabled]="isBulkSaving()"
                         />
+                      } @else if (editingItemId() === item.id) {
+                        <input
+                          [attr.aria-label]="item.name + ' quantity (blank means unknown)'"
+                          type="number"
+                          min="0"
+                          step="1"
+                          placeholder="Unknown"
+                          #inlineQuantity
+                          [ngModel]="quantity"
+                          (ngModelChange)="editSelectedQuantity($event)"
+                          (keydown.enter)="save()"
+                          [disabled]="isSingleSaving() || isBulkSaving()"
+                        />
+                        <button
+                          type="button"
+                          (click)="save()"
+                          [disabled]="hasPendingSave() || !isValidQuantity(quantity)"
+                        >
+                          Save
+                        </button>
                       } @else {
-                        {{ displayQuantity(quantityFor(item.id)) }}
+                        <button
+                          type="button"
+                          class="quantity"
+                          #quantityButton
+                          [attr.data-item-id]="item.id"
+                          [attr.aria-label]="'Edit ' + item.name + ' quantity'"
+                          (click)="startEditing(item)"
+                          [disabled]="
+                            inventoryLoading() || inventoryError() !== '' || hasPendingSave()
+                          "
+                        >
+                          {{ displayQuantity(quantityFor(item.id)) }}
+                        </button>
                       }
                     </td>
                     <td>
@@ -237,6 +241,9 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
               <thead>
                 <tr>
                   <th scope="col">Item</th>
+                  @for (character of context.characters(); track character.id) {
+                    <th scope="col">{{ character.name }}</th>
+                  }
                   <th scope="col">Known quantity subtotal</th>
                   <th scope="col">Characters recorded</th>
                   <th scope="col">Completeness</th>
@@ -245,12 +252,26 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
               <tbody>
                 @for (total of totals(); track total.itemId) {
                   <tr>
-                    <th scope="row">{{ total.name }}</th>
+                    <th scope="row">
+                      {{ total.name }}
+                      <app-source-attribution
+                        label="Catalog name source:"
+                        [sources]="attributionForProvider(total.itemSourceProvider)"
+                      />
+                    </th>
+                    @for (character of context.characters(); track character.id) {
+                      <td>{{ displayQuantity(holdingFor(total, character.id)) }}</td>
+                    }
                     <td>{{ total.recordedTotal == null ? 'Unknown' : total.recordedTotal }}</td>
-                    <td>{{ total.characterCount }}</td>
+                    <td>
+                      {{ total.knownCharacterCount }} / {{ total.totalCharacterCount }} known ({{
+                        total.characterCount
+                      }}
+                      recorded)
+                    </td>
                     <td>
                       {{
-                        total.hasUnknown ? 'Incomplete: some quantities are unknown' : 'Complete'
+                        total.hasUnknown ? 'Incomplete: quantities missing or unknown' : 'Complete'
                       }}
                     </td>
                   </tr>
@@ -292,6 +313,12 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
       input[type='number'] {
         width: 120px;
       }
+      .quantity {
+        color: var(--accent);
+        background: transparent;
+        border: 0;
+        padding: 0;
+      }
       .table-scroll {
         max-height: 55vh;
         overflow: auto;
@@ -324,8 +351,18 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
   ],
 })
 export class InventoryPage {
+  @ViewChild('inlineQuantity')
+  set inlineQuantity(input: ElementRef<HTMLInputElement> | undefined) {
+    input?.nativeElement.focus();
+  }
+
+  @ViewChildren('quantityButton') private quantityButtons!: QueryList<
+    ElementRef<HTMLButtonElement>
+  >;
   readonly workspace = workspaces.find((workspace) => workspace.path === 'inventory')!;
   readonly context = inject(ApplicationContext);
+  private readonly injector = inject(Injector);
+  private readonly document = inject(DOCUMENT);
   private readonly api = inject(ApiService);
   private readonly drafts = inject(InventoryDrafts);
   readonly items = signal<CatalogItem[]>([]);
@@ -334,25 +371,37 @@ export class InventoryPage {
     Array<{
       itemId: number;
       name: string;
+      itemSourceProvider?: string | null;
       characterCount: number;
       recordedTotal: number | null;
       hasUnknown: boolean;
+      knownCharacterCount: number;
+      totalCharacterCount: number;
+      holdings: Array<{ characterId: string; quantity: number | null }>;
     }>
   >([]);
   readonly itemsLoading = signal(true);
   readonly inventoryLoading = signal(false);
   readonly bulkEditing = signal(false);
+  readonly editingItemId = signal<number | null>(null);
   readonly itemsError = signal('');
   readonly inventoryError = signal('');
   readonly totalsError = signal('');
   readonly saveError = signal('');
   readonly saveMessage = signal('');
+  readonly saveMessageItem = signal<CatalogItem | null>(null);
+  readonly saveErrorItem = signal<CatalogItem | null>(null);
+  readonly attributionForProvider = sourceAttribution;
+  readonly catalogAttribution = computed(() =>
+    sourceAttributionForSources(this.items().map((item) => ({ provider: item.sourceProvider }))),
+  );
   selectedItem: CatalogItem | null = null;
   itemToAdd: CatalogItem | null = null;
   quantity: number | null = null;
   private characterRequest = 0;
   private totalsRequest = 0;
   private visibleCharacterId: string | null = null;
+  private pendingFocusItemId: number | null = null;
 
   constructor() {
     this.loadItems();
@@ -363,6 +412,7 @@ export class InventoryPage {
     });
     effect(() => {
       this.drafts.inventoryTotalsVersion();
+      this.context.characters();
       this.loadTotals();
     });
   }
@@ -408,6 +458,11 @@ export class InventoryPage {
     this.syncSelectedQuantity();
   }
 
+  startEditing(item: CatalogItem): void {
+    this.selectItem(item);
+    this.editingItemId.set(item.id);
+  }
+
   editSelectedQuantity(quantity: number | null): void {
     this.quantity = quantity;
     const characterId = this.context.characterId();
@@ -444,6 +499,7 @@ export class InventoryPage {
     const item = this.selectedItem;
     const quantity = this.quantity;
     if (!characterId || !item || this.inventoryLoading() || this.inventoryError()) return;
+    this.saveErrorItem.set(null);
     if (!this.isValidQuantity(quantity)) {
       this.saveError.set('Enter a nonnegative whole quantity or leave it blank for unknown.');
       return;
@@ -465,24 +521,27 @@ export class InventoryPage {
           this.drafts.markSaved(characterId);
           if (this.context.characterId() === characterId && this.selectedItem?.id === item.id) {
             this.saveMessage.set(`${item.name} quantity saved.`);
+            this.saveMessageItem.set(item);
+            if (!this.drafts.get(characterId, item.id)) {
+              if (this.editingItemId() === item.id) this.pendingFocusItemId = item.id;
+              this.editingItemId.set(null);
+            }
           }
         },
         error: () => {
           if (this.context.characterId() === characterId && this.selectedItem?.id === item.id) {
             this.saveError.set(`Could not save ${item.name}.`);
+            this.saveErrorItem.set(item);
           }
         },
       });
   }
 
-  setUnknown(): void {
-    this.editSelectedQuantity(null);
-    this.save();
-  }
-
   saveBulk(): void {
     const characterId = this.context.characterId();
     if (!characterId || this.inventoryLoading() || this.inventoryError()) return;
+    this.saveErrorItem.set(null);
+    this.saveMessageItem.set(null);
     const submittedDrafts = this.drafts.forCharacter(characterId);
     if (submittedDrafts.length === 0) return;
     if (submittedDrafts.some((update) => !this.isValidQuantity(update.quantity))) {
@@ -524,6 +583,7 @@ export class InventoryPage {
     if (!characterId || this.drafts.hasPendingSave(characterId)) return;
     if (this.drafts.forCharacter(characterId).length === 0) {
       this.bulkEditing.set(false);
+      this.editingItemId.set(null);
       return;
     }
     if (!confirm('Discard unsaved inventory edits for this character?')) return;
@@ -594,6 +654,13 @@ export class InventoryPage {
     return quantity == null ? 'Unknown' : String(quantity);
   }
 
+  holdingFor(
+    total: { holdings: Array<{ characterId: string; quantity: number | null }> },
+    characterId: string,
+  ): number | null {
+    return total.holdings.find((holding) => holding.characterId === characterId)?.quantity ?? null;
+  }
+
   isValidQuantity(quantity: number | null): boolean {
     return quantity == null || (Number.isInteger(quantity) && quantity >= 0);
   }
@@ -608,8 +675,10 @@ export class InventoryPage {
     this.quantity = null;
     this.inventoryError.set('');
     this.inventoryLoading.set(false);
-    this.bulkEditing.set(false);
     if (characterChanged) {
+      this.bulkEditing.set(false);
+      this.editingItemId.set(null);
+      this.pendingFocusItemId = null;
       this.saveError.set('');
       this.saveMessage.set('');
     }
@@ -626,7 +695,21 @@ export class InventoryPage {
         this.inventory.set(character.inventory ?? []);
         this.inventoryLoading.set(false);
         this.syncSelectedQuantity();
-        this.bulkEditing.set(this.draftCount() > 0);
+        if (characterChanged) this.bulkEditing.set(this.draftCount() > 0);
+        const focusItemId = this.pendingFocusItemId;
+        this.pendingFocusItemId = null;
+        if (focusItemId !== null) {
+          afterNextRender(
+            () => {
+              if (this.document.activeElement === this.document.body) {
+                this.quantityButtons
+                  .find((button) => button.nativeElement.dataset['itemId'] === String(focusItemId))
+                  ?.nativeElement.focus();
+              }
+            },
+            { injector: this.injector },
+          );
+        }
       },
       error: () => {
         if (request !== this.characterRequest || this.context.characterId() !== characterId) return;

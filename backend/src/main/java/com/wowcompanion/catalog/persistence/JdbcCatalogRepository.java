@@ -24,7 +24,8 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
     public List<Map<String, Object>> searchItems(String query) {
         return jdbc.queryForList("""
             SELECT canonical_id AS "id", name, vendor_sell_copper AS "vendorSellCopper",
-                   retrieved_at AS "retrievedAt", verification_status AS "verificationStatus"
+                   retrieved_at AS "retrievedAt", verification_status AS "verificationStatus",
+                   source_provider AS "sourceProvider"
             FROM catalog_item
             WHERE LOWER(name) LIKE LOWER(?)
             ORDER BY name

@@ -12,7 +12,11 @@ import {
 import { HttpErrorResponse } from '@angular/common/http';
 import { ApplicationContext } from '../../core/application-context';
 import { workspaces } from '../../core/workspaces';
-import { SourceAttribution, type DataSource } from '../../shared/source-attribution';
+import {
+  SourceAttribution,
+  sourceAttribution,
+  type DataSource,
+} from '../../shared/source-attribution';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subject, catchError, map, of, switchMap, timer } from 'rxjs';
 
@@ -60,13 +64,19 @@ const CHART_BOTTOM = 190;
           <p class="muted">No catalog items are currently available.</p>
         }
         @for (item of items(); track item.id) {
-          <button
-            type="button"
-            (click)="select(item)"
-            [class.selected]="selected()?.id === item.id"
-          >
-            {{ item.name }}
-          </button>
+          <div>
+            <button
+              type="button"
+              (click)="select(item)"
+              [class.selected]="selected()?.id === item.id"
+            >
+              {{ item.name }}
+            </button>
+            <app-source-attribution
+              label="Catalog name source:"
+              [sources]="attributionForProvider(item.sourceProvider)"
+            />
+          </div>
         }
       </div>
     </section>
@@ -75,6 +85,10 @@ const CHART_BOTTOM = 190;
       @for (item of watched(); track item.itemId) {
         <div class="watch-row">
           <button type="button" (click)="selectById(item.itemId)">{{ item.name }}</button>
+          <app-source-attribution
+            label="Catalog name source:"
+            [sources]="attributionForProvider(item.itemSourceProvider)"
+          />
           <span>
             {{ money(item.minimumCopper) }} minimum · Supply
             {{ item.supplyComplete && item.supply != null ? item.supply : 'Unknown' }} ·
@@ -92,6 +106,10 @@ const CHART_BOTTOM = 190;
     @if (selectedMarket(); as market) {
       <section class="panel">
         <h2>{{ market.name }}</h2>
+        <app-source-attribution
+          label="Catalog name source:"
+          [sources]="attributionForProvider(market.sourceProvider)"
+        />
         <p>
           Minimum unit price: {{ money(market.minimumCopper) }} · Listing-record median:
           {{ money(market.medianCopper) }}
@@ -154,6 +172,10 @@ const CHART_BOTTOM = 190;
     @if (selected() && !selectedMarket()) {
       <section class="panel">
         <h2>{{ selected()?.name }}</h2>
+        <app-source-attribution
+          label="Catalog name source:"
+          [sources]="attributionForProvider(selected()?.sourceProvider)"
+        />
         @if (marketLoading()) {
           <p>Loading market snapshot…</p>
         } @else if (marketError()) {
@@ -426,17 +448,14 @@ export class MarketPage {
     }));
     return { start, end, observations, points, minimum, maximum, priceTicks, timeTicks };
   });
-  readonly historySourceNames = computed(() =>
-    this.sourceNames(
-      this.history()
-        .map((point) => point.provenance ?? '')
-        .join(' '),
-    ),
-  );
+  readonly historySourceNames = computed(() => [
+    ...new Set(this.history().flatMap((point) => this.sourceNames(point.provenance))),
+  ]);
   readonly watched = signal<
     Array<{
       itemId: number;
       name: string;
+      itemSourceProvider?: string | null;
       minimumCopper: number | null;
       medianCopper: number | null;
       quantityWeightedMedianCopper: number | null;
@@ -651,8 +670,11 @@ export class MarketPage {
     this.historySeries.set(series);
   }
 
+  readonly attributionForProvider = sourceAttribution;
+
   sourceNames(provenance: string | null): DataSource[] {
     const normalized = (provenance ?? '').toLowerCase();
+    if (normalized.includes('synthetic') || normalized.includes('ux review fixture')) return [];
     return (['foreverdb', 'blizzard', 'tk'] as DataSource[]).filter((source) =>
       normalized.includes(source),
     );

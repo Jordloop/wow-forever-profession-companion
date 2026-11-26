@@ -96,24 +96,43 @@ test('creates a selected profession, edits its goal, and confirms destructive re
   const fixtureName = `Browser Fixture ${testInfo.project.name}-${testInfo.workerIndex}-${randomUUID().slice(0, 8)}`;
 
   await page.goto('/characters');
+  await page.getByRole('button', { name: 'Create character' }).click();
   await page.getByLabel('Name').fill(fixtureName);
   await page.getByLabel('Include Mining').check();
   await page.getByLabel('Mining skill').fill('45');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
 
-  const characterHeading = page.getByRole('heading', {
-    name: fixtureName,
-    exact: true,
-  });
-  await expect(characterHeading).toBeVisible();
-  const characterCard = characterHeading.locator('xpath=ancestor::section');
+  const characterRow = page.getByRole('row').filter({ hasText: fixtureName });
+  await expect(characterRow).toBeVisible();
 
   try {
-    await characterCard.getByRole('button', { name: 'Select', exact: true }).click();
+    await characterRow.getByRole('button', { name: `Select ${fixtureName}` }).click();
     await expect(
       page.getByRole('combobox', { name: 'Character' }).locator('option:checked'),
     ).toHaveText(fixtureName);
 
+    await page.route('**/api/v1/catalog/recipes?*', async (route) => {
+      const profession = new URL(route.request().url()).searchParams.get('profession');
+      await route.fulfill({
+        json: [
+          {
+            id: `synthetic-${profession}`,
+            profession,
+            name: `${profession} synthetic recipe`,
+            learnedSkill: 1,
+            outputQuantity: 1,
+            outputItemId: null,
+            outputItemName: null,
+            outputItemSourceProvider: null,
+            outputItemSourceObservedAt: null,
+            outputItemRetrievedAt: null,
+            verificationStatus: 'UNVERIFIED',
+            provenance: 'SYNTHETIC_FIXTURE',
+            effectiveFields: {},
+          },
+        ],
+      });
+    });
     await page.getByRole('link', { name: 'Professions', exact: true }).click();
     const miningTab = page.getByRole('button', { name: 'Mining', exact: true });
     const herbalismTab = page.getByRole('button', { name: 'Herbalism', exact: true });
@@ -123,13 +142,22 @@ test('creates a selected profession, edits its goal, and confirms destructive re
     await expect(miningTab).toHaveCSS('font-weight', '600');
     await expect(tabs).toHaveCSS('gap', '5px');
     await expect(tabs).toHaveCSS('margin', '8px 0px');
+    await expect(page.getByText('Mining synthetic recipe')).toBeVisible();
+    await miningTab.click();
+    await expect(page.getByText('Mining synthetic recipe')).toBeVisible();
     await herbalismTab.click();
     await expect(miningTab).toHaveAttribute('aria-pressed', 'false');
     await expect(herbalismTab).toHaveAttribute('aria-pressed', 'true');
     await expect(herbalismTab).toHaveCSS('background-color', 'rgb(213, 180, 123)');
+    await expect(page.getByText('Herbalism synthetic recipe')).toBeVisible();
+    await herbalismTab.click();
+    await expect(page.getByText('Herbalism synthetic recipe')).toBeVisible();
     await page.getByRole('link', { name: 'Characters', exact: true }).click();
 
-    await characterCard.getByRole('button', { name: 'Open', exact: true }).click();
+    await characterRow.getByRole('button', { name: `Open ${fixtureName}` }).click();
+    const characterCard = page.locator('section.panel').filter({
+      has: page.getByRole('heading', { name: fixtureName, exact: true }),
+    });
     await expect(characterCard.getByText('Mining · skill 45 · rank cap Unknown')).toBeVisible();
     await characterCard.getByLabel('Target skill').fill('75');
     await characterCard.getByRole('button', { name: 'Save Mining goal' }).click();
@@ -148,7 +176,7 @@ test('creates a selected profession, edits its goal, and confirms destructive re
     await expect(characterCard.getByRole('heading', { name: 'Mining goal' })).toHaveCount(0);
   } finally {
     page.once('dialog', (dialog) => dialog.accept());
-    await characterCard.getByRole('button', { name: 'Delete', exact: true }).click();
-    await expect(characterHeading).toHaveCount(0);
+    await characterRow.getByRole('button', { name: `Delete ${fixtureName}` }).click();
+    await expect(characterRow).toHaveCount(0);
   }
 });

@@ -8,8 +8,20 @@ import {
   type RecipeMaterial,
 } from '../../core/api.service';
 import { ReferenceDataPage } from './reference-data';
+import { sourceAttribution, sourceAttributionForValue } from '../../shared/source-attribution';
 
 describe('ReferenceDataPage', () => {
+  it('does not credit a provider for data explicitly marked synthetic', () => {
+    expect(sourceAttribution('FOREVERDB', 'SYNTHETIC_FIXTURE')).toEqual([]);
+    expect(sourceAttribution('FOREVERDB', 'provider observation')).toEqual(['foreverdb']);
+    const sources = [
+      { value: 'Synthetic name', provider: 'FOREVERDB', provenance: 'SYNTHETIC_FIXTURE' },
+      { value: 'Verified name', provider: 'FOREVERDB', provenance: 'provider observation' },
+    ];
+    expect(sourceAttributionForValue(sources, 'Synthetic name')).toEqual([]);
+    expect(sourceAttributionForValue(sources, 'Verified name')).toEqual(['foreverdb']);
+  });
+
   let fixture: ComponentFixture<ReferenceDataPage>;
   let api: {
     professionReference: ReturnType<typeof vi.fn>;
@@ -127,6 +139,14 @@ describe('ReferenceDataPage', () => {
     expect(failedFixture.nativeElement.textContent).not.toContain(
       'No provider or manual reference data is currently available.',
     );
+    api.professionReference.mockReturnValue(of([]));
+    const retry = Array.from(
+      failedFixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Retry reference data'));
+    retry?.click();
+    failedFixture.detectChanges();
+    expect(failedFixture.componentInstance.loaded()).toBe(true);
+    expect(failedFixture.componentInstance.error()).toBeNull();
   });
 
   it('ignores stale reference success and recipe failure after changing professions', () => {
@@ -264,7 +284,58 @@ describe('ReferenceDataPage', () => {
       evidenceUrl: '',
       evidenceNote: '',
     });
+
     expect(fixture.nativeElement.textContent).toContain('Gathering reference saved as unverified.');
+  });
+
+  it('credits a catalog name without attributing the manual gathering assertion', async () => {
+    api.gatheringAssertions.mockReturnValue(
+      of([
+        {
+          id: 1,
+          profession: 'Mining',
+          subjectKey: 2770,
+          displayName: 'Copper Ore',
+          itemSourceProvider: 'FOREVERDB',
+          minimumSkill: 10,
+          eligibilityStatus: 'UNKNOWN',
+          verificationStatus: 'UNVERIFIED',
+          evidenceKind: 'MANUAL_NOTE',
+          evidenceUrl: null,
+          evidenceNote: null,
+          confirmedAt: null,
+          provenance: 'MANUAL',
+        },
+      ]),
+    );
+    api.professionReference.mockReturnValue(
+      of([
+        {
+          ...reference('Mining', '2770'),
+          subjectType: 'gathering',
+          displayName: null,
+          sourceDisplayName: 'Copper Ore',
+          itemSourceProvider: 'FOREVERDB',
+          sourceDisplayNameFromCatalog: true,
+          minimumSkill: null,
+        },
+      ]),
+    );
+    fixture.componentInstance.load();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const section = Array.from(
+      fixture.nativeElement.querySelectorAll('details') as NodeListOf<HTMLDetailsElement>,
+    ).find(
+      (detail) => detail.querySelector('summary')?.textContent?.trim() === 'Gathering assertions',
+    );
+    expect(section?.textContent).toContain('Catalog name source:');
+    expect(section?.querySelector('a[href="https://foreverdb.net"]')).not.toBeNull();
+    const gap = Array.from(
+      fixture.nativeElement.querySelectorAll('tbody tr') as NodeListOf<HTMLTableRowElement>,
+    ).find((row) => row.textContent?.includes('Copper Ore'));
+    expect(gap?.querySelector('a[href="https://foreverdb.net"]')).not.toBeNull();
   });
 
   it('renders the required linked ForeverDB attribution beside source values', async () => {
@@ -285,6 +356,7 @@ describe('ReferenceDataPage', () => {
           fields: {
             minimumSkill: {
               sourceValue: 1,
+              assertions: [],
               sources: [
                 {
                   value: 1,
@@ -306,6 +378,23 @@ describe('ReferenceDataPage', () => {
                 },
               ],
               effectiveValue: 1,
+              precedence: 'PRIMARY_SOURCE',
+              verificationStatus: 'UNVERIFIED',
+              sourceProvider: 'FOREVERDB',
+              provenance: 'ForeverDB',
+              sourceObservedAt: null,
+              retrievedAt: null,
+              correctionId: null,
+              correctionEvidenceKind: null,
+              correctionEvidenceUrl: null,
+              correctionEvidenceNote: null,
+              unresolved: false,
+            },
+            rankCap: {
+              sourceValue: 75,
+              assertions: [],
+              sources: [],
+              effectiveValue: 75,
               precedence: 'PRIMARY_SOURCE',
               verificationStatus: 'UNVERIFIED',
               sourceProvider: 'FOREVERDB',
@@ -347,6 +436,13 @@ describe('ReferenceDataPage', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
+    const gapRow = Array.from(
+      fixture.nativeElement.querySelectorAll('tbody tr') as NodeListOf<HTMLTableRowElement>,
+    ).find((row) => row.textContent?.includes('Conflicting source observations'));
+    expect(gapRow).toBeDefined();
+    gapRow?.querySelector('button')?.click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Apprentice Mining · minimumSkill');
     const link = fixture.nativeElement.querySelector(
       'app-source-attribution a[href="https://foreverdb.net"]',
     ) as HTMLAnchorElement | null;
@@ -359,6 +455,21 @@ describe('ReferenceDataPage', () => {
         'app-source-attribution a[href="https://foreverdb.net"]',
       ).length,
     ).toBeGreaterThan(1);
+    const manualSection = Array.from(
+      fixture.nativeElement.querySelectorAll('details') as NodeListOf<HTMLDetailsElement>,
+    ).find((section) =>
+      section.querySelector('summary')?.textContent?.includes('Manual corrections'),
+    );
+    expect(
+      manualSection?.querySelector('a[href="https://foreverdb.net/reference"]'),
+    ).not.toBeNull();
+    expect(manualSection?.querySelector('app-source-attribution a')).toBeNull();
+    const rankCap = Array.from(
+      fixture.nativeElement.querySelectorAll('.field-detail') as NodeListOf<HTMLElement>,
+    ).find((field) => field.textContent?.includes('rankCap:'));
+    expect(
+      rankCap?.querySelector('app-source-attribution a[href="https://foreverdb.net"]'),
+    ).not.toBeNull();
     const buttons = fixture.nativeElement.querySelectorAll(
       'button',
     ) as NodeListOf<HTMLButtonElement>;
@@ -366,8 +477,10 @@ describe('ReferenceDataPage', () => {
       button.textContent?.includes('Correct this field'),
     );
     correctionButton?.click();
+    fixture.detectChanges();
     expect(fixture.componentInstance.subjectKey).toBe('apprentice');
     expect(fixture.componentInstance.fieldName).toBe('minimumSkill');
+    expect(fixture.componentInstance.correctionOpen()).toBe(true);
   });
 
   it('selects a recipe and loads its materials for contextual correction', async () => {

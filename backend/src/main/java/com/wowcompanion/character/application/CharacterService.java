@@ -15,6 +15,7 @@ import com.wowcompanion.character.persistence.CharacterRepository;
 import com.wowcompanion.shared.application.InvalidRequestException;
 import com.wowcompanion.shared.application.ResourceNotFoundException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -34,8 +35,21 @@ public class CharacterService {
         this.catalog = catalog;
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Map<String, Object>> characters() {
-        return repository.listCharacters();
+        Map<Object, List<Map<String, Object>>> professionsByCharacter = new LinkedHashMap<>();
+        for (Map<String, Object> profession : repository.listCharacterProfessions()) {
+            Map<String, Object> skill = new LinkedHashMap<>(profession);
+            Object characterId = skill.remove("characterId");
+            professionsByCharacter.computeIfAbsent(characterId, key -> new ArrayList<>()).add(skill);
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Map<String, Object> character : repository.listCharacters()) {
+            Map<String, Object> summary = new LinkedHashMap<>(character);
+            summary.put("professions", professionsByCharacter.getOrDefault(character.get("id"), List.of()));
+            result.add(summary);
+        }
+        return result;
     }
 
     @Transactional
@@ -116,8 +130,15 @@ public class CharacterService {
         repository.deleteCharacter(characterId);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Map<String, Object>> inventoryTotals() {
         List<Map<String, Object>> rows = repository.inventoryTotals();
+        Map<Object, List<Map<String, Object>>> holdingsByItem = new LinkedHashMap<>();
+        for (Map<String, Object> row : repository.inventoryHoldings()) {
+            Map<String, Object> holding = new LinkedHashMap<>(row);
+            Object itemId = holding.remove("internalItemId");
+            holdingsByItem.computeIfAbsent(itemId, key -> new ArrayList<>()).add(holding);
+        }
         Set<Long> internalIds = new LinkedHashSet<>();
         for (Map<String, Object> row : rows) {
             Object id = row.get("internalItemId");
@@ -142,6 +163,10 @@ public class CharacterService {
             entry.put("characterCount", row.get("characterCount"));
             entry.put("recordedTotal", row.get("recordedTotal"));
             entry.put("hasUnknown", row.get("hasUnknown"));
+            entry.put("knownCharacterCount", row.get("knownCharacterCount"));
+            entry.put("totalCharacterCount", row.get("totalCharacterCount"));
+            entry.put("holdings", holdingsByItem.getOrDefault(id, List.of()));
+            entry.put("itemSourceProvider", item.sourceProvider());
             result.add(entry);
         }
         result.sort((left, right) ->

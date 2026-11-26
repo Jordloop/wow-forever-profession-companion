@@ -95,6 +95,52 @@ describe('MarketPage', () => {
     expect(sourceLink.href).toBe('https://foreverdb.net/');
   });
 
+  it('credits catalog names separately from market provenance', async () => {
+    const sourcedItem = { ...catalogItem, sourceProvider: 'FOREVERDB' };
+    api.items.mockReturnValue(of([sourcedItem]));
+    api.market.mockReturnValue(
+      of(marketItem({ sourceProvider: 'FOREVERDB', provenance: 'blizzard' })),
+    );
+    api.watchlist.mockReturnValue(
+      of([
+        {
+          itemId: sourcedItem.id,
+          name: sourcedItem.name,
+          itemSourceProvider: 'FOREVERDB',
+          minimumCopper: null,
+          medianCopper: null,
+          quantityWeightedMedianCopper: null,
+          supply: null,
+          supplyComplete: null,
+          listingCount: null,
+          maximumCopper: null,
+          maximumVerified: null,
+          listingRecordsSupported: null,
+          observedAt: null,
+          retrievedAt: null,
+          publishedAt: null,
+          provenance: null,
+        },
+      ]),
+    );
+    fixture = await mount();
+    fixture.componentInstance.select(sourcedItem);
+    await settle();
+    const link = 'app-source-attribution a[href="https://foreverdb.net"]';
+    expect(fixture.nativeElement.querySelector('.list')?.querySelector(link)).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.watch-row')?.querySelector(link)).not.toBeNull();
+    const detail = Array.from(
+      fixture.nativeElement.querySelectorAll('section') as NodeListOf<HTMLElement>,
+    ).find((section) => section.querySelector('h2')?.textContent?.includes('Copper Ore'));
+    expect(detail?.querySelector(link)).not.toBeNull();
+    expect(fixture.componentInstance.sourceNames('SYNTHETIC_FIXTURE ForeverDB')).toEqual([]);
+    fixture.componentInstance.history.set([
+      historyPoint('2026-01-01T10:00:00Z', null, null, null, 'SYNTHETIC_FIXTURE ForeverDB'),
+      historyPoint('2026-01-01T11:00:00Z', null, null, null, 'ForeverDB'),
+    ]);
+    expect(fixture.componentInstance.historySourceNames()).toEqual(['foreverdb']);
+  });
+
   it('shows a verified complete empty snapshot as zero supply and zero listing records', async () => {
     api.market.mockReturnValue(
       of(

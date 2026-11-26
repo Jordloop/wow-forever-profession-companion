@@ -124,6 +124,26 @@ describe('InventoryPage', () => {
     expect(page.quantity).toBe(99);
   });
 
+  it('keeps a newly opened bulk editor open while a save refreshes the same character', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    const refresh = new Subject<Character>();
+    api.character.mockReturnValueOnce(refresh);
+
+    page.editItem(2770, 20);
+    page.saveBulk();
+    page.itemToAdd = catalog[1];
+    page.addItem();
+    fixture.detectChanges();
+
+    expect(page.bulkEditing()).toBe(true);
+    refresh.next(firstCharacter);
+    refresh.complete();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(page.bulkEditing()).toBe(true);
+  });
+
   it('retains failed single-item edits and clears them after a successful retry', async () => {
     context.selectCharacter(firstCharacter.id);
     const page = await mount();
@@ -224,6 +244,67 @@ describe('InventoryPage', () => {
       { itemId: 2770, quantity: 0 },
       { itemId: 2840, quantity: null },
     ]);
+  });
+
+  it('shows all-character coverage and preserves zero and missing holdings', async () => {
+    context.setCharacters([
+      { id: firstCharacter.id, name: firstCharacter.name },
+      { id: secondCharacter.id, name: secondCharacter.name },
+      { id: 'missing', name: 'Missing Character' },
+    ]);
+    context.selectCharacter(firstCharacter.id);
+    api.inventoryTotals.mockReturnValue(
+      of([
+        {
+          itemId: 2770,
+          name: 'Copper Ore',
+          recordedTotal: 12,
+          characterCount: 2,
+          knownCharacterCount: 2,
+          totalCharacterCount: 3,
+          hasUnknown: true,
+          holdings: [
+            { characterId: firstCharacter.id, quantity: 12 },
+            { characterId: secondCharacter.id, quantity: 0 },
+          ],
+        },
+      ]),
+    );
+    await mount();
+    const tables = fixture.nativeElement.querySelectorAll('table') as NodeListOf<HTMLTableElement>;
+    const total = tables[1].querySelector('tbody tr');
+    expect(total?.textContent).toContain('12');
+    expect(total?.textContent).toContain('0');
+    expect(total?.textContent).toContain('Unknown');
+    expect(total?.textContent).toContain('2 / 3 known');
+    expect(total?.textContent).toContain('Incomplete');
+  });
+
+  it('credits catalog item names in holdings, totals and the add-item control', async () => {
+    context.selectCharacter(firstCharacter.id);
+    api.items.mockReturnValue(of([{ ...catalog[0], sourceProvider: 'FOREVERDB' }, catalog[1]]));
+    api.inventoryTotals.mockReturnValue(
+      of([
+        {
+          itemId: 2770,
+          name: 'Copper Ore',
+          itemSourceProvider: 'FOREVERDB',
+          recordedTotal: 12,
+          characterCount: 1,
+          knownCharacterCount: 1,
+          totalCharacterCount: 1,
+          hasUnknown: false,
+          holdings: [{ characterId: firstCharacter.id, quantity: 12 }],
+        },
+      ]),
+    );
+    await mount();
+    const link = 'app-source-attribution a[href="https://foreverdb.net"]';
+    const tables = fixture.nativeElement.querySelectorAll('table') as NodeListOf<HTMLTableElement>;
+    expect(tables[0].querySelector('tbody tr')?.querySelector(link)).not.toBeNull();
+    expect(tables[1].querySelector('tbody tr')?.querySelector(link)).not.toBeNull();
+    expect(fixture.nativeElement.querySelectorAll(link).length).toBeGreaterThanOrEqual(3);
+    expect(tables[0].querySelectorAll('tbody tr')[1].querySelector(link)).toBeNull();
   });
 
   it('clears unsaved protection only after confirmed discard', async () => {

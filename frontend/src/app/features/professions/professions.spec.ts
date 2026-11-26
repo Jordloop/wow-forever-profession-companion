@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of, Subject } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiService,
@@ -17,6 +17,7 @@ describe('ProfessionsPage effective reference consumption', () => {
     recipes: ReturnType<typeof vi.fn>;
     professionReference: ReturnType<typeof vi.fn>;
     recipeMaterials: ReturnType<typeof vi.fn>;
+    character: ReturnType<typeof vi.fn>;
   };
 
   const providerField = (value: unknown): EffectiveReferenceField => ({
@@ -106,6 +107,7 @@ describe('ProfessionsPage effective reference consumption', () => {
           },
         ]),
       ),
+      character: vi.fn(() => of({ id: 'test-character', name: 'Test character', professions: [] })),
       professionReference: vi.fn(() => of([])),
       recipeMaterials: vi.fn(() =>
         of([
@@ -153,6 +155,103 @@ describe('ProfessionsPage effective reference consumption', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('8 × Copper Ore');
+  });
+
+  it('credits a source value even when observations are not separately listed', () => {
+    fixture.componentInstance.recipes.update((recipes) =>
+      recipes.map((item) => ({
+        ...item,
+        effectiveFields: { learnedSkill: { ...providerField(25), sources: [] } },
+      })),
+    );
+    fixture.detectChanges();
+    const field = fixture.nativeElement.querySelector('.field-detail') as HTMLElement;
+    expect(
+      field.querySelector('app-source-attribution a[href="https://foreverdb.net"]'),
+    ).not.toBeNull();
+  });
+
+  it('credits a catalog-sourced fallback name beside a manual reference', () => {
+    fixture.componentInstance.referenceData.set([
+      {
+        profession: 'Mining',
+        subjectType: 'gathering',
+        contextKey: 'activity:GATHERING',
+        subjectKey: '2770',
+        displayName: null,
+        sourceDisplayName: 'Copper Ore',
+        itemSourceProvider: 'FOREVERDB',
+        sourceDisplayNameFromCatalog: true,
+        minimumSkill: 10,
+        rankCap: null,
+        eligibilityStatus: 'UNKNOWN',
+        verificationStatus: 'UNVERIFIED',
+        provenance: null,
+        fields: {},
+      },
+    ]);
+    fixture.detectChanges();
+    const reference = Array.from(
+      fixture.nativeElement.querySelectorAll('.reference') as NodeListOf<HTMLElement>,
+    ).find((element) => element.textContent?.includes('Copper Ore'));
+    expect(reference?.querySelector('a[href="https://foreverdb.net"]')).not.toBeNull();
+  });
+
+  it('offers a retry instead of an empty success state after a load failure', () => {
+    api.recipes.mockReturnValueOnce(throwError(() => new Error('unavailable')));
+    fixture.componentInstance.load('Mining');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).not.toContain('No recipe reference is available');
+    const retry = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Retry profession data'));
+    retry?.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.error()).toBeNull();
+  });
+
+  it('retains the active profession and its open materials when reselected', async () => {
+    const component = fixture.componentInstance;
+    component.showMaterials('RECIPE_1');
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const requests = api.recipes.mock.calls.length;
+    component.choose('Mining');
+    fixture.detectChanges();
+    expect(component.recipes()).toHaveLength(1);
+    expect(component.materials()).toHaveLength(1);
+    expect(api.recipes).toHaveBeenCalledTimes(requests);
+    component.choose('Herbalism');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const herbalismRequests = api.recipes.mock.calls.length;
+    component.choose('Herbalism');
+    fixture.detectChanges();
+    expect(component.recipes()).toHaveLength(1);
+    expect(api.recipes).toHaveBeenCalledTimes(herbalismRequests);
+  });
+
+  it('does not show skills from a previous character after switching', async () => {
+    const old = new Subject<{
+      id: string;
+      name: string;
+      professions: Array<{ profession: string; skillLevel: number; rankCap: number | null }>;
+    }>();
+    api.character.mockReturnValueOnce(old);
+    TestBed.inject(ApplicationContext).selectCharacter('old');
+    fixture.detectChanges();
+    TestBed.inject(ApplicationContext).selectCharacter('new');
+    fixture.detectChanges();
+    old.next({
+      id: 'old',
+      name: 'Old',
+      professions: [{ profession: 'Mining', skillLevel: 99, rankCap: null }],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.character()?.id).not.toBe('old');
+    expect(fixture.nativeElement.textContent).not.toContain('99 /');
   });
 
   it('hides profession data when no character is selected', async () => {

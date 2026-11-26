@@ -55,11 +55,13 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
     }
 
     private static Map<String, Object> withGatheringItemName(
-            Map<String, Object> row, Map<Long, String> itemNames) {
+            Map<String, Object> row, Map<Long, ReferenceSubjectLookup.ItemLabel> itemLabels) {
         long canonicalItemId = ((Number) row.get("canonicalItemId")).longValue();
+        ReferenceSubjectLookup.ItemLabel item = itemLabels.get(canonicalItemId);
         Map<String, Object> result = new LinkedHashMap<>(row);
         result.put("subjectKey", Long.toString(canonicalItemId));
-        result.put("displayName", itemNames.get(canonicalItemId));
+        result.put("displayName", item == null ? null : item.name());
+        result.put("itemSourceProvider", item == null ? null : item.sourceProvider());
         return result;
     }
 
@@ -74,8 +76,8 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         Set<Long> canonicalIds = rows.stream()
                 .map(row -> ((Number) row.get("canonicalItemId")).longValue())
                 .collect(java.util.stream.Collectors.toSet());
-        Map<Long, String> itemNames = subjectLookup.itemNames(canonicalIds);
-        return rows.stream().map(row -> withGatheringItemName(row, itemNames)).toList();
+        Map<Long, ReferenceSubjectLookup.ItemLabel> itemLabels = subjectLookup.itemLabels(canonicalIds);
+        return rows.stream().map(row -> withGatheringItemName(row, itemLabels)).toList();
     }
 
     public List<Map<String, Object>> professionReference(String profession) {
@@ -85,6 +87,8 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         Map<Identity, Map<String, List<ManualAssertionValue>>> assertionFields =
                 new LinkedHashMap<>();
         Map<Identity, String> displayNames = new HashMap<>();
+        Map<Identity, String> displayNameProviders = new HashMap<>();
+        Set<Identity> catalogDisplayNames = new HashSet<>();
         for (Map<String, Object> row : repository.professionReference(selectedProfession)) {
             Identity identity = identity(row);
             Map<String, List<SourceValue>> fields =
@@ -129,6 +133,8 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
                             assertionValue.confirmedAt(),
                             assertionValue.provenance()));
             displayNames.put(identity, string(assertion.get("displayName")));
+            displayNameProviders.put(identity, nullableString(assertion.get("itemSourceProvider")));
+            catalogDisplayNames.add(identity);
         }
 
         Set<Identity> identities = new LinkedHashSet<>(sourceFields.keySet());
@@ -142,7 +148,8 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
                 .collect(Collectors.toMap(ResolvedSubject::identity, subject -> subject));
         return resolvedByIdentity.entrySet().stream()
                 .map(entry -> referenceRow(entry.getKey(), entry.getValue(),
-                        displayNames.get(entry.getKey())))
+                        displayNames.get(entry.getKey()), displayNameProviders.get(entry.getKey()),
+                        catalogDisplayNames.contains(entry.getKey())))
                 .sorted(Comparator
                         .comparing((Map<String, Object> row) ->
                                 (String) row.get("profession"))
@@ -262,7 +269,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
                 profession, command.canonicalItemId(), command.minimumSkill(), eligibility,
                 evidence.kind(), evidence.url(), evidence.note());
         return withGatheringItemName(
-                saved, subjectLookup.itemNames(Set.of(command.canonicalItemId())));
+                saved, subjectLookup.itemLabels(Set.of(command.canonicalItemId())));
     }
 
     @Transactional
@@ -381,13 +388,16 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
     }
 
     private Map<String, Object> referenceRow(
-            Identity identity, ResolvedSubject resolved, String sourceDisplayName) {
+            Identity identity, ResolvedSubject resolved, String sourceDisplayName,
+            String itemSourceProvider, boolean sourceDisplayNameFromCatalog) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("profession", identity.profession());
         row.put("subjectType", identity.subjectType());
         row.put("contextKey", identity.contextKey());
         row.put("subjectKey", identity.subjectKey());
         row.put("sourceDisplayName", sourceDisplayName);
+        row.put("itemSourceProvider", itemSourceProvider);
+        row.put("sourceDisplayNameFromCatalog", sourceDisplayNameFromCatalog);
         row.put("displayName", effective(resolved, "displayName"));
         row.put("minimumSkill", effective(resolved, "minimumSkill"));
         row.put("rankCap", effective(resolved, "rankCap"));

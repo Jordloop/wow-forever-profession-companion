@@ -53,6 +53,7 @@ public class MarketService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", itemId);
         result.put("name", item.get().name());
+        result.put("sourceProvider", item.get().sourceProvider());
         result.putAll(snapshot.get());
         return result;
     }
@@ -88,6 +89,7 @@ public class MarketService {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("itemId", item.canonicalId());
             entry.put("name", item.name());
+            entry.put("itemSourceProvider", item.sourceProvider());
             entry.put("minimumCopper", row.get("minimumCopper"));
             entry.put("medianCopper", row.get("medianCopper"));
             entry.put("quantityWeightedMedianCopper", row.get("quantityWeightedMedianCopper"));

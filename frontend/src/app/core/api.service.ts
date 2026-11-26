@@ -7,6 +7,7 @@ export interface CatalogItem {
   vendorSellCopper: number | null;
   retrievedAt: string | null;
   verificationStatus: string;
+  sourceProvider?: string | null;
 }
 
 export interface EffectiveReferenceField {
@@ -66,6 +67,8 @@ export interface ProfessionReference {
   subjectKey: string;
   displayName: string | null;
   sourceDisplayName: string | null;
+  itemSourceProvider?: string | null;
+  sourceDisplayNameFromCatalog?: boolean;
   minimumSkill: number | null;
   rankCap: number | null;
   eligibilityStatus: string;
@@ -277,6 +280,7 @@ export class ApiService {
       Array<{
         itemId: number;
         name: string;
+        itemSourceProvider?: string | null;
         minimumCopper: number | null;
         medianCopper: number | null;
         quantityWeightedMedianCopper: number | null;
@@ -366,9 +370,13 @@ export class ApiService {
       Array<{
         itemId: number;
         name: string;
+        itemSourceProvider?: string | null;
         characterCount: number;
         recordedTotal: number | null;
         hasUnknown: boolean;
+        knownCharacterCount: number;
+        totalCharacterCount: number;
+        holdings: Array<{ characterId: string; quantity: number | null }>;
       }>
     >('/api/v1/inventory/totals');
   }
@@ -465,6 +473,7 @@ export class ApiService {
         profession: string;
         subjectKey: number;
         displayName: string;
+        itemSourceProvider?: string | null;
         minimumSkill: number | null;
         eligibilityStatus: string;
         verificationStatus: string;

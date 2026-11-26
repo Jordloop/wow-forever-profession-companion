@@ -240,6 +240,59 @@ class CharacterServiceIntegrityTest {
     }
 
     @Test
+    void inventoryCoverageIncludesMissingCharactersAndChangesWithProfilesAndQuantities() {
+        jdbc.update("UPDATE catalog_item SET source_provider = 'FOREVERDB' WHERE canonical_id = 2770");
+        UUID first = createCharacter("CP03 Test coverage first");
+        UUID second = createCharacter("CP03 Test coverage second");
+        service.inventory(first, 2770, 5);
+        service.inventory(second, 2770, 7);
+        java.util.Map<?, ?> total = totalFor(service.inventoryTotals(), 2770);
+        assertEquals("FOREVERDB", total.get("itemSourceProvider"));
+        assertEquals(12L, ((Number) total.get("recordedTotal")).longValue());
+        assertFalse((Boolean) total.get("hasUnknown"));
+
+        UUID missing = createCharacter("CP03 Test coverage missing");
+        total = totalFor(service.inventoryTotals(), 2770);
+        assertEquals(12L, ((Number) total.get("recordedTotal")).longValue());
+        assertEquals(2L, ((Number) total.get("knownCharacterCount")).longValue());
+        assertEquals(3L, ((Number) total.get("totalCharacterCount")).longValue());
+        assertTrue((Boolean) total.get("hasUnknown"));
+        assertEquals(2, ((List<?>) total.get("holdings")).size());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM inventory_entry WHERE character_id = ?", Integer.class, missing));
+
+        service.inventory(missing, 2770, null);
+        assertTrue((Boolean) totalFor(service.inventoryTotals(), 2770).get("hasUnknown"));
+        service.inventory(missing, 2770, 0);
+        assertFalse((Boolean) totalFor(service.inventoryTotals(), 2770).get("hasUnknown"));
+        service.inventory(second, 2770, null);
+        assertEquals(5L, ((Number) totalFor(service.inventoryTotals(), 2770).get("recordedTotal")).longValue());
+        assertTrue((Boolean) totalFor(service.inventoryTotals(), 2770).get("hasUnknown"));
+        service.deleteCharacter(second);
+        total = totalFor(service.inventoryTotals(), 2770);
+        assertFalse((Boolean) total.get("hasUnknown"));
+        assertEquals(2L, ((Number) total.get("totalCharacterCount")).longValue());
+        service.inventory(first, 2770, null);
+        service.inventory(missing, 2770, null);
+        total = totalFor(service.inventoryTotals(), 2770);
+        assertNull(total.get("recordedTotal"));
+        assertTrue((Boolean) total.get("hasUnknown"));
+    }
+
+    @Test
+    void characterSummariesIncludeAssignedSkillsWithoutInventory() {
+        UUID id = createCharacter("CP03 Test summary");
+        java.util.Map<String, Object> summary = service.characters().stream()
+                .filter(row -> id.equals(row.get("id"))).findFirst().orElseThrow();
+        List<?> professions = (List<?>) summary.get("professions");
+        assertEquals(1, professions.size());
+        java.util.Map<?, ?> mining = (java.util.Map<?, ?>) professions.get(0);
+        assertEquals("Mining", mining.get("profession"));
+        assertEquals(1, ((Number) mining.get("skillLevel")).intValue());
+        assertFalse(summary.containsKey("inventory"));
+    }
+
+    @Test
     void characterAndGoalMutationsRejectUnownedOrInvalidInputs() {
         UUID characterId = createCharacter("CP03 Test ownership");
 

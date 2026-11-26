@@ -9,6 +9,8 @@ import java.util.UUID;
 public interface CharacterRepository {
     List<Map<String, Object>> listCharacters();
 
+    List<Map<String, Object>> listCharacterProfessions();
+
     Optional<Map<String, Object>> findCharacter(UUID id);
 
     void createCharacter(UUID id, String name, Instant now);
@@ -39,4 +41,6 @@ public interface CharacterRepository {
     void upsertInventory(UUID characterId, long internalItemId, Integer quantity);
 
     List<Map<String, Object>> inventoryTotals();
+
+    List<Map<String, Object>> inventoryHoldings();
 }

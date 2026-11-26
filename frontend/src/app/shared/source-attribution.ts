@@ -7,6 +7,8 @@ export function sourceAttribution(
   provider: string | null | undefined,
   provenance?: string | null,
 ): readonly DataSource[] {
+  const marker = provenance?.toUpperCase() ?? '';
+  if (marker.includes('SYNTHETIC') || marker.includes('UX REVIEW FIXTURE')) return [];
   return provider?.toUpperCase() === 'FOREVERDB' || provenance?.toUpperCase().includes('FOREVERDB')
     ? ['foreverdb']
     : [];
@@ -20,12 +22,19 @@ export function sourceAttributionForSources(
     : [];
 }
 
+export function sourceAttributionForValue(
+  sources: readonly (SourceEvidence & { value: unknown })[],
+  value: unknown,
+): readonly DataSource[] {
+  return sourceAttributionForSources(sources.filter((source) => source.value === value));
+}
+
 @Component({
   selector: 'app-source-attribution',
   template: `
     @if (sources().length) {
       <div class="source-attribution">
-        Data sources:
+        {{ label() }}
         @for (source of sources(); track source) {
           <a [href]="links[source].url" target="_blank" rel="noopener noreferrer">{{
             links[source].name
@@ -40,6 +49,7 @@ export function sourceAttributionForSources(
 })
 export class SourceAttribution {
   readonly sources = input.required<readonly DataSource[]>();
+  readonly label = input('Data sources:');
   readonly links = {
     foreverdb: { name: 'ForeverDB.net', url: 'https://foreverdb.net' },
     blizzard: { name: 'Blizzard', url: 'https://develop.battle.net/' },

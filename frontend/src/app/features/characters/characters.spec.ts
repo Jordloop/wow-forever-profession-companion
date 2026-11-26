@@ -79,6 +79,22 @@ describe('CharactersPage', () => {
     ]);
   });
 
+  it('shows compact skills and opens creation on demand', () => {
+    const component = fixture.componentInstance;
+    component.characters.set([miningCharacter]);
+    fixture.detectChanges();
+    const row = fixture.nativeElement.querySelector('tbody tr') as HTMLTableRowElement;
+    expect(row.textContent).toContain('35');
+    expect(row.textContent).toContain('Unknown');
+    expect(fixture.nativeElement.querySelector('input[name="newCharacterName"]')).toBeNull();
+    const button = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((item) => item.textContent?.includes('Create character'));
+    button?.click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('input[name="newCharacterName"]')).not.toBeNull();
+  });
+
   it('keeps the existing list visible when a later list request fails', () => {
     fixture.componentInstance.characters.set([miningCharacter]);
     fixture.componentInstance.loaded.set(true);

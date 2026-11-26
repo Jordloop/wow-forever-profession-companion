@@ -219,6 +219,7 @@ class DatabaseIntegrationTest {
             executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
     @Test
     void servesCatalogMarketAndSyncApis() throws IOException, InterruptedException {
+        jdbcTemplate.update("UPDATE catalog_item SET source_provider = 'FOREVERDB' WHERE canonical_id = 2770");
         HttpRequest itemsRequest = HttpRequest.newBuilder(URI.create(
                         "http://127.0.0.1:" + serverPort + "/api/v1/catalog/items?q=Copper"))
                 .GET()
@@ -226,6 +227,7 @@ class DatabaseIntegrationTest {
         HttpResponse<String> items = httpClient.send(itemsRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, items.statusCode());
         assertTrue(items.body().contains("Copper Ore"));
+        assertTrue(items.body().contains("\"sourceProvider\":\"FOREVERDB\""));
 
         HttpRequest marketRequest = HttpRequest.newBuilder(URI.create(
                         "http://127.0.0.1:" + serverPort + "/api/v1/markets/2770"))
@@ -258,6 +260,7 @@ class DatabaseIntegrationTest {
         HttpResponse<String> watchlist = httpClient.send(watchlistRequest, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, watchlist.statusCode());
         assertTrue(watchlist.body().contains("Copper Ore"));
+        assertTrue(watchlist.body().contains("\"itemSourceProvider\":\"FOREVERDB\""));
 
         HttpRequest referenceRequest = HttpRequest.newBuilder(URI.create(
                         "http://127.0.0.1:" + serverPort + "/api/v1/reference/professions?profession=Mining"))
@@ -274,8 +277,8 @@ class DatabaseIntegrationTest {
             throws IOException, InterruptedException {
         long canonicalId = 991234567L;
         long internalId = jdbcTemplate.queryForObject("""
-                INSERT INTO catalog_item (canonical_id, name, verification_status)
-                VALUES (?, 'Synchronization Test Ore', 'UNVERIFIED')
+                INSERT INTO catalog_item (canonical_id, name, verification_status, source_provider)
+                VALUES (?, 'Synchronization Test Ore', 'UNVERIFIED', 'FOREVERDB')
                 RETURNING id
                 """, Long.class, canonicalId);
         MarketScope market = new MarketScope("US", "Normal", "Alliance");
@@ -311,6 +314,7 @@ class DatabaseIntegrationTest {
 
             HttpResponse<String> current = getMarket(canonicalId);
             assertEquals(200, current.statusCode());
+            assertTrue(current.body().contains("\"sourceProvider\":\"FOREVERDB\""));
             assertTrue(current.body().contains("\"listingCount\":2"));
             assertTrue(current.body().contains("\"supply\":null"));
             assertTrue(current.body().contains("\"supplyComplete\":false"));
@@ -958,8 +962,13 @@ class DatabaseIntegrationTest {
         HttpResponse<String> savedAssertion = httpClient.send(
                 assertionForKnownSource, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, savedAssertion.statusCode());
+        assertTrue(savedAssertion.body().contains("\"itemSourceProvider\":\"FOREVERDB\""));
+        assertTrue(get("/api/v1/reference/gathering-assertions?profession=Mining").body()
+                .contains("\"itemSourceProvider\":\"FOREVERDB\""));
         long assertionId = responseId(savedAssertion.body());
         String knownSourceReference = get("/api/v1/reference/professions?profession=Mining").body();
+        assertTrue(knownSourceReference.contains("\"itemSourceProvider\":\"FOREVERDB\""));
+        assertTrue(knownSourceReference.contains("\"sourceDisplayNameFromCatalog\":true"));
         assertTrue(knownSourceReference.contains("\"eligibilityStatus\":\"ELIGIBLE\""));
         assertTrue(knownSourceReference.contains("\"minimumSkill\":15"));
 
