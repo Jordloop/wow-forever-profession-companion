@@ -17,6 +17,11 @@ test('renders accessible shell context and enabled implemented controls', async 
 
   const navigation = page.getByRole('navigation', { name: 'Workspaces' });
   await expect(navigation.getByRole('link')).toHaveCount(workspaces.length);
+  await expect(page.locator('#workspace h1')).toHaveCSS('font-size', '23px');
+  await expect(page.locator('#workspace h2').first()).toHaveCSS('font-size', '15px');
+  await expect(page.locator('#workspace h2').first()).toHaveCSS('margin-bottom', '8px');
+  await expect(page.locator('#workspace .panel').first()).toHaveCSS('padding', '12px');
+  await expect(page.locator('#workspace .panel').first()).toHaveCSS('border-radius', '6px');
   await expect(page.getByText('US · Normal · Alliance')).toBeVisible();
   await expect(page.getByRole('button', { name: /refresh fixture sync/i })).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: 'Character' })).toBeEnabled();
@@ -108,6 +113,21 @@ test('creates a selected profession, edits its goal, and confirms destructive re
     await expect(
       page.getByRole('combobox', { name: 'Character' }).locator('option:checked'),
     ).toHaveText(fixtureName);
+
+    await page.getByRole('link', { name: 'Professions', exact: true }).click();
+    const miningTab = page.getByRole('button', { name: 'Mining', exact: true });
+    const herbalismTab = page.getByRole('button', { name: 'Herbalism', exact: true });
+    const tabs = page.locator('#workspace .tabs');
+    await expect(miningTab).toHaveAttribute('aria-pressed', 'true');
+    await expect(miningTab).toHaveCSS('background-color', 'rgb(213, 180, 123)');
+    await expect(miningTab).toHaveCSS('font-weight', '600');
+    await expect(tabs).toHaveCSS('gap', '5px');
+    await expect(tabs).toHaveCSS('margin', '8px 0px');
+    await herbalismTab.click();
+    await expect(miningTab).toHaveAttribute('aria-pressed', 'false');
+    await expect(herbalismTab).toHaveAttribute('aria-pressed', 'true');
+    await expect(herbalismTab).toHaveCSS('background-color', 'rgb(213, 180, 123)');
+    await page.getByRole('link', { name: 'Characters', exact: true }).click();
 
     await characterCard.getByRole('button', { name: 'Open', exact: true }).click();
     await expect(characterCard.getByText('Mining · skill 45 · rank cap Unknown')).toBeVisible();

@@ -29,9 +29,23 @@ import {
       @if (error()) {
         <section class="panel error" role="alert">{{ error() }}</section>
       }
-      <div class="tabs">
-        <button (click)="choose('Mining')">Mining</button>
-        <button (click)="choose('Herbalism')">Herbalism</button>
+      <div class="tabs" role="group" aria-label="Profession">
+        <button
+          type="button"
+          [class.primary]="profession() === 'Mining'"
+          [attr.aria-pressed]="profession() === 'Mining'"
+          (click)="choose('Mining')"
+        >
+          Mining
+        </button>
+        <button
+          type="button"
+          [class.primary]="profession() === 'Herbalism'"
+          [attr.aria-pressed]="profession() === 'Herbalism'"
+          (click)="choose('Herbalism')"
+        >
+          Herbalism
+        </button>
       </div>
       @for (recipe of recipes(); track recipe.id) {
         <section class="panel">
@@ -131,18 +145,6 @@ import {
   `,
   styles: [
     `
-      .panel {
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        padding: 12px;
-        margin: 10px 0;
-      }
-      .tabs {
-        display: flex;
-        gap: 8px;
-        margin: 10px 0;
-      }
       .field-detail {
         border-top: 1px solid var(--border);
         padding: 8px 0;
