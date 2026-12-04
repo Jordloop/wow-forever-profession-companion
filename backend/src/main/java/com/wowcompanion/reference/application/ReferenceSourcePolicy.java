@@ -36,9 +36,8 @@ public final class ReferenceSourcePolicy {
         return "FOREVERDB".equals(provider)
                 && provenance != null
                 && !provenance.isBlank()
-                && sourceObservedAt != null
                 && retrievedAt != null
-                && !sourceObservedAt.isAfter(retrievedAt);
+                && (sourceObservedAt == null || !sourceObservedAt.isAfter(retrievedAt));
     }
 
     public static List<ReferenceEffectiveRead.SourceValue> orderObservations(

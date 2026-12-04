@@ -12,9 +12,35 @@ public interface CatalogLookup {
             String name,
             String sourceProvider,
             Instant sourceObservedAt,
-            Instant retrievedAt) {
+            Instant retrievedAt,
+            Long vendorSellCopper,
+            String vendorSellSourceProvider,
+            Instant vendorSellRetrievedAt) {
         public Item(long internalId, long canonicalId, String name) {
-            this(internalId, canonicalId, name, null, null, null);
+            this(internalId, canonicalId, name, null, null, null, null, null, null);
+        }
+
+        public Item(
+                long internalId,
+                long canonicalId,
+                String name,
+                String sourceProvider,
+                Instant sourceObservedAt,
+                Instant retrievedAt) {
+            this(internalId, canonicalId, name, sourceProvider, sourceObservedAt,
+                    retrievedAt, null, null, null);
+        }
+
+        public Item(
+                long internalId,
+                long canonicalId,
+                String name,
+                String sourceProvider,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                Long vendorSellCopper) {
+            this(internalId, canonicalId, name, sourceProvider, sourceObservedAt,
+                    retrievedAt, vendorSellCopper, null, null);
         }
     }
 
@@ -25,6 +51,8 @@ public interface CatalogLookup {
     Map<Long, Item> findByCanonicalIds(Set<Long> canonicalIds);
 
     Map<Long, Item> findByInternalIds(Set<Long> internalIds);
+
+    Map<String, Item> findByProviderItemIds(String provider, Set<String> providerItemIds);
 
     boolean recipeExists(String profession, String canonicalRecipeId);
 

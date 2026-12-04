@@ -14,6 +14,7 @@ import com.wowcompanion.reference.application.CanonicalReferenceIdentity;
 import com.wowcompanion.reference.application.ReferenceEffectiveRead;
 import com.wowcompanion.shared.application.InvalidRequestException;
 import com.wowcompanion.catalog.persistence.CatalogRepository;
+import com.wowcompanion.shared.application.ProviderSourceMetadata;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,7 +35,16 @@ public class CatalogService implements CatalogPublication {
     }
 
     public List<Map<String, Object>> items(String query) {
-        return repository.searchItems(query);
+        return repository.searchItems(query).stream()
+                .map(record -> {
+                    Map<String, Object> result = new LinkedHashMap<>(record);
+                    result.put("sources", ProviderSourceMetadata.fromJson(
+                            stringValue(result.remove("sourceLicenseMetadata"))));
+                    result.put("vendorSellSources", ProviderSourceMetadata.fromJson(
+                            stringValue(result.remove("vendorSellLicenseMetadata"))));
+                    return java.util.Collections.unmodifiableMap(result);
+                })
+                .toList();
     }
 
     public List<Map<String, Object>> recipes(String profession) {
@@ -60,6 +70,10 @@ public class CatalogService implements CatalogPublication {
         for (Map<String, Object> record : records) {
             ReferenceEffectiveRead.ResolvedSubject subject = resolved.get(recipeIdentity(record));
             Map<String, Object> result = new LinkedHashMap<>(record);
+            result.put("sources", ProviderSourceMetadata.fromJson(
+                    stringValue(result.remove("sourceLicenseMetadata"))));
+            result.put("trainingRequirements", ProviderSourceMetadata.stringsFromJson(
+                    stringValue(result.remove("trainingRequirements"))));
             result.put("effectiveFields", subject.fields());
             result.put("name", effectiveValue(subject, "name"));
             result.put("learnedSkill", effectiveValue(subject, "learnedSkill"));
@@ -100,6 +114,8 @@ public class CatalogService implements CatalogPublication {
         for (Map<String, Object> record : records) {
             ReferenceEffectiveRead.ResolvedSubject subject = resolved.get(materialIdentity(record));
             Map<String, Object> result = new LinkedHashMap<>(record);
+            result.put("sources", ProviderSourceMetadata.fromJson(
+                    stringValue(result.remove("sourceLicenseMetadata"))));
             result.put("effectiveFields", subject.fields());
             result.put("quantity", effectiveValue(subject, "quantity"));
             result.put("verificationStatus", null);
@@ -113,13 +129,20 @@ public class CatalogService implements CatalogPublication {
     @Transactional
     public void publish(CatalogPublication.Batch batch) {
         if (batch.provider() == null || batch.provider().isBlank()
-                || batch.sourceObservedAt() == null || batch.retrievedAt() == null
-                || batch.items().isEmpty()) {
+                || batch.sourceObservedAt() == null && !"FOREVERDB".equals(batch.provider())
+                || batch.retrievedAt() == null
+                || batch.sourceObservedAt() != null
+                    && batch.sourceObservedAt().isAfter(batch.retrievedAt())
+                || batch.items().isEmpty() && !"FOREVERDB".equals(batch.provider())) {
             throw new InvalidRequestException("CATALOG_BATCH_INVALID",
                     "The catalog batch is incomplete.");
         }
         for (CatalogPublication.Item item : batch.items()) {
-            if (item.canonicalId() <= 0 || item.providerItemId() == null
+            if (item.canonicalId() != null && item.canonicalId() <= 0
+                    || item.canonicalId() == null && !"FOREVERDB".equals(batch.provider())
+                    || "FOREVERDB".equals(batch.provider())
+                        && (item.canonicalId() != null || item.sources().isEmpty())
+                    || item.providerItemId() == null
                     || item.providerItemId().isBlank() || item.name() == null
                     || item.name().isBlank() || item.vendorSellCopper() != null
                     && item.vendorSellCopper() < 0) {
@@ -127,7 +150,27 @@ public class CatalogService implements CatalogPublication {
                         "A catalog item failed validation.");
             }
         }
-        repository.publish(batch);
+        if (!batch.items().isEmpty()) {
+            repository.publish(batch);
+        }
+    }
+
+    @Override
+    @Transactional
+    public int publishRecipes(
+            String provider,
+            Instant sourceObservedAt,
+            Instant retrievedAt,
+            List<CatalogPublication.Recipe> recipes,
+            Set<String> completedScopes) {
+        if (!"FOREVERDB".equals(provider) || retrievedAt == null
+                || sourceObservedAt != null && sourceObservedAt.isAfter(retrievedAt)
+                || completedScopes == null || completedScopes.isEmpty()) {
+            throw new InvalidRequestException("PROFESSION_RECIPE_BATCH_INVALID",
+                    "The profession recipe batch is incomplete.");
+        }
+        return repository.publishRecipes(
+                provider, sourceObservedAt, retrievedAt, recipes, completedScopes);
     }
 
     private Map<Long, CatalogLookup.Item> loadCanonicalItems(Set<Long> ids) {
@@ -148,7 +191,8 @@ public class CatalogService implements CatalogPublication {
         Instant retrieved = instantValue(record.get("retrievedAt"));
         String status = stringValue(record.get("verificationStatus"));
         ReferenceEffectiveRead.SourceValue source = new ReferenceEffectiveRead.SourceValue(
-                null, provider, provenance, observed, retrieved, status, "PROVIDER");
+                null, provider, provenance, observed, retrieved, status, "PROVIDER",
+                ProviderSourceMetadata.fromJson(stringValue(record.get("sourceLicenseMetadata"))));
         Map<String, List<ReferenceEffectiveRead.SourceValue>> fields = Map.of(
                 "name", List.of(withValue(source, record.get("name"))),
                 "learnedSkill", List.of(withValue(source, record.get("learnedSkill"))),
@@ -164,7 +208,9 @@ public class CatalogService implements CatalogPublication {
         Instant retrieved = instantValue(record.get("retrievedAt"));
         ReferenceEffectiveRead.SourceValue source = new ReferenceEffectiveRead.SourceValue(
                 record.get("quantity"), provider, provenance, observed, retrieved,
-                stringValue(record.get("verificationStatus")), "PROVIDER");
+                stringValue(record.get("verificationStatus")), "PROVIDER",
+                ProviderSourceMetadata.fromJson(
+                        stringValue(record.get("sourceLicenseMetadata"))));
         return new ReferenceEffectiveRead.Subject(
                 materialIdentity(record),
                 Map.of("quantity", List.of(source)));
@@ -188,7 +234,8 @@ public class CatalogService implements CatalogPublication {
             ReferenceEffectiveRead.SourceValue source, Object value) {
         return new ReferenceEffectiveRead.SourceValue(
                 value, source.provider(), source.provenance(), source.sourceObservedAt(),
-                source.retrievedAt(), source.verificationStatus(), source.sourceKind());
+                source.retrievedAt(), source.verificationStatus(), source.sourceKind(),
+                source.sources());
     }
 
     private static Object effectiveValue(

@@ -32,6 +32,7 @@ describe('SynchronizationCoordinator polling', () => {
       nextEligibleAt: null,
       contentFingerprint: null,
       cached: false,
+      coverage: null,
       failureReason: null,
     };
     const api = {
@@ -112,6 +113,7 @@ describe('SynchronizationCoordinator polling', () => {
       cached: false,
       failureCode: null,
       failureReason: null,
+      coverage: null,
     };
     const queuedStatus: SyncWorkflowStatus = {
       workflow: 'current-market',
@@ -131,6 +133,7 @@ describe('SynchronizationCoordinator polling', () => {
       nextEligibleAt: null,
       contentFingerprint: null,
       cached: false,
+      coverage: null,
       failureReason: null,
     };
     const api = {

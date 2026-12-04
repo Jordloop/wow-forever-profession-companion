@@ -3,7 +3,9 @@ package com.wowcompanion.synchronization.application;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import com.wowcompanion.catalog.application.CatalogPublication;
 import com.wowcompanion.market.application.MarketCurrentPublicationPort;
@@ -11,6 +13,7 @@ import com.wowcompanion.market.application.MarketHistoryPublication;
 import com.wowcompanion.market.application.MarketScope;
 import com.wowcompanion.reference.application.ProfessionReferencePublication;
 import com.wowcompanion.synchronization.domain.NormalizedBatch;
+import com.wowcompanion.shared.domain.SyncCoverage;
 import com.wowcompanion.synchronization.persistence.SyncRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,17 +48,13 @@ public class SyncPublicationCoordinator {
             NormalizedBatch.CatalogBatch batch,
             String fingerprint,
             Instant nextEligibleAt) {
+        repository.updateCoverage(executionId, batch.coverage());
         catalog.publish(new CatalogPublication.Batch(
                 batch.provider(),
                 batch.sourceObservedAt(),
                 batch.retrievedAt(),
-                batch.items().stream().map(item -> new CatalogPublication.Item(
-                        item.canonicalId(),
-                        item.providerItemId(),
-                        item.name(),
-                        item.vendorSellCopper(),
-                        item.verificationStatus(),
-                        item.provenance())).toList()));
+                batch.items(),
+                batch.coverage()));
         finishSuccess(executionId, batch, fingerprint, batch.cached(), clock.instant(), nextEligibleAt);
     }
 
@@ -65,22 +64,46 @@ public class SyncPublicationCoordinator {
             NormalizedBatch.ProfessionReferenceBatch batch,
             String fingerprint,
             Instant nextEligibleAt) {
-        reference.publish(new ProfessionReferencePublication.Batch(
+        if (!batch.relatedCatalogItems().isEmpty()) {
+            catalog.publish(new CatalogPublication.Batch(
+                    batch.provider(),
+                    batch.sourceObservedAt(),
+                    batch.retrievedAt(),
+                    batch.relatedCatalogItems()));
+        }
+        Set<String> completedRecipeScopes = batch.completedScopes().stream()
+                .filter(scope -> scope.endsWith(":recipes"))
+                .collect(Collectors.toUnmodifiableSet());
+        if (!batch.recipes().isEmpty() && completedRecipeScopes.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Profession recipes require a completed recipe scope.");
+        }
+        int excludedRecipes = completedRecipeScopes.isEmpty()
+                ? 0
+                : catalog.publishRecipes(
+                        batch.provider(),
+                        batch.sourceObservedAt(),
+                        batch.retrievedAt(),
+                        batch.recipes(),
+                        completedRecipeScopes);
+        int excludedReferences = reference.publish(new ProfessionReferencePublication.Batch(
                 executionId,
                 batch.provider(),
                 batch.sourceObservedAt(),
                 batch.retrievedAt(),
-                batch.records().stream().map(item -> new ProfessionReferencePublication.Entry(
-                        item.profession(),
-                        item.subjectType(),
-                        item.subjectKey(),
-                        item.displayName(),
-                        item.minimumSkill(),
-                        item.rankCap(),
-                        item.verificationStatus(),
-                        item.provenance(),
-                        item.contextKey(),
-                        item.eligibilityStatus())).toList()));
+                batch.records(),
+                batch.completedScopes()));
+        SyncCoverage coverage = batch.coverage();
+        long excludedAtPublication = (long) excludedRecipes + excludedReferences;
+        if (excludedAtPublication > 0) {
+            coverage = new SyncCoverage(
+                    coverage.transportRecords(),
+                    coverage.rightsClearedRecords(),
+                    Math.max(0, coverage.usableRecords() - excludedAtPublication),
+                    coverage.excludedRightsRecords(),
+                    coverage.excludedContractRecords() + excludedAtPublication);
+        }
+        repository.updateCoverage(executionId, coverage);
         finishSuccess(executionId, batch, fingerprint, batch.cached(), clock.instant(), nextEligibleAt);
     }
 

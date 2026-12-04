@@ -19,6 +19,7 @@ import java.util.Set;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import com.wowcompanion.catalog.application.CatalogPublication;
 import com.wowcompanion.synchronization.domain.FailureClassification;
 import com.wowcompanion.synchronization.domain.NormalizedBatch;
 import com.wowcompanion.synchronization.domain.SyncProviderException;
@@ -68,7 +69,7 @@ public final class BlizzardCatalogApiClient {
     public NormalizedBatch.CatalogBatch fetch(List<Long> runtimeItemSelection) {
         List<Long> itemIds = validateSelection(runtimeItemSelection);
         String accessToken = oauthClient.accessToken();
-        List<NormalizedBatch.CatalogItem> items = new ArrayList<>(PILOT_ITEM_COUNT);
+        List<CatalogPublication.Item> items = new ArrayList<>(PILOT_ITEM_COUNT);
         List<Instant> sourceDates = new ArrayList<>(PILOT_ITEM_COUNT);
         boolean cached = false;
         for (long itemId : itemIds) {
@@ -133,7 +134,7 @@ public final class BlizzardCatalogApiClient {
         }
     }
 
-    private NormalizedBatch.CatalogItem normalizeItem(long requestedId, String body) {
+    private CatalogPublication.Item normalizeItem(long requestedId, String body) {
         JsonNode payload;
         try {
             payload = objectMapper.readTree(body);
@@ -161,7 +162,7 @@ public final class BlizzardCatalogApiClient {
             vendorSellCopper = sellPrice.longValue();
         }
 
-        return new NormalizedBatch.CatalogItem(
+        return new CatalogPublication.Item(
                 requestedId,
                 Long.toString(requestedId),
                 name.stringValue(),

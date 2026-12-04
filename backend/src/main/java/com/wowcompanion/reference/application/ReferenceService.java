@@ -16,6 +16,7 @@ import java.util.stream.Collectors;
 
 import com.wowcompanion.reference.persistence.ReferenceRepository;
 import com.wowcompanion.shared.application.InvalidRequestException;
+import com.wowcompanion.shared.application.ProviderSourceMetadata;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -301,15 +302,16 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
 
     @Override
     @Transactional
-    public void publish(ProfessionReferencePublication.Batch batch) {
+    public int publish(ProfessionReferencePublication.Batch batch) {
         validateBatchMetadata(
                 batch.executionId(), batch.provider(), batch.sourceObservedAt(), batch.retrievedAt());
-        if (batch.entries().isEmpty()) {
+        if (batch.entries().isEmpty()
+                && (!"FOREVERDB".equals(batch.provider()) || batch.completedScopes().isEmpty())) {
             throw invalid("REFERENCE_BATCH_INVALID",
                     "The profession reference batch is incomplete.");
         }
         validateEntries(batch.entries());
-        repository.publish(batch);
+        return repository.publish(batch);
     }
 
     @Override
@@ -422,7 +424,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         fields.computeIfAbsent(fieldName, ignored -> new ArrayList<>())
                 .add(new SourceValue(value, source.provider(), source.provenance(),
                         source.sourceObservedAt(), source.retrievedAt(),
-                        source.verificationStatus(), source.sourceKind()));
+                        source.verificationStatus(), source.sourceKind(), source.sources()));
     }
 
     private static SourceValue sourceValue(Map<String, Object> row) {
@@ -432,7 +434,9 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         Instant retrievedAt = instant(row.get("retrievedAt"));
         return new SourceValue(null, provider, provenance, observedAt, retrievedAt,
                 nullableString(row.get("verificationStatus")),
-                nullableString(row.get("sourceKind")));
+                nullableString(row.get("sourceKind")),
+                ProviderSourceMetadata.fromJson(
+                        nullableString(row.get("sourceLicenseMetadata"))));
     }
 
     private static String preferCurrentProviderName(
@@ -713,8 +717,9 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
     private static void validateBatchMetadata(
             UUID executionId, String provider, Instant sourceObservedAt, Instant retrievedAt) {
         if (executionId == null || provider == null || provider.isBlank()
-                || sourceObservedAt == null || retrievedAt == null
-                || sourceObservedAt.isAfter(retrievedAt)) {
+                || sourceObservedAt == null && !"FOREVERDB".equals(provider)
+                || retrievedAt == null
+                || sourceObservedAt != null && sourceObservedAt.isAfter(retrievedAt)) {
             throw invalid("REFERENCE_BATCH_INVALID",
                     "The profession reference batch metadata is incomplete.");
         }

@@ -320,6 +320,10 @@ class ArchitectureTest {
                         || targetName.startsWith(
                                 "com.wowcompanion.catalog.application.CatalogPublication$")
                         || targetName.equals(
+                                "com.wowcompanion.catalog.application.CatalogLookup")
+                        || targetName.startsWith(
+                                "com.wowcompanion.catalog.application.CatalogLookup$")
+                        || targetName.equals(
                                 "com.wowcompanion.market.application.MarketCurrentPublicationPort")
                         || targetName.startsWith(
                                 "com.wowcompanion.market.application.MarketCurrentPublicationPort$")

@@ -262,6 +262,7 @@ export class SynchronizationCoordinator {
               phase: execution.phase,
               progressCurrent: execution.progressCurrent,
               progressTotal: execution.progressTotal,
+              coverage: execution.coverage,
               activeExecutionId: ACTIVE_STATUSES.has(execution.status) ? execution.id : null,
               availability:
                 execution.status === 'BLOCKED'
@@ -297,6 +298,7 @@ export class SynchronizationCoordinator {
       contentFingerprint: null,
       cached: execution.cached,
       failureReason: execution.failureReason,
+      coverage: execution.coverage,
     };
   }
 

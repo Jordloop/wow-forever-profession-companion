@@ -4,6 +4,7 @@ import {
   ApiService,
   type Character,
   type EffectiveReferenceField,
+  type ProviderSource,
   type ProfessionReference,
   type ProfessionRecipe,
   type RecipeMaterial,
@@ -80,9 +81,23 @@ import {
             <app-source-attribution
               [sources]="attributionForProvider(recipe.outputItemSourceProvider)"
             />
-            <app-source-attribution [sources]="effectiveSources(recipe.effectiveFields)" />
+            <app-source-attribution
+              [sources]="effectiveSources(recipe.effectiveFields)"
+              [providerSources]="recipe.sources ?? []"
+            />
             <details>
               <summary>Recipe provenance and fields</summary>
+              <small>
+                Source classification {{ recipe.sourceClassification || 'unknown' }} · Skill
+                thresholds {{ recipe.skillOrange ?? 'unknown' }} /
+                {{ recipe.skillYellow ?? 'unknown' }} / {{ recipe.skillGreen ?? 'unknown' }} /
+                {{ recipe.skillGrey ?? 'unknown' }} · Output quantity range
+                {{ recipe.outputQuantityMin ?? 'unknown' }}–{{ recipe.outputQuantityMax ?? 'unknown' }}
+                · Training                 {{ recipe.trainingRequirements?.length
+                  ? recipe.trainingRequirements.join(', ')
+                  : 'unknown' }}
+              </small>
+              <app-source-attribution [sources]="[]" [providerSources]="recipe.sources ?? []" />
               <small>
                 Item source {{ recipe.outputItemSourceProvider || 'unknown' }} · Observed
                 {{ recipe.outputItemSourceObservedAt || 'unknown' }} · Retrieved
@@ -106,12 +121,14 @@ import {
                           },
                         ])
                       "
+                      [providerSources]="providerSourcesForSources(field.value.sources)"
                     />
                   } @else if (field.value.precedence === 'PRIMARY_SOURCE') {
                     <app-source-attribution
                       [sources]="
                         attributionForProvider(field.value.sourceProvider, field.value.provenance)
                       "
+                      [providerSources]="providerSourcesForSources(field.value.sources)"
                     />
                   }
                 </div>
@@ -124,6 +141,7 @@ import {
                   {{ material.quantity ?? 'Unknown' }} × {{ material.name }}
                   <app-source-attribution
                     [sources]="attributionForProvider(material.itemSourceProvider)"
+                    [providerSources]="material.sources ?? []"
                   />
                   <small>
                     Item source {{ material.itemSourceProvider || 'unknown' }} · Observed
@@ -152,6 +170,7 @@ import {
                             },
                           ])
                         "
+                        [providerSources]="providerSourcesForSources(quantityField.sources)"
                       />
                     }
                   }
@@ -183,7 +202,10 @@ import {
                 · Eligibility: {{ reference.eligibilityStatus }}
               }
             </p>
-            <app-source-attribution [sources]="effectiveSources(reference.fields)" />
+            <app-source-attribution
+              [sources]="effectiveSources(reference.fields)"
+              [providerSources]="providerSourcesForFields(reference.fields)"
+            />
             @if (!reference.displayName && reference.sourceDisplayName) {
               @if (reference.sourceDisplayNameFromCatalog) {
                 <app-source-attribution
@@ -199,6 +221,9 @@ import {
                       reference.sourceDisplayName
                     )
                   "
+                  [providerSources]="providerSourcesForSources(
+                    reference.fields['displayName']?.sources ?? []
+                  )"
                 />
               }
             }
@@ -227,12 +252,14 @@ import {
                           },
                         ])
                       "
+                      [providerSources]="providerSourcesForSources(field.value.sources)"
                     />
                   } @else if (field.value.precedence === 'PRIMARY_SOURCE') {
                     <app-source-attribution
                       [sources]="
                         attributionForProvider(field.value.sourceProvider, field.value.provenance)
                       "
+                      [providerSources]="providerSourcesForSources(field.value.sources)"
                     />
                   }
                 </div>
@@ -443,6 +470,22 @@ export class ProfessionsPage {
         .filter((field) => field.precedence === 'PRIMARY_SOURCE' && field.effectiveValue != null)
         .map((field) => ({ provider: field.sourceProvider, provenance: field.provenance })),
     );
+  }
+
+  providerSourcesForFields(fields: Record<string, EffectiveReferenceField>) {
+    return this.providerSourcesForSources(
+      Object.values(fields).flatMap((field) => field.sources),
+    );
+  }
+
+  providerSourcesForSources(sources: EffectiveReferenceField['sources']) {
+    const unique = new Map<string, ProviderSource>();
+    for (const source of sources) {
+      for (const providerSource of source.sources ?? []) {
+        unique.set(`${providerSource.key}|${providerSource.url}`, providerSource);
+      }
+    }
+    return [...unique.values()];
   }
 
   displayValue(value: unknown) {

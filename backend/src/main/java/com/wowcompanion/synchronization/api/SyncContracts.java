@@ -3,6 +3,8 @@ package com.wowcompanion.synchronization.api;
 import java.time.Instant;
 import java.util.UUID;
 
+import com.wowcompanion.shared.domain.SyncCoverage;
+
 public final class SyncContracts {
     private SyncContracts() {}
 
@@ -24,7 +26,8 @@ public final class SyncContracts {
             Instant nextEligibleAt,
             String contentFingerprint,
             boolean cached,
-            String failureReason) {}
+            String failureReason,
+            SyncCoverage coverage) {}
 
     public record ExecutionView(
             UUID id,
@@ -46,7 +49,8 @@ public final class SyncContracts {
             Instant publishedAt,
             boolean cached,
             String failureCode,
-            String failureReason) {}
+            String failureReason,
+            SyncCoverage coverage) {}
 
     public record ProviderAttemptView(
             long id,

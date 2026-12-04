@@ -12,6 +12,8 @@ app:
     blizzard:
       client-id: ${BLIZZARD_CLIENT_ID:}
       client-secret: ${BLIZZARD_CLIENT_SECRET:}
+    foreverdb:
+      api-key: ${FOREVERDB_API_KEY:}
   synchronization:
     worker-count: 3
     scheduling:

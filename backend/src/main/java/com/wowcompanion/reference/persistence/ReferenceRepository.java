@@ -64,7 +64,7 @@ public interface ReferenceRepository {
             Instant retrievedAt,
             List<ProfessionReferencePublication.Entry> entries);
 
-    void publish(ProfessionReferencePublication.Batch batch);
+    int publish(ProfessionReferencePublication.Batch batch);
 
     void discardStaging(UUID executionId);
 }

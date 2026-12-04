@@ -13,4 +13,11 @@ public interface CatalogRepository {
     List<Map<String, Object>> recipeMaterials(String recipeId);
 
     void publish(CatalogPublication.Batch batch);
+
+    int publishRecipes(
+            String provider,
+            java.time.Instant sourceObservedAt,
+            java.time.Instant retrievedAt,
+            List<CatalogPublication.Recipe> recipes,
+            java.util.Set<String> completedScopes);
 }

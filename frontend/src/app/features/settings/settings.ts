@@ -52,6 +52,15 @@ import { workspaces } from '../../core/workspaces';
             @if (workflow.cached) {
               <small>Latest retrieval was served from a provider cache.</small>
             }
+            @if (workflow.coverage; as coverage) {
+              <small>
+                Records: {{ coverage.transportRecords }} transported ·
+                {{ coverage.rightsClearedRecords }} rights-cleared ·
+                {{ coverage.usableRecords }} usable ·
+                {{ coverage.excludedRightsRecords }} rights-excluded ·
+                {{ coverage.excludedContractRecords }} contract/mapping-excluded
+              </small>
+            }
             @if (workflow.failureReason) {
               <small class="error">{{ workflow.failureReason }}</small>
             }
@@ -104,6 +113,15 @@ import { workspaces } from '../../core/workspaces';
             }
             @if (run.nextAttemptAt) {
               <small>Next retry: {{ run.nextAttemptAt | date: 'medium' }}</small>
+            }
+            @if (run.coverage; as coverage) {
+              <small>
+                Records: {{ coverage.transportRecords }} transported ·
+                {{ coverage.rightsClearedRecords }} rights-cleared ·
+                {{ coverage.usableRecords }} usable ·
+                {{ coverage.excludedRightsRecords }} rights-excluded ·
+                {{ coverage.excludedContractRecords }} contract/mapping-excluded
+              </small>
             }
             @if (run.failureReason) {
               <small class="error">{{ run.failureReason }}</small>

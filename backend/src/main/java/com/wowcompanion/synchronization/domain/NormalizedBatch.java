@@ -4,6 +4,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
+import com.wowcompanion.catalog.application.CatalogPublication;
+import com.wowcompanion.reference.application.ProfessionReferencePublication;
+import com.wowcompanion.shared.domain.SyncCoverage;
+
 public sealed interface NormalizedBatch permits
         NormalizedBatch.CatalogBatch,
         NormalizedBatch.ProfessionReferenceBatch,
@@ -22,14 +26,6 @@ public sealed interface NormalizedBatch permits
 
     boolean cached();
 
-    record CatalogItem(
-            long canonicalId,
-            String providerItemId,
-            String name,
-            Long vendorSellCopper,
-            String verificationStatus,
-            String provenance) {}
-
     record CatalogBatch(
             String provider,
             String provenance,
@@ -37,35 +33,24 @@ public sealed interface NormalizedBatch permits
             Instant retrievedAt,
             boolean complete,
             boolean cached,
-            List<CatalogItem> items) implements NormalizedBatch {
+            List<CatalogPublication.Item> items,
+            SyncCoverage coverage) implements NormalizedBatch {
+        public CatalogBatch(
+                String provider,
+                String provenance,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                boolean complete,
+                boolean cached,
+                List<CatalogPublication.Item> items) {
+            this(provider, provenance, sourceObservedAt, retrievedAt, complete, cached,
+                    items, SyncCoverage.unspecified(items.size()));
+        }
+
         public CatalogBatch {
             Objects.requireNonNull(items);
+            Objects.requireNonNull(coverage);
             items = List.copyOf(items);
-        }
-    }
-
-    record ProfessionReference(
-            String profession,
-            String subjectType,
-            String subjectKey,
-            String displayName,
-            Integer minimumSkill,
-            Integer rankCap,
-            String verificationStatus,
-            String provenance,
-            String contextKey,
-            String eligibilityStatus) {
-        public ProfessionReference(
-                String profession,
-                String subjectType,
-                String subjectKey,
-                String displayName,
-                Integer minimumSkill,
-                Integer rankCap,
-                String verificationStatus,
-                String provenance) {
-            this(profession, subjectType, subjectKey, displayName, minimumSkill, rankCap,
-                    verificationStatus, provenance, "", null);
         }
     }
 
@@ -76,10 +61,62 @@ public sealed interface NormalizedBatch permits
             Instant retrievedAt,
             boolean complete,
             boolean cached,
-            List<ProfessionReference> records) implements NormalizedBatch {
+            List<ProfessionReferencePublication.Entry> records,
+            List<CatalogPublication.Recipe> recipes,
+            List<CatalogPublication.Item> relatedCatalogItems,
+            java.util.Set<String> completedScopes,
+            SyncCoverage coverage) implements NormalizedBatch {
+        public ProfessionReferenceBatch(
+                String provider,
+                String provenance,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                boolean complete,
+                boolean cached,
+                List<ProfessionReferencePublication.Entry> records) {
+            this(provider, provenance, sourceObservedAt, retrievedAt, complete, cached,
+                    records, List.of(), List.of(), java.util.Set.of(),
+                    SyncCoverage.unspecified(records.size()));
+        }
+
+        public ProfessionReferenceBatch(
+                String provider,
+                String provenance,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                boolean complete,
+                boolean cached,
+                List<ProfessionReferencePublication.Entry> records,
+                SyncCoverage coverage) {
+            this(provider, provenance, sourceObservedAt, retrievedAt, complete, cached,
+                    records, List.of(), List.of(), java.util.Set.of(), coverage);
+        }
+
+        public ProfessionReferenceBatch(
+                String provider,
+                String provenance,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                boolean complete,
+                boolean cached,
+                List<ProfessionReferencePublication.Entry> records,
+                List<CatalogPublication.Recipe> recipes,
+                List<CatalogPublication.Item> relatedCatalogItems,
+                SyncCoverage coverage) {
+            this(provider, provenance, sourceObservedAt, retrievedAt, complete, cached,
+                    records, recipes, relatedCatalogItems, java.util.Set.of(), coverage);
+        }
+
         public ProfessionReferenceBatch {
             Objects.requireNonNull(records);
+            Objects.requireNonNull(recipes);
+            Objects.requireNonNull(relatedCatalogItems);
+            Objects.requireNonNull(completedScopes);
+            Objects.requireNonNull(coverage);
             records = List.copyOf(records);
+            recipes = List.copyOf(recipes);
+            relatedCatalogItems = List.copyOf(relatedCatalogItems);
+            completedScopes = java.util.Set.copyOf(completedScopes);
         }
     }
 

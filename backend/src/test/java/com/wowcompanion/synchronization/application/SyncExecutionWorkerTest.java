@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.wowcompanion.catalog.application.CatalogPublication;
 import com.wowcompanion.market.application.MarketCurrentPublicationPort;
 import com.wowcompanion.reference.application.ProfessionReferencePublication;
 import com.wowcompanion.synchronization.DeterministicSyncProvider;
@@ -212,7 +213,7 @@ class SyncExecutionWorkerTest {
                 NOW.minusSeconds(10),
                 true,
                 false,
-                List.of(new NormalizedBatch.CatalogItem(
+                List.of(new CatalogPublication.Item(
                         2770, "test-item", "Deterministic Test Item", 0L, "UNVERIFIED", "test-source")));
     }
 

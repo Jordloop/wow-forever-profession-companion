@@ -143,6 +143,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
                       <app-source-attribution
                         label="Catalog name source:"
                         [sources]="attributionForProvider(item.sourceProvider)"
+                        [providerSources]="item.sources ?? []"
                       />
                     </th>
                     <td>

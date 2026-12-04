@@ -9,6 +9,7 @@ import {
   type ProfessionReference,
   type RecipeMaterial,
   type ReferenceCorrection,
+  type ProviderSource,
 } from '../../core/api.service';
 import { workspaces } from '../../core/workspaces';
 import {
@@ -117,6 +118,7 @@ type ReferenceGap = {
                     @if (gap.reason === 'Conflicting source observations' && gap.field) {
                       <app-source-attribution
                         [sources]="attributionForSources(gap.field.sources)"
+                        [providerSources]="providerSourcesForSources(gap.field.sources)"
                       />
                     }
                   </td>
@@ -131,7 +133,11 @@ type ReferenceGap = {
     @if (selectedGap(); as gap) {
       <section class="panel">
         <h2>{{ gap.name }} · {{ gap.fieldName }}</h2>
-        <app-source-attribution label="Record name source:" [sources]="gapNameSources(gap)" />
+        <app-source-attribution
+          label="Record name source:"
+          [sources]="gapNameSources(gap)"
+          [providerSources]="gap.field ? providerSourcesForSources(gap.field.sources) : []"
+        />
         <p>
           {{ gap.reason }} · Effective: {{ displayValue(gap.field?.effectiveValue) }}
           @if (gap.field) {
@@ -141,6 +147,7 @@ type ReferenceGap = {
         @if (gap.field?.precedence === 'PRIMARY_SOURCE') {
           <app-source-attribution
             [sources]="attributionForProvider(gap.field?.sourceProvider, gap.field?.provenance)"
+            [providerSources]="gap.field ? providerSourcesForSources(gap.field.sources) : []"
           />
         }
         <button type="button" (click)="correctGap(gap)" [disabled]="saving()">
@@ -159,7 +166,10 @@ type ReferenceGap = {
                 @if (source.provenance) {
                   · {{ source.provenance }}
                 }
-                <app-source-attribution [sources]="attributionForSources([source])" />
+                <app-source-attribution
+                  [sources]="attributionForSources([source])"
+                  [providerSources]="source.sources ?? []"
+                />
               </div>
             }
             @for (assertion of field.assertions; track assertionKey(assertion)) {
@@ -430,6 +440,9 @@ type ReferenceGap = {
                     reference.sourceDisplayName
                   )
                 "
+                [providerSources]="providerSourcesForSources(
+                  reference.fields['displayName']?.sources ?? []
+                )"
               />
             }
             <p>Source label is retained as evidence and is not selected as an effective value.</p>
@@ -455,6 +468,7 @@ type ReferenceGap = {
                   [sources]="
                     attributionForProvider(field.value.sourceProvider, field.value.provenance)
                   "
+                  [providerSources]="providerSourcesForSources(field.value.sources)"
                 />
               }
               @for (source of field.value.sources; track sourceKey(source)) {
@@ -467,7 +481,10 @@ type ReferenceGap = {
                   @if (source.provenance) {
                     · {{ source.provenance }}
                   }
-                  <app-source-attribution [sources]="attributionForSources([source])" />
+                  <app-source-attribution
+                    [sources]="attributionForSources([source])"
+                    [providerSources]="source.sources ?? []"
+                  />
                 </div>
               }
               @for (assertion of field.value.assertions; track assertionKey(assertion)) {
@@ -526,11 +543,22 @@ type ReferenceGap = {
         <section class="panel">
           <strong>{{ recipe.name || 'Unknown recipe name' }}</strong>
           <small>{{ recipe.profession }} · Recipe {{ recipe.id }}</small>
+          <small>
+            Source classification {{ recipe.sourceClassification || 'unknown' }} · Skill
+            thresholds {{ recipe.skillOrange ?? 'unknown' }} / {{ recipe.skillYellow ?? 'unknown' }} /
+            {{ recipe.skillGreen ?? 'unknown' }} / {{ recipe.skillGrey ?? 'unknown' }} · Output
+            {{ recipe.outputQuantityMin ?? 'unknown' }}–{{ recipe.outputQuantityMax ?? 'unknown' }} ·
+            Training             {{ recipe.trainingRequirements?.length
+              ? recipe.trainingRequirements.join(', ')
+              : 'unknown' }}
+          </small>
+          <app-source-attribution [sources]="[]" [providerSources]="recipe.sources ?? []" />
           @if (recipe.outputItemName) {
             <div>
               Output item: {{ recipe.outputItemName }}
               <app-source-attribution
                 [sources]="attributionForProvider(recipe.outputItemSourceProvider)"
+                [providerSources]="recipe.sources ?? []"
               />
             </div>
             <small>
@@ -555,6 +583,7 @@ type ReferenceGap = {
                   [sources]="
                     attributionForProvider(field.value.sourceProvider, field.value.provenance)
                   "
+                  [providerSources]="providerSourcesForSources(field.value.sources)"
                 />
               }
               @for (source of field.value.sources; track sourceKey(source)) {
@@ -567,7 +596,10 @@ type ReferenceGap = {
                   @if (source.provenance) {
                     · {{ source.provenance }}
                   }
-                  <app-source-attribution [sources]="attributionForSources([source])" />
+                  <app-source-attribution
+                    [sources]="attributionForSources([source])"
+                    [providerSources]="source.sources ?? []"
+                  />
                 </div>
               }
               @if (field.value.correctionEvidenceUrl) {
@@ -621,6 +653,7 @@ type ReferenceGap = {
             <small>Recipe {{ material.recipeId }} · {{ material.profession }}</small>
             <app-source-attribution
               [sources]="attributionForProvider(material.itemSourceProvider)"
+              [providerSources]="material.sources ?? []"
             />
             <small>
               Item source {{ material.itemSourceProvider || 'unknown' }} · Observed
@@ -643,6 +676,7 @@ type ReferenceGap = {
                     [sources]="
                       attributionForProvider(field.value.sourceProvider, field.value.provenance)
                     "
+                    [providerSources]="providerSourcesForSources(field.value.sources)"
                   />
                 }
                 @for (source of field.value.sources; track sourceKey(source)) {
@@ -655,7 +689,10 @@ type ReferenceGap = {
                     @if (source.provenance) {
                       · {{ source.provenance }}
                     }
-                    <app-source-attribution [sources]="attributionForSources([source])" />
+                    <app-source-attribution
+                      [sources]="attributionForSources([source])"
+                      [providerSources]="source.sources ?? []"
+                    />
                   </div>
                 }
                 @if (field.value.correctionEvidenceUrl) {
@@ -1170,6 +1207,16 @@ export class ReferenceDataPage {
 
   fieldEntries(fields: Record<string, EffectiveReferenceField>) {
     return Object.entries(fields).map(([name, value]) => ({ name, value }));
+  }
+
+  providerSourcesForSources(sources: EffectiveReferenceField['sources']) {
+    const unique = new Map<string, ProviderSource>();
+    for (const source of sources) {
+      for (const providerSource of source.sources ?? []) {
+        unique.set(`${providerSource.key}|${providerSource.url}`, providerSource);
+      }
+    }
+    return [...unique.values()];
   }
 
   private computeGaps(): ReferenceGap[] {

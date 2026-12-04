@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import com.wowcompanion.synchronization.domain.SyncExecutionStatus;
+import com.wowcompanion.shared.domain.SyncCoverage;
 import com.wowcompanion.synchronization.domain.SyncTriggerType;
 import com.wowcompanion.synchronization.domain.SyncWorkflow;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -429,6 +430,28 @@ public class JdbcSyncRepository implements SyncRepository {
     }
 
     @Override
+    public void updateCoverage(UUID executionId, SyncCoverage coverage) {
+        int changed = jdbc.update("""
+                UPDATE sync_execution
+                SET transport_record_count = ?,
+                    rights_cleared_record_count = ?,
+                    usable_record_count = ?,
+                    excluded_rights_record_count = ?,
+                    excluded_contract_record_count = ?
+                WHERE id = ? AND status = 'RUNNING'
+                """,
+                coverage.transportRecords(),
+                coverage.rightsClearedRecords(),
+                coverage.usableRecords(),
+                coverage.excludedRightsRecords(),
+                coverage.excludedContractRecords(),
+                executionId);
+        if (changed != 1) {
+            throw new IllegalStateException("Synchronization coverage could not be recorded.");
+        }
+    }
+
+    @Override
     public void setRetryWait(
             UUID executionId,
             Instant retryScheduledAt,
@@ -572,6 +595,7 @@ public class JdbcSyncRepository implements SyncRepository {
                 null,
                 fingerprint,
                 cached);
+        updateWorkflowCoverage(execution.workflow(), execution.datasetKey(), execution.coverage());
         jdbc.update("""
                 UPDATE sync_workflow
                 SET next_eligible_at = ?, fixture_backed = FALSE
@@ -630,6 +654,7 @@ public class JdbcSyncRepository implements SyncRepository {
                 null,
                 fingerprint,
                 cached);
+        updateWorkflowCoverage(execution.workflow(), execution.datasetKey(), execution.coverage());
         jdbc.update("""
                 UPDATE sync_workflow
                 SET next_eligible_at = ?
@@ -655,7 +680,9 @@ public class JdbcSyncRepository implements SyncRepository {
         return jdbc.query("""
                 SELECT workflow, dataset_key, status, last_attempt_at, last_success_at,
                        observed_at, last_retrieved_at, last_published_at, next_eligible_at,
-                       failure_reason, content_fingerprint, source_cached, fixture_backed
+                       failure_reason, content_fingerprint, source_cached, fixture_backed,
+                       transport_record_count, rights_cleared_record_count, usable_record_count,
+                       excluded_rights_record_count, excluded_contract_record_count
                 FROM sync_workflow
                 ORDER BY workflow, dataset_key
                 """,
@@ -672,7 +699,8 @@ public class JdbcSyncRepository implements SyncRepository {
                         rs.getString("failure_reason"),
                         rs.getString("content_fingerprint"),
                         rs.getBoolean("source_cached"),
-                        rs.getBoolean("fixture_backed")));
+                        rs.getBoolean("fixture_backed"),
+                        coverage(rs)));
     }
 
     @Override
@@ -680,7 +708,9 @@ public class JdbcSyncRepository implements SyncRepository {
         return jdbc.query("""
                         SELECT workflow, dataset_key, status, last_attempt_at, last_success_at,
                                observed_at, last_retrieved_at, last_published_at, next_eligible_at,
-                               failure_reason, content_fingerprint, source_cached, fixture_backed
+                               failure_reason, content_fingerprint, source_cached, fixture_backed,
+                               transport_record_count, rights_cleared_record_count, usable_record_count,
+                               excluded_rights_record_count, excluded_contract_record_count
                         FROM sync_workflow
                         WHERE workflow = ? AND dataset_key = ?
                         """,
@@ -697,7 +727,8 @@ public class JdbcSyncRepository implements SyncRepository {
                                 rs.getString("failure_reason"),
                                 rs.getString("content_fingerprint"),
                                 rs.getBoolean("source_cached"),
-                                rs.getBoolean("fixture_backed")),
+                                rs.getBoolean("fixture_backed"),
+                                coverage(rs)),
                         workflow.key(),
                         datasetKey)
                 .stream()
@@ -822,6 +853,47 @@ public class JdbcSyncRepository implements SyncRepository {
                 cached);
     }
 
+    private void updateWorkflowCoverage(
+            SyncWorkflow workflow, String datasetKey, SyncCoverage coverage) {
+        if (coverage == null) {
+            return;
+        }
+        jdbc.update("""
+                UPDATE sync_workflow
+                SET transport_record_count = ?,
+                    rights_cleared_record_count = ?,
+                    usable_record_count = ?,
+                    excluded_rights_record_count = ?,
+                    excluded_contract_record_count = ?
+                WHERE workflow = ? AND dataset_key = ?
+                """,
+                coverage.transportRecords(),
+                coverage.rightsClearedRecords(),
+                coverage.usableRecords(),
+                coverage.excludedRightsRecords(),
+                coverage.excludedContractRecords(),
+                workflow.key(),
+                datasetKey);
+    }
+
+    private static SyncCoverage coverage(ResultSet rs) throws SQLException {
+        Long transport = nullableLong(rs, "transport_record_count");
+        Long rightsCleared = nullableLong(rs, "rights_cleared_record_count");
+        Long usable = nullableLong(rs, "usable_record_count");
+        Long excludedRights = nullableLong(rs, "excluded_rights_record_count");
+        Long excludedContract = nullableLong(rs, "excluded_contract_record_count");
+        if (transport == null && rightsCleared == null && usable == null
+                && excludedRights == null && excludedContract == null) {
+            return null;
+        }
+        if (transport == null || rightsCleared == null || usable == null
+                || excludedRights == null || excludedContract == null) {
+            throw new IllegalStateException("Persisted synchronization coverage is incomplete.");
+        }
+        return new SyncCoverage(
+                transport, rightsCleared, usable, excludedRights, excludedContract);
+    }
+
     private static Timestamp timestamp(Instant instant) {
         return instant == null ? null : Timestamp.from(instant);
     }
@@ -855,7 +927,8 @@ public class JdbcSyncRepository implements SyncRepository {
             rs.getString("content_fingerprint"),
             rs.getString("failure_code"),
             rs.getString("failure_reason"),
-            rs.getString("previous_fingerprint"));
+            rs.getString("previous_fingerprint"),
+            coverage(rs));
 
     private static final RowMapper<ProviderAttempt> ATTEMPT_ROW = (rs, rowNum) -> {
         UUID executionId = rs.getObject("execution_id", UUID.class);

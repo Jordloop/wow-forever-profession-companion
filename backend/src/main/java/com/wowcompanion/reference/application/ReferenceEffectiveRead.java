@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import com.wowcompanion.shared.domain.ProviderSource;
+
 public interface ReferenceEffectiveRead {
     record Identity(String profession, String subjectType, String contextKey, String subjectKey) {}
 
@@ -15,7 +17,8 @@ public interface ReferenceEffectiveRead {
             Instant retrievedAt,
             String verificationStatus,
             String sourceKind,
-            boolean eligible) {
+            boolean eligible,
+            List<ProviderSource> sources) {
         public SourceValue(
                 Object value,
                 String provider,
@@ -25,12 +28,39 @@ public interface ReferenceEffectiveRead {
                 String verificationStatus,
                 String sourceKind) {
             this(value, provider, provenance, sourceObservedAt, retrievedAt,
-                    verificationStatus, sourceKind, false);
+                    verificationStatus, sourceKind, false, List.of());
+        }
+
+        public SourceValue(
+                Object value,
+                String provider,
+                String provenance,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                String verificationStatus,
+                String sourceKind,
+                boolean eligible) {
+            this(value, provider, provenance, sourceObservedAt, retrievedAt,
+                    verificationStatus, sourceKind, eligible, List.of());
+        }
+
+        public SourceValue(
+                Object value,
+                String provider,
+                String provenance,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                String verificationStatus,
+                String sourceKind,
+                List<ProviderSource> sources) {
+            this(value, provider, provenance, sourceObservedAt, retrievedAt,
+                    verificationStatus, sourceKind, false, sources);
         }
 
         public SourceValue {
             eligible = ReferenceSourcePolicy.isEligible(
                     provider, provenance, sourceObservedAt, retrievedAt);
+            sources = List.copyOf(sources);
         }
     }
 

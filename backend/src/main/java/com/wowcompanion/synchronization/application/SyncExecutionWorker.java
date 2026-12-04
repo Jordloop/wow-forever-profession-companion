@@ -145,7 +145,8 @@ public class SyncExecutionWorker {
 
             WorkflowState previous = repository.workflowState(
                     execution.workflow(), execution.datasetKey()).orElse(null);
-            if (previous != null && previous.observedAt() != null
+            if (previous != null && batch.sourceObservedAt() != null
+                    && previous.observedAt() != null
                     && batch.sourceObservedAt().isBefore(previous.observedAt())) {
                 repository.finishSuperseded(
                         executionId,
@@ -326,7 +327,8 @@ public class SyncExecutionWorker {
                         item.verificationStatus(),
                         item.provenance(),
                         item.contextKey(),
-                        item.eligibilityStatus()))
+                        item.eligibilityStatus(),
+                        item.sources()))
                 .toList();
         for (int start = 0; start < entries.size(); start += MARKET_STAGE_BATCH_SIZE) {
             int end = Math.min(start + MARKET_STAGE_BATCH_SIZE, entries.size());

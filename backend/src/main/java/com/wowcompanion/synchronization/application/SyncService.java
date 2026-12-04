@@ -225,7 +225,8 @@ public class SyncService {
                 null,
                 failureCode,
                 failureReason,
-                repository.successfulFingerprint(workflow, datasetKey).orElse(null));
+                repository.successfulFingerprint(workflow, datasetKey).orElse(null),
+                null);
         try {
             repository.createExecution(execution);
         } catch (DataIntegrityViolationException exception) {
@@ -284,7 +285,8 @@ public class SyncService {
                 !legacy && state != null && state.cached(),
                 legacy && !recordedExecution
                         ? "Legacy fixture data is preserved but has not been verified by synchronization."
-                        : state == null ? null : state.failureReason());
+                        : state == null ? null : state.failureReason(),
+                state == null || legacy ? null : state.coverage());
     }
 
     private static boolean isRecordedExecutionState(String status) {
@@ -317,7 +319,8 @@ public class SyncService {
                 execution.publishedAt(),
                 execution.cached(),
                 execution.failureCode(),
-                execution.failureReason());
+                execution.failureReason(),
+                execution.coverage());
     }
 
     private static ProviderAttemptView view(ProviderAttempt attempt) {

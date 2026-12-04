@@ -8,6 +8,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Comparator;
 
+import com.wowcompanion.catalog.application.CatalogPublication;
+import com.wowcompanion.reference.application.ProfessionReferencePublication;
+
 public final class NormalizedBatchFingerprint {
     private NormalizedBatchFingerprint() {}
 
@@ -18,19 +21,47 @@ public final class NormalizedBatchFingerprint {
                     batch.provenance(), batch.complete());
             if (batch instanceof NormalizedBatch.CatalogBatch catalog) {
                 catalog.items().stream()
-                        .sorted(Comparator.comparingLong(NormalizedBatch.CatalogItem::canonicalId))
+                        .sorted(Comparator.comparing(CatalogPublication.Item::providerItemId))
                         .forEach(item -> write(digest, "item", item.canonicalId(),
                                 item.providerItemId(), item.name(), item.vendorSellCopper(),
-                                item.verificationStatus(), item.provenance()));
+                                item.verificationStatus(), item.provenance(),
+                                item.vendorSellPricePresent(), item.sources()));
+                write(digest, "coverage", catalog.coverage());
             } else if (batch instanceof NormalizedBatch.ProfessionReferenceBatch reference) {
                 reference.records().stream()
-                        .sorted(Comparator.comparing(NormalizedBatch.ProfessionReference::profession)
-                                .thenComparing(NormalizedBatch.ProfessionReference::subjectType)
-                                .thenComparing(NormalizedBatch.ProfessionReference::subjectKey))
+                        .sorted(Comparator.comparing(ProfessionReferencePublication.Entry::profession)
+                                .thenComparing(ProfessionReferencePublication.Entry::subjectType)
+                                .thenComparing(ProfessionReferencePublication.Entry::subjectKey))
                         .forEach(item -> write(digest, "reference", item.profession(),
                                 item.subjectType(), item.subjectKey(), item.displayName(),
                                 item.minimumSkill(), item.rankCap(), item.verificationStatus(),
-                                item.provenance()));
+                                item.provenance(), item.sources()));
+                write(digest, "coverage", reference.coverage());
+                reference.completedScopes().stream().sorted()
+                        .forEach(scope -> write(digest, "completed-scope", scope));
+                reference.recipes().stream()
+                        .sorted(Comparator.comparing(CatalogPublication.Recipe::providerRecipeId))
+                        .forEach(recipe -> {
+                            write(digest, "recipe", recipe.providerRecipeId(),
+                                    recipe.profession(), recipe.name(), recipe.category(),
+                                    recipe.categoryParent(), recipe.learnedSkill(),
+                                    recipe.skillOrange(), recipe.skillYellow(), recipe.skillGreen(),
+                                    recipe.skillGrey(), recipe.outputProviderItemId(),
+                                    recipe.outputQuantityMin(), recipe.outputQuantityMax(),
+                                    recipe.trainingRequirements(), recipe.sourceClassification(),
+                                    recipe.verificationStatus(), recipe.provenance(), recipe.sources());
+                            recipe.materials().stream()
+                                    .sorted(Comparator.comparing(
+                                            CatalogPublication.RecipeMaterial::providerItemId))
+                                    .forEach(material -> write(digest, "material",
+                                            recipe.providerRecipeId(), material.providerItemId(),
+                                            material.quantity()));
+                        });
+                reference.relatedCatalogItems().stream()
+                        .sorted(Comparator.comparing(CatalogPublication.Item::providerItemId))
+                        .forEach(item -> write(digest, "related-item", item.providerItemId(),
+                                item.name(), item.vendorSellCopper(),
+                                item.vendorSellPricePresent(), item.sources()));
             } else if (batch instanceof NormalizedBatch.CurrentMarketBatch current) {
                 write(digest, "market", current.market().region(), current.market().ruleset(),
                         current.market().faction(), current.listingRecordsSupported(),

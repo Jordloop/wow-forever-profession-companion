@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -12,6 +13,7 @@ import com.wowcompanion.reference.application.ProfessionReferencePublication;
 import com.wowcompanion.reference.application.CanonicalReferenceIdentity;
 import com.wowcompanion.reference.application.ReferenceEffectiveRead;
 import com.wowcompanion.shared.application.InvalidRequestException;
+import com.wowcompanion.shared.application.ProviderSourceMetadata;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -53,6 +55,7 @@ public class JdbcReferenceRepository implements ReferenceRepository {
                        verification_status AS "verificationStatus", provenance,
                        source_provider AS "sourceProvider",
                        source_observed_at AS "sourceObservedAt", retrieved_at AS "retrievedAt",
+                       NULL::text AS "sourceLicenseMetadata",
                        'LEGACY' AS "sourceKind"
                 FROM profession_reference
                 WHERE (? = '' OR profession = ?)
@@ -64,6 +67,7 @@ public class JdbcReferenceRepository implements ReferenceRepository {
                        verification_status AS "verificationStatus", provenance,
                        provider AS "sourceProvider",
                        source_observed_at AS "sourceObservedAt", retrieved_at AS "retrievedAt",
+                       source_license_metadata::text AS "sourceLicenseMetadata",
                        'PROVIDER' AS "sourceKind"
                 FROM profession_reference_source
                 WHERE (? = '' OR profession = ?)
@@ -100,6 +104,7 @@ public class JdbcReferenceRepository implements ReferenceRepository {
                    verification_status AS "verificationStatus", provenance,
                    source_provider AS "sourceProvider",
                    source_observed_at AS "sourceObservedAt", retrieved_at AS "retrievedAt",
+                   NULL::text AS "sourceLicenseMetadata",
                    'LEGACY' AS "sourceKind"
             FROM profession_reference
             WHERE profession = ? AND subject_type = 'training'
@@ -112,6 +117,7 @@ public class JdbcReferenceRepository implements ReferenceRepository {
                    verification_status AS "verificationStatus", provenance,
                    provider AS "sourceProvider",
                    source_observed_at AS "sourceObservedAt", retrieved_at AS "retrievedAt",
+                   source_license_metadata::text AS "sourceLicenseMetadata",
                    'PROVIDER' AS "sourceKind"
             FROM profession_reference_source
             WHERE profession = ? AND subject_type = 'training'
@@ -353,8 +359,8 @@ public class JdbcReferenceRepository implements ReferenceRepository {
             INSERT INTO profession_reference_stage
                 (execution_id, provider, profession, subject_type, context_key, subject_key,
                  display_name, minimum_skill, rank_cap, verification_status, eligibility_status,
-                 provenance, source_observed_at, retrieved_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 provenance, source_observed_at, retrieved_at, source_license_metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
             """, entries, Math.min(500, entries.size()), (statement, entry) -> {
             statement.setObject(1, executionId);
             statement.setString(2, provider);
@@ -368,50 +374,101 @@ public class JdbcReferenceRepository implements ReferenceRepository {
             statement.setString(10, entry.verificationStatus());
             statement.setString(11, entry.eligibilityStatus());
             statement.setString(12, entry.provenance());
-            statement.setObject(13, OffsetDateTime.ofInstant(sourceObservedAt, ZoneOffset.UTC));
+            statement.setObject(13, sourceObservedAt == null
+                    ? null : OffsetDateTime.ofInstant(sourceObservedAt, ZoneOffset.UTC));
             statement.setObject(14, OffsetDateTime.ofInstant(retrievedAt, ZoneOffset.UTC));
+            statement.setString(15, ProviderSourceMetadata.toJson(entry.sources()));
         });
     }
 
     @Override
-    public void publish(ProfessionReferencePublication.Batch batch) {
+    public int publish(ProfessionReferencePublication.Batch batch) {
         Long stagedCount = jdbc.queryForObject("""
                 SELECT count(*) FROM profession_reference_stage
                 WHERE execution_id = ? AND provider = ?
                 """, Long.class, batch.executionId(), batch.provider());
-        if (stagedCount == null || stagedCount != batch.entries().size() || stagedCount == 0) {
+        if (stagedCount == null || stagedCount != batch.entries().size()) {
             throw new IllegalStateException("Profession reference staging is incomplete.");
         }
-        jdbc.update("DELETE FROM profession_reference_source WHERE provider = ?", batch.provider());
-        jdbc.batchUpdate("""
+
+        Set<String> scopes = new java.util.LinkedHashSet<>(batch.completedScopes());
+        if (scopes.isEmpty() && !"FOREVERDB".equals(batch.provider())) {
+            jdbc.update("DELETE FROM profession_reference_source WHERE provider = ?", batch.provider());
+        } else {
+            for (String scope : scopes) {
+                if (!scope.matches("(Mining|Herbalism):(training|gathering|recipes)")) {
+                    throw new IllegalArgumentException("The completed reference scope is invalid.");
+                }
+                int separator = scope.indexOf(':');
+                String profession = scope.substring(0, separator);
+                String subjectType = scope.substring(separator + 1);
+                if (!"recipes".equals(subjectType)) {
+                    jdbc.update("""
+                            DELETE FROM profession_reference_source
+                            WHERE provider = ? AND profession = ? AND subject_type = ?
+                            """, batch.provider(), profession, subjectType);
+                }
+            }
+        }
+
+        List<SourceEntry> stagedEntries = jdbc.query("""
+                SELECT provider, profession, subject_type, context_key, subject_key,
+                       display_name, minimum_skill, rank_cap, verification_status,
+                       eligibility_status, provenance, source_observed_at, retrieved_at,
+                       source_license_metadata::text AS source_license_metadata
+                FROM profession_reference_stage
+                WHERE execution_id = ? AND provider = ?
+                ORDER BY profession, subject_type, context_key, subject_key
+                """, (rs, rowNum) -> new SourceEntry(
+                        rs.getString("provider"),
+                        rs.getString("profession"),
+                        rs.getString("subject_type"),
+                        rs.getString("context_key"),
+                        rs.getString("subject_key"),
+                        rs.getString("display_name"),
+                        (Integer) rs.getObject("minimum_skill"),
+                        (Integer) rs.getObject("rank_cap"),
+                        rs.getString("verification_status"),
+                        rs.getString("eligibility_status"),
+                        rs.getString("provenance"),
+                        instant(rs, "source_observed_at"),
+                        instant(rs, "retrieved_at"),
+                        rs.getString("source_license_metadata")),
+                batch.executionId(), batch.provider());
+        List<SourceEntry> publishable = new java.util.ArrayList<>(stagedEntries.size());
+        Set<String> identities = new java.util.HashSet<>();
+        int excluded = 0;
+        for (SourceEntry entry : stagedEntries) {
+            if (entry.subjectType().equals("gathering")) {
+                List<Long> canonicalIds = jdbc.queryForList("""
+                        SELECT item.canonical_id
+                        FROM provider_mapping mapping
+                        JOIN catalog_item item ON item.id = mapping.item_id
+                        WHERE mapping.provider = ? AND mapping.provider_item_id = ?
+                        """, Long.class, entry.provider(), entry.subjectKey());
+                if (canonicalIds.isEmpty()) {
+                    excluded++;
+                    continue;
+                }
+                entry = entry.withSubjectKey(Long.toString(canonicalIds.getFirst()));
+            }
+            String identity = entry.profession() + "|" + entry.subjectType()
+                    + "|" + entry.contextKey() + "|" + entry.subjectKey();
+            if (!identities.add(identity)) {
+                throw new IllegalStateException(
+                        "Provider reference identities conflict after canonical mapping.");
+            }
+            publishable.add(entry);
+        }
+
+        if (!publishable.isEmpty()) {
+            jdbc.batchUpdate("""
             INSERT INTO profession_reference_source
                 (provider, profession, subject_type, context_key, subject_key, display_name,
                  minimum_skill, rank_cap, verification_status, eligibility_status, provenance,
-                 source_observed_at, retrieved_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, jdbc.query("""
-                    SELECT provider, profession, subject_type, context_key, subject_key,
-                           display_name, minimum_skill, rank_cap, verification_status,
-                           eligibility_status, provenance, source_observed_at, retrieved_at
-                    FROM profession_reference_stage
-                    WHERE execution_id = ? AND provider = ?
-                    ORDER BY profession, subject_type, context_key, subject_key
-                    """, (rs, rowNum) -> new SourceEntry(
-                            rs.getString("provider"),
-                            rs.getString("profession"),
-                            rs.getString("subject_type"),
-                            rs.getString("context_key"),
-                            rs.getString("subject_key"),
-                            rs.getString("display_name"),
-                            (Integer) rs.getObject("minimum_skill"),
-                            (Integer) rs.getObject("rank_cap"),
-                            rs.getString("verification_status"),
-                            rs.getString("eligibility_status"),
-                            rs.getString("provenance"),
-                            rs.getTimestamp("source_observed_at").toInstant(),
-                            rs.getTimestamp("retrieved_at").toInstant()),
-                        batch.executionId(), batch.provider()),
-                    Math.min(500, batch.entries().size()), (statement, entry) -> {
+                 source_observed_at, retrieved_at, source_license_metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+            """, publishable, Math.min(500, publishable.size()), (statement, entry) -> {
                         statement.setString(1, entry.provider());
                         statement.setString(2, entry.profession());
                         statement.setString(3, entry.subjectType());
@@ -423,13 +480,17 @@ public class JdbcReferenceRepository implements ReferenceRepository {
                         statement.setString(9, entry.verificationStatus());
                         statement.setString(10, entry.eligibilityStatus());
                         statement.setString(11, entry.provenance());
-                        statement.setObject(12, OffsetDateTime.ofInstant(
-                                entry.sourceObservedAt(), ZoneOffset.UTC));
+                        statement.setObject(12, entry.sourceObservedAt() == null
+                                ? null : OffsetDateTime.ofInstant(
+                                        entry.sourceObservedAt(), ZoneOffset.UTC));
                         statement.setObject(13, OffsetDateTime.ofInstant(
                                 entry.retrievedAt(), ZoneOffset.UTC));
+                        statement.setString(14, entry.sourceLicenseMetadata());
                     });
+        }
         refreshCorrectionOrphanStates();
         discardStaging(batch.executionId());
+        return excluded;
     }
 
     @Override
@@ -506,5 +567,19 @@ public class JdbcReferenceRepository implements ReferenceRepository {
             String eligibilityStatus,
             String provenance,
             Instant sourceObservedAt,
-            Instant retrievedAt) {}
+            Instant retrievedAt,
+            String sourceLicenseMetadata) {
+        private SourceEntry withSubjectKey(String value) {
+            return new SourceEntry(provider, profession, subjectType, contextKey, value,
+                    displayName, minimumSkill, rankCap, verificationStatus,
+                    eligibilityStatus, provenance, sourceObservedAt, retrievedAt,
+                    sourceLicenseMetadata);
+        }
+    }
+
+    private static Instant instant(java.sql.ResultSet resultSet, String column)
+            throws java.sql.SQLException {
+        OffsetDateTime value = resultSet.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
 }

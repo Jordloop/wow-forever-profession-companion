@@ -1,4 +1,5 @@
 import { Component, input } from '@angular/core';
+import type { ProviderSource } from '../core/api.service';
 
 export type DataSource = 'foreverdb' | 'blizzard' | 'tk';
 type SourceEvidence = { provider?: string | null; provenance?: string | null };
@@ -32,13 +33,18 @@ export function sourceAttributionForValue(
 @Component({
   selector: 'app-source-attribution',
   template: `
-    @if (sources().length) {
+    @if (sources().length || providerSources().length) {
       <div class="source-attribution">
         {{ label() }}
         @for (source of sources(); track source) {
           <a [href]="links[source].url" target="_blank" rel="noopener noreferrer">{{
             links[source].name
           }}</a>
+        }
+        @for (source of providerSources(); track source.key + source.url) {
+          <a [href]="source.url" target="_blank" rel="noopener noreferrer">
+            {{ source.label }} · {{ source.licence }}
+          </a>
         }
       </div>
     }
@@ -49,6 +55,7 @@ export function sourceAttributionForValue(
 })
 export class SourceAttribution {
   readonly sources = input.required<readonly DataSource[]>();
+  readonly providerSources = input<readonly ProviderSource[]>([]);
   readonly label = input('Data sources:');
   readonly links = {
     foreverdb: { name: 'ForeverDB.net', url: 'https://foreverdb.net' },

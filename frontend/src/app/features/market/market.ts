@@ -75,6 +75,13 @@ const CHART_BOTTOM = 190;
             <app-source-attribution
               label="Catalog name source:"
               [sources]="attributionForProvider(item.sourceProvider)"
+              [providerSources]="item.sources ?? []"
+            />
+            <span>Vendor sell: {{ money(item.vendorSellCopper) }}</span>
+            <app-source-attribution
+              label="Vendor-sell source:"
+              [sources]="attributionForProvider(item.vendorSellSourceProvider)"
+              [providerSources]="item.vendorSellSources ?? []"
             />
           </div>
         }
@@ -109,7 +116,16 @@ const CHART_BOTTOM = 190;
         <app-source-attribution
           label="Catalog name source:"
           [sources]="attributionForProvider(market.sourceProvider)"
+          [providerSources]="market.sources ?? []"
         />
+        @if (market.vendorSellCopper !== null) {
+          <p>Vendor sell: {{ money(market.vendorSellCopper) }}</p>
+          <app-source-attribution
+            label="Vendor-sell source:"
+            [sources]="attributionForProvider(market.vendorSellSourceProvider)"
+            [providerSources]="market.vendorSellSources ?? []"
+          />
+        }
         <p>
           Minimum unit price: {{ money(market.minimumCopper) }} · Listing-record median:
           {{ money(market.medianCopper) }}
@@ -175,7 +191,16 @@ const CHART_BOTTOM = 190;
         <app-source-attribution
           label="Catalog name source:"
           [sources]="attributionForProvider(selected()?.sourceProvider)"
+          [providerSources]="selected()?.sources ?? []"
         />
+        @if (selected()?.vendorSellCopper !== null) {
+          <p>Vendor sell: {{ money(selected()?.vendorSellCopper ?? null) }}</p>
+          <app-source-attribution
+            label="Vendor-sell source:"
+            [sources]="attributionForProvider(selected()?.vendorSellSourceProvider)"
+            [providerSources]="selected()?.vendorSellSources ?? []"
+          />
+        }
         @if (marketLoading()) {
           <p>Loading market snapshot…</p>
         } @else if (marketError()) {

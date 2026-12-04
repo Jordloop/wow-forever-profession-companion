@@ -185,6 +185,7 @@ function workflowStatus(execution: SyncExecution | null): SyncWorkflowStatus {
     nextEligibleAt: execution?.nextAttemptAt ?? null,
     contentFingerprint: null,
     cached: execution?.cached ?? false,
+    coverage: execution?.coverage ?? null,
     failureReason: execution?.failureReason ?? null,
   };
 }
@@ -215,6 +216,7 @@ function execution(
     cached: false,
     failureCode: null,
     failureReason: null,
+    coverage: overrides.coverage ?? null,
     ...overrides,
   };
 }

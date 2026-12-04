@@ -6,11 +6,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import com.wowcompanion.catalog.application.CatalogPublication;
+import com.wowcompanion.reference.application.ProfessionReferencePublication;
 import com.wowcompanion.synchronization.domain.FailureClassification;
 import com.wowcompanion.synchronization.domain.MarketDataAggregator;
 import com.wowcompanion.synchronization.domain.NormalizedBatch;
 import com.wowcompanion.synchronization.domain.SyncProviderException;
 import com.wowcompanion.synchronization.domain.SyncWorkflow;
+import com.wowcompanion.synchronization.provider.foreverdb.ForeverDbRightsPolicy;
 import com.wowcompanion.synchronization.provider.SyncProvider.SyncRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -38,8 +41,12 @@ public class NormalizedBatchValidator {
             NormalizedBatch batch,
             Instant now) {
         if (batch == null || !expectedProvider.equals(batch.provider())
-                || !nonBlank(batch.provenance()) || batch.sourceObservedAt() == null
-                || batch.retrievedAt() == null || batch.sourceObservedAt().isAfter(batch.retrievedAt())
+                || !nonBlank(batch.provenance())
+                || batch.sourceObservedAt() == null
+                    && !allowsUnknownObservationTime(workflow, batch.provider())
+                || batch.retrievedAt() == null
+                || batch.sourceObservedAt() != null
+                    && batch.sourceObservedAt().isAfter(batch.retrievedAt())
                 || batch.retrievedAt().isAfter(now)) {
             throw invalid("PROVIDER_BATCH_METADATA_INVALID");
         }
@@ -65,21 +72,68 @@ public class NormalizedBatchValidator {
         estimatedBytes = addText(estimatedBytes, batch.provider(), 32);
         estimatedBytes = addText(estimatedBytes, batch.provenance(), 64);
         if (batch instanceof NormalizedBatch.CatalogBatch catalog) {
-            for (NormalizedBatch.CatalogItem item : catalog.items()) {
+            for (CatalogPublication.Item item : catalog.items()) {
                 estimatedBytes = addText(estimatedBytes, item.providerItemId(), 128);
                 estimatedBytes = addText(estimatedBytes, item.name(), 160);
                 estimatedBytes = addText(estimatedBytes, item.verificationStatus(), 32);
                 estimatedBytes = addText(estimatedBytes, item.provenance(), 64);
+                for (var source : item.sources()) {
+                    estimatedBytes = addText(estimatedBytes, source.key(), 128);
+                    estimatedBytes = addText(estimatedBytes, source.licence(), 128);
+                    estimatedBytes = addText(estimatedBytes, source.label(), 256);
+                    estimatedBytes = addText(estimatedBytes, source.url(), 2048);
+                }
                 estimatedBytes = addBytes(estimatedBytes, 32);
             }
         } else if (batch instanceof NormalizedBatch.ProfessionReferenceBatch reference) {
-            for (NormalizedBatch.ProfessionReference item : reference.records()) {
+            for (ProfessionReferencePublication.Entry item : reference.records()) {
                 estimatedBytes = addText(estimatedBytes, item.profession(), 32);
                 estimatedBytes = addText(estimatedBytes, item.subjectType(), 32);
                 estimatedBytes = addText(estimatedBytes, item.subjectKey(), 64);
                 estimatedBytes = addText(estimatedBytes, item.displayName(), 160);
                 estimatedBytes = addText(estimatedBytes, item.verificationStatus(), 32);
                 estimatedBytes = addText(estimatedBytes, item.provenance(), 64);
+                for (var source : item.sources()) {
+                    estimatedBytes = addText(estimatedBytes, source.key(), 128);
+                    estimatedBytes = addText(estimatedBytes, source.licence(), 128);
+                    estimatedBytes = addText(estimatedBytes, source.label(), 256);
+                    estimatedBytes = addText(estimatedBytes, source.url(), 2048);
+                }
+                estimatedBytes = addBytes(estimatedBytes, 32);
+            }
+            for (CatalogPublication.Recipe recipe : reference.recipes()) {
+                estimatedBytes = addText(estimatedBytes, recipe.providerRecipeId(), 128);
+                estimatedBytes = addText(estimatedBytes, recipe.profession(), 32);
+                estimatedBytes = addText(estimatedBytes, recipe.name(), 160);
+                estimatedBytes = addText(estimatedBytes, recipe.outputProviderItemId(), 128);
+                estimatedBytes = addText(estimatedBytes, recipe.sourceClassification(), 32);
+                estimatedBytes = addText(estimatedBytes, recipe.verificationStatus(), 32);
+                estimatedBytes = addText(estimatedBytes, recipe.provenance(), 64);
+                for (String requirement : recipe.trainingRequirements()) {
+                    estimatedBytes = addText(estimatedBytes, requirement, 256);
+                }
+                for (var source : recipe.sources()) {
+                    estimatedBytes = addText(estimatedBytes, source.key(), 128);
+                    estimatedBytes = addText(estimatedBytes, source.licence(), 128);
+                    estimatedBytes = addText(estimatedBytes, source.label(), 256);
+                    estimatedBytes = addText(estimatedBytes, source.url(), 2048);
+                }
+                for (CatalogPublication.RecipeMaterial material : recipe.materials()) {
+                    estimatedBytes = addText(estimatedBytes, material.providerItemId(), 128);
+                    estimatedBytes = addBytes(estimatedBytes, 8);
+                }
+                estimatedBytes = addBytes(estimatedBytes, 64);
+            }
+            for (CatalogPublication.Item item : reference.relatedCatalogItems()) {
+                estimatedBytes = addText(estimatedBytes, item.providerItemId(), 128);
+                estimatedBytes = addText(estimatedBytes, item.name(), 160);
+                estimatedBytes = addText(estimatedBytes, item.provenance(), 64);
+                for (var source : item.sources()) {
+                    estimatedBytes = addText(estimatedBytes, source.key(), 128);
+                    estimatedBytes = addText(estimatedBytes, source.licence(), 128);
+                    estimatedBytes = addText(estimatedBytes, source.label(), 256);
+                    estimatedBytes = addText(estimatedBytes, source.url(), 2048);
+                }
                 estimatedBytes = addBytes(estimatedBytes, 32);
             }
         } else if (batch instanceof NormalizedBatch.CurrentMarketBatch current) {
@@ -110,7 +164,12 @@ public class NormalizedBatchValidator {
             return catalog.items().size();
         }
         if (batch instanceof NormalizedBatch.ProfessionReferenceBatch reference) {
-            return reference.records().size();
+            return (long) reference.records().size()
+                    + reference.recipes().size()
+                    + reference.relatedCatalogItems().size()
+                    + reference.recipes().stream()
+                            .mapToLong(recipe -> recipe.materials().size())
+                            .sum();
         }
         if (batch instanceof NormalizedBatch.CurrentMarketBatch current) {
             return (long) current.listings().size() + current.aggregates().size();
@@ -139,15 +198,26 @@ public class NormalizedBatchValidator {
     }
 
     private static NormalizedBatch validateCatalog(NormalizedBatch batch) {
-        if (!(batch instanceof NormalizedBatch.CatalogBatch catalog) || catalog.items().isEmpty()) {
+        if (!(batch instanceof NormalizedBatch.CatalogBatch catalog)
+                || catalog.items().isEmpty()
+                    && !"FOREVERDB".equals(catalog.provider())) {
             throw invalid("CATALOG_BATCH_INVALID");
         }
         Set<Long> ids = new HashSet<>();
-        for (NormalizedBatch.CatalogItem item : catalog.items()) {
-            if (item.canonicalId() <= 0 || !ids.add(item.canonicalId())
-                    || !nonBlank(item.providerItemId()) || !nonBlank(item.name())
-                    || item.vendorSellCopper() != null && item.vendorSellCopper() < 0
-                    || !nonBlank(item.verificationStatus()) || !nonBlank(item.provenance())) {
+        Set<String> providerIds = new HashSet<>();
+        for (CatalogPublication.Item item : catalog.items()) {
+            if (item.canonicalId() != null
+                    && (item.canonicalId() <= 0 || !ids.add(item.canonicalId()))
+                    || item.canonicalId() == null && !"FOREVERDB".equals(catalog.provider())
+                    || !nonBlank(item.providerItemId())
+                    || !providerIds.add(item.providerItemId()) || !nonBlank(item.name())
+                    || item.vendorSellCopper() != null
+                        && (item.vendorSellCopper() < 0
+                                || item.vendorSellCopper() > Integer.MAX_VALUE)
+                    || !nonBlank(item.verificationStatus()) || !nonBlank(item.provenance())
+                    || "FOREVERDB".equals(catalog.provider())
+                        && (item.canonicalId() != null
+                                || !ForeverDbRightsPolicy.reusableSources(item.sources()))) {
                 throw invalid("CATALOG_ITEM_INVALID");
             }
         }
@@ -156,18 +226,81 @@ public class NormalizedBatchValidator {
 
     private static NormalizedBatch validateReference(NormalizedBatch batch) {
         if (!(batch instanceof NormalizedBatch.ProfessionReferenceBatch reference)
-                || reference.records().isEmpty()) {
+                || reference.records().isEmpty()
+                    && !"FOREVERDB".equals(reference.provider())) {
             throw invalid("PROFESSION_REFERENCE_BATCH_INVALID");
         }
+        if ("FOREVERDB".equals(reference.provider())
+                && (reference.completedScopes().isEmpty()
+                        || reference.completedScopes().stream().anyMatch(scope ->
+                                !scope.matches("(Mining|Herbalism):(training|recipes|gathering)")))) {
+            throw invalid("PROFESSION_REFERENCE_SCOPE_INVALID");
+        }
         Set<String> keys = new HashSet<>();
-        for (NormalizedBatch.ProfessionReference item : reference.records()) {
+        for (ProfessionReferencePublication.Entry item : reference.records()) {
             String key = item.profession() + "|" + item.subjectType() + "|" + item.subjectKey();
+            String scopeType = "training".equals(item.subjectType()) ? "training" : "gathering";
             if (!keys.add(key) || !nonBlank(item.profession()) || !nonBlank(item.subjectType())
                     || !nonBlank(item.subjectKey()) || !nonBlank(item.displayName())
                     || item.minimumSkill() != null && item.minimumSkill() < 0
                     || item.rankCap() != null && item.rankCap() < 0
-                    || !nonBlank(item.verificationStatus()) || !nonBlank(item.provenance())) {
+                    || "training".equals(item.subjectType())
+                        && (item.minimumSkill() == null || item.rankCap() == null
+                                || item.rankCap() < item.minimumSkill())
+                    || "gathering".equals(item.subjectType()) && item.minimumSkill() == null
+                    || !nonBlank(item.verificationStatus()) || !nonBlank(item.provenance())
+                    || "FOREVERDB".equals(reference.provider()) && item.sources().isEmpty()) {
                 throw invalid("PROFESSION_REFERENCE_ENTRY_INVALID");
+            }
+            if ("FOREVERDB".equals(reference.provider())
+                    && (!reference.completedScopes().contains(item.profession() + ":" + scopeType)
+                            || !ForeverDbRightsPolicy.reusableSources(item.sources()))) {
+                throw invalid("PROFESSION_REFERENCE_SCOPE_INVALID");
+            }
+        }
+        Set<String> recipeIds = new HashSet<>();
+        for (CatalogPublication.Recipe recipe : reference.recipes()) {
+            if (!nonBlank(recipe.providerRecipeId())
+                    || !recipeIds.add(recipe.providerRecipeId())
+                    || !Set.of("Mining", "Herbalism").contains(recipe.profession())
+                    || !nonBlank(recipe.name())
+                    || recipe.learnedSkill() == null || recipe.learnedSkill() < 0
+                    || recipe.skillOrange() == null || recipe.skillOrange() < 0
+                    || !nonBlank(recipe.outputProviderItemId())
+                    || recipe.outputQuantityMin() == null || recipe.outputQuantityMin() < 1
+                    || recipe.outputQuantityMax() == null
+                    || recipe.outputQuantityMax() < recipe.outputQuantityMin()
+                    || recipe.trainingRequirements().isEmpty()
+                    || recipe.materials().isEmpty()
+                    || !nonBlank(recipe.sourceClassification())
+                    || !Set.of("FOREVER_VERIFIED", "CLASSIC_FALLBACK", "PROVIDER_REPORTED")
+                            .contains(recipe.sourceClassification())
+                    || !nonBlank(recipe.verificationStatus())
+                    || !nonBlank(recipe.provenance())
+                    || "FOREVERDB".equals(reference.provider())
+                        && (!reference.completedScopes().contains(recipe.profession() + ":recipes")
+                                || !ForeverDbRightsPolicy.reusableSources(recipe.sources()))) {
+                throw invalid("PROFESSION_RECIPE_INVALID");
+            }
+            Set<String> materialIds = new HashSet<>();
+            for (CatalogPublication.RecipeMaterial material : recipe.materials()) {
+                if (!nonBlank(material.providerItemId()) || material.quantity() < 1
+                        || !materialIds.add(material.providerItemId())) {
+                    throw invalid("PROFESSION_RECIPE_MATERIAL_INVALID");
+                }
+            }
+        }
+        Set<String> relatedItemIds = new HashSet<>();
+        for (CatalogPublication.Item item : reference.relatedCatalogItems()) {
+            if (!nonBlank(item.providerItemId()) || !relatedItemIds.add(item.providerItemId())
+                    || !nonBlank(item.name())
+                    || item.vendorSellCopper() != null
+                        && (item.vendorSellCopper() < 0
+                                || item.vendorSellCopper() > Integer.MAX_VALUE)
+                    || "FOREVERDB".equals(reference.provider())
+                        && (item.canonicalId() != null
+                                || !ForeverDbRightsPolicy.reusableSources(item.sources()))) {
+                throw invalid("PROFESSION_RELATED_ITEM_INVALID");
             }
         }
         return reference;
@@ -299,6 +432,12 @@ public class NormalizedBatchValidator {
 
     private static boolean nonBlank(String value) {
         return value != null && !value.isBlank();
+    }
+
+    private static boolean allowsUnknownObservationTime(SyncWorkflow workflow, String provider) {
+        return "FOREVERDB".equals(provider)
+                && (workflow == SyncWorkflow.CATALOG
+                        || workflow == SyncWorkflow.PROFESSION_REFERENCE);
     }
 
     private static SyncProviderException invalid(String code) {

@@ -1,13 +1,26 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 
+export interface ProviderSource {
+  key: string;
+  licence: string;
+  label: string;
+  url: string;
+}
+
 export interface CatalogItem {
   id: number;
   name: string;
   vendorSellCopper: number | null;
   retrievedAt: string | null;
+  sourceObservedAt?: string | null;
   verificationStatus: string;
   sourceProvider?: string | null;
+  sources?: ProviderSource[];
+  vendorSellSources?: ProviderSource[];
+  vendorSellSourceProvider?: string | null;
+  vendorSellSourceObservedAt?: string | null;
+  vendorSellRetrievedAt?: string | null;
 }
 
 export interface EffectiveReferenceField {
@@ -20,6 +33,7 @@ export interface EffectiveReferenceField {
     retrievedAt: string | null;
     verificationStatus: string | null;
     eligible: boolean;
+    sources?: ProviderSource[];
   }>;
   assertions: Array<{
     value: unknown;
@@ -57,6 +71,17 @@ export interface ProfessionRecipe {
   outputItemRetrievedAt: string | null;
   verificationStatus: string | null;
   provenance: string | null;
+  sources?: ProviderSource[];
+  trainingRequirements?: string[];
+  sourceClassification?: string | null;
+  skillOrange?: number | null;
+  skillYellow?: number | null;
+  skillGreen?: number | null;
+  skillGrey?: number | null;
+  category?: string | null;
+  categoryParent?: string | null;
+  outputQuantityMin?: number | null;
+  outputQuantityMax?: number | null;
   effectiveFields: Record<string, EffectiveReferenceField>;
 }
 
@@ -88,6 +113,7 @@ export interface RecipeMaterial {
   quantity: number | null;
   verificationStatus: string | null;
   provenance: string | null;
+  sources?: ProviderSource[];
   effectiveFields: Record<string, EffectiveReferenceField>;
 }
 
@@ -183,6 +209,15 @@ export interface SyncWorkflowStatus {
   contentFingerprint: string | null;
   cached: boolean;
   failureReason: string | null;
+  coverage: SyncCoverage | null;
+}
+
+export interface SyncCoverage {
+  transportRecords: number;
+  rightsClearedRecords: number;
+  usableRecords: number;
+  excludedRightsRecords: number;
+  excludedContractRecords: number;
 }
 
 export interface SyncExecution {
@@ -206,6 +241,7 @@ export interface SyncExecution {
   cached: boolean;
   failureCode: string | null;
   failureReason: string | null;
+  coverage: SyncCoverage | null;
 }
 
 export interface SyncProviderAttempt {

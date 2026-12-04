@@ -3,6 +3,7 @@ package com.wowcompanion.synchronization.domain;
 import java.time.Instant;
 import java.util.List;
 
+import com.wowcompanion.catalog.application.CatalogPublication;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,8 +70,8 @@ class NormalizedBatchFingerprintTest {
                 List.of());
     }
 
-    private static NormalizedBatch.CatalogItem item(long id, String name) {
-        return new NormalizedBatch.CatalogItem(
+    private static CatalogPublication.Item item(long id, String name) {
+        return new CatalogPublication.Item(
                 id, Long.toString(id), name, null, "VERIFIED", "source");
     }
 }

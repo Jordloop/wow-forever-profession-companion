@@ -29,6 +29,7 @@ const currentMarketStatus: SyncWorkflowStatus = {
   nextEligibleAt: null,
   contentFingerprint: null,
   cached: false,
+  coverage: null,
   failureReason: null,
 };
 
@@ -53,6 +54,7 @@ const queuedMarketRun: SyncExecution = {
   cached: false,
   failureCode: null,
   failureReason: null,
+  coverage: null,
 };
 
 function apiStub() {

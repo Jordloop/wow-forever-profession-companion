@@ -3,6 +3,7 @@ package com.wowcompanion.synchronization.application;
 import java.time.Instant;
 import java.util.List;
 
+import com.wowcompanion.catalog.application.CatalogPublication;
 import com.wowcompanion.synchronization.domain.FailureClassification;
 import com.wowcompanion.synchronization.domain.NormalizedBatch;
 import com.wowcompanion.synchronization.domain.MarketIdentity;
@@ -106,7 +107,7 @@ class NormalizedBatchValidatorTest {
                 now.minusSeconds(30),
                 true,
                 false,
-                List.of(new NormalizedBatch.CatalogItem(
+                List.of(new CatalogPublication.Item(
                         2770, "item-2770", "Copper Ore", 1L, "UNVERIFIED", "source")));
         SyncProviderException byteLimit = assertThrows(
                 SyncProviderException.class,

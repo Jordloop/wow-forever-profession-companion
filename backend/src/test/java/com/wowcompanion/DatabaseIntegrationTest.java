@@ -8,6 +8,7 @@ import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import ch.qos.logback.classic.Level;
@@ -16,18 +17,24 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.wowcompanion.market.application.MarketCurrentPublicationPort;
 import com.wowcompanion.market.application.MarketScope;
+import com.wowcompanion.catalog.application.CatalogPublication;
 import com.wowcompanion.catalog.application.CatalogService;
 import com.wowcompanion.reference.application.ReferenceService;
 import com.wowcompanion.reference.application.ProfessionReferencePublication;
+import com.wowcompanion.shared.application.InvalidRequestException;
 import com.wowcompanion.security.SecurityProperties;
+import com.wowcompanion.shared.domain.ProviderSource;
+import com.wowcompanion.shared.domain.SyncCoverage;
 import com.wowcompanion.synchronization.application.SyncDispatchLoop;
 import com.wowcompanion.synchronization.application.SyncPublicationCoordinator;
 import com.wowcompanion.synchronization.domain.MarketDataAggregator;
 import com.wowcompanion.synchronization.domain.MarketIdentity;
 import com.wowcompanion.synchronization.domain.NormalizedBatch;
 import com.wowcompanion.synchronization.domain.SyncExecutionStatus;
+import com.wowcompanion.synchronization.domain.SyncProviderException;
 import com.wowcompanion.synchronization.domain.SyncTriggerType;
 import com.wowcompanion.synchronization.domain.SyncWorkflow;
+import com.wowcompanion.synchronization.persistence.ForeverDbDailyRequestBudget;
 import com.wowcompanion.synchronization.persistence.SyncRepository;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
@@ -96,6 +103,9 @@ class DatabaseIntegrationTest {
 
     @Autowired
     private SyncRepository syncRepository;
+
+    @Autowired
+    private ForeverDbDailyRequestBudget foreverDbDailyRequestBudget;
 
     @Autowired
     private SecurityProperties securityProperties;
@@ -270,6 +280,536 @@ class DatabaseIntegrationTest {
         assertEquals(200, reference.statusCode());
         assertTrue(reference.body().contains("Apprentice Mining"));
         assertTrue(reference.body().contains("\"verificationStatus\":\"UNVERIFIED\""));
+    }
+
+    @Test
+    void foreverDbPublicationPreservesIdentityOwnershipAndVendorSellSemantics() {
+        Instant retrievedAt = Instant.parse("2026-01-01T12:00:00Z");
+        java.time.OffsetDateTime observedAt =
+                java.time.OffsetDateTime.ofInstant(retrievedAt, java.time.ZoneOffset.UTC);
+        List<ProviderSource> sources = List.of(new ProviderSource(
+                "foreverdb", "GPL-3.0", "ForeverDB", "https://foreverdb.net"));
+        long compatibleId = jdbcTemplate.queryForObject(
+                "SELECT nextval('catalog_item_canonical_id_seq')", Long.class);
+        long conflictingId = jdbcTemplate.queryForObject(
+                "SELECT nextval('catalog_item_canonical_id_seq')", Long.class);
+        long fillableId = jdbcTemplate.queryForObject(
+                "SELECT nextval('catalog_item_canonical_id_seq')", Long.class);
+        try {
+            jdbcTemplate.update("""
+                    INSERT INTO catalog_item
+                        (canonical_id, name, vendor_sell_copper, retrieval_observed_at,
+                         verification_status, source_observed_at, retrieved_at, source_provider,
+                         vendor_sell_source_provider, vendor_sell_retrieved_at)
+                    VALUES (?, 'Compatible Ore', 123, ?, 'UNVERIFIED', ?, ?, 'BLIZZARD',
+                            'BLIZZARD', ?),
+                           (?, 'Independent Ore', 456, ?, 'UNVERIFIED', ?, ?, 'BLIZZARD',
+                            'BLIZZARD', ?),
+                           (?, 'Fillable Ore', NULL, ?, 'UNVERIFIED', ?, ?, 'BLIZZARD',
+                            NULL, NULL)
+                    """, compatibleId, observedAt, observedAt, observedAt, observedAt,
+                    conflictingId, observedAt, observedAt, observedAt, observedAt,
+                    fillableId, observedAt, observedAt, observedAt);
+            jdbcTemplate.update("""
+                    INSERT INTO provider_mapping (item_id, provider, provider_item_id)
+                    SELECT id, 'BLIZZARD', canonical_id::text
+                    FROM catalog_item WHERE canonical_id IN (?, ?, ?)
+                    """, compatibleId, conflictingId, fillableId);
+
+            catalogService.publish(new CatalogPublication.Batch(
+                    "FOREVERDB",
+                    null,
+                    retrievedAt,
+                    List.of(
+                            new CatalogPublication.Item(
+                                    null, Long.toString(compatibleId), "Compatible Ore", 0L,
+                                    "UNVERIFIED", "ForeverDB.net", true, sources),
+                            new CatalogPublication.Item(
+                                    null, Long.toString(conflictingId), "Different Ore", null,
+                                    "UNVERIFIED", "ForeverDB.net", false, sources),
+                            new CatalogPublication.Item(
+                                    null, Long.toString(fillableId), "Fillable Ore", 0L,
+                                    "UNVERIFIED", "ForeverDB.net", true, sources))));
+
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM provider_mapping forever
+                    JOIN provider_mapping blizzard ON blizzard.item_id = forever.item_id
+                    WHERE forever.provider = 'FOREVERDB'
+                      AND forever.provider_item_id = ?
+                      AND blizzard.provider = 'BLIZZARD'
+                    """, Long.class, Long.toString(compatibleId)));
+            assertEquals(123L, jdbcTemplate.queryForObject("""
+                    SELECT vendor_sell_copper FROM catalog_item WHERE canonical_id = ?
+                    """, Long.class, compatibleId));
+            assertEquals("BLIZZARD", jdbcTemplate.queryForObject("""
+                    SELECT source_provider FROM catalog_item WHERE canonical_id = ?
+                    """, String.class, compatibleId));
+            assertEquals(0L, jdbcTemplate.queryForObject("""
+                    SELECT vendor_sell_copper FROM catalog_item WHERE canonical_id = ?
+                    """, Long.class, fillableId));
+            assertEquals("FOREVERDB", jdbcTemplate.queryForObject("""
+                    SELECT vendor_sell_source_provider FROM catalog_item WHERE canonical_id = ?
+                    """, String.class, fillableId));
+            assertEquals("BLIZZARD", jdbcTemplate.queryForObject("""
+                    SELECT source_provider FROM catalog_item WHERE canonical_id = ?
+                    """, String.class, fillableId));
+
+            long independentForeverId = jdbcTemplate.queryForObject("""
+                    SELECT item.id FROM catalog_item item
+                    JOIN provider_mapping mapping ON mapping.item_id = item.id
+                    WHERE mapping.provider = 'FOREVERDB' AND mapping.provider_item_id = ?
+                    """, Long.class, Long.toString(conflictingId));
+            long independentBlizzardId = jdbcTemplate.queryForObject("""
+                    SELECT item.id FROM catalog_item item
+                    JOIN provider_mapping mapping ON mapping.item_id = item.id
+                    WHERE mapping.provider = 'BLIZZARD' AND mapping.provider_item_id = ?
+                    """, Long.class, Long.toString(conflictingId));
+            assertNotEquals(independentBlizzardId, independentForeverId);
+            assertEquals(456L, jdbcTemplate.queryForObject("""
+                    SELECT vendor_sell_copper FROM catalog_item WHERE id = ?
+                    """, Long.class, independentBlizzardId));
+
+            catalogService.publish(new CatalogPublication.Batch(
+                    "FOREVERDB", null, retrievedAt,
+                    List.of(new CatalogPublication.Item(
+                            null, "vendor-semantics", "Vendor Semantics", 9L,
+                            "UNVERIFIED", "ForeverDB.net", true, sources))));
+            Long vendorItemId = jdbcTemplate.queryForObject("""
+                    SELECT item.id FROM catalog_item item
+                    JOIN provider_mapping mapping ON mapping.item_id = item.id
+                    WHERE mapping.provider = 'FOREVERDB'
+                      AND mapping.provider_item_id = 'vendor-semantics'
+                    """, Long.class);
+
+            publishForeverDbItem(retrievedAt, sources, "vendor-semantics", null, false);
+            assertEquals(9L, jdbcTemplate.queryForObject(
+                    "SELECT vendor_sell_copper FROM catalog_item WHERE id = ?",
+                    Long.class, vendorItemId));
+
+            publishForeverDbItem(retrievedAt, sources, "vendor-semantics", null, true);
+            assertNull(jdbcTemplate.queryForObject(
+                    "SELECT vendor_sell_copper FROM catalog_item WHERE id = ?",
+                    Long.class, vendorItemId));
+
+            publishForeverDbItem(retrievedAt, sources, "vendor-semantics", 0L, true);
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT vendor_sell_copper FROM catalog_item WHERE id = ?",
+                    Long.class, vendorItemId));
+            assertEquals("FOREVERDB", jdbcTemplate.queryForObject("""
+                    SELECT vendor_sell_source_provider FROM catalog_item WHERE id = ?
+                    """, String.class, vendorItemId));
+        } finally {
+            List<Long> foreverDbInternalIds = jdbcTemplate.queryForList("""
+                    SELECT item_id FROM provider_mapping
+                    WHERE provider = 'FOREVERDB'
+                      AND provider_item_id IN (?, ?, ?, 'vendor-semantics')
+                    """, Long.class, Long.toString(compatibleId), Long.toString(conflictingId),
+                    Long.toString(fillableId));
+            jdbcTemplate.update("""
+                    DELETE FROM provider_mapping
+                    WHERE (provider = 'BLIZZARD' AND provider_item_id IN (?, ?, ?))
+                       OR (provider = 'FOREVERDB'
+                           AND provider_item_id IN (?, ?, ?, 'vendor-semantics'))
+                    """, Long.toString(compatibleId), Long.toString(conflictingId),
+                    Long.toString(fillableId),
+                    Long.toString(compatibleId), Long.toString(conflictingId),
+                    Long.toString(fillableId));
+            if (!foreverDbInternalIds.isEmpty()) {
+                jdbcTemplate.update("DELETE FROM catalog_item WHERE id IN (" +
+                        foreverDbInternalIds.stream().map(ignored -> "?")
+                                .collect(java.util.stream.Collectors.joining(",")) + ")",
+                        foreverDbInternalIds.toArray());
+            }
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE canonical_id IN (?, ?, ?)",
+                    compatibleId, conflictingId, fillableId);
+        }
+    }
+
+    @Test
+    @Order(5)
+    void publishesForeverDbProfessionDataInEitherWorkflowOrder() {
+        publishForeverDbProfessionOrder(true);
+        publishForeverDbProfessionOrder(false);
+    }
+
+    @Test
+    void enforcesAndResetsForeverDbDailyRequestBudget() {
+        jdbcTemplate.update("""
+                INSERT INTO foreverdb_request_budget (singleton_id, quota_date, request_count)
+                VALUES (1, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date, 5000)
+                ON CONFLICT (singleton_id) DO UPDATE
+                SET quota_date = EXCLUDED.quota_date, request_count = EXCLUDED.request_count
+                """);
+        try {
+            SyncProviderException exceeded = assertThrows(
+                    SyncProviderException.class, foreverDbDailyRequestBudget::run);
+            assertEquals("FOREVERDB_FREE_DAILY_REQUEST_LIMIT", exceeded.code());
+            assertEquals(5000, jdbcTemplate.queryForObject(
+                    "SELECT request_count FROM foreverdb_request_budget WHERE singleton_id = 1",
+                    Integer.class));
+
+            jdbcTemplate.update("""
+                    UPDATE foreverdb_request_budget
+                    SET quota_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 1
+                    WHERE singleton_id = 1
+                    """);
+            foreverDbDailyRequestBudget.run();
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT request_count FROM foreverdb_request_budget WHERE singleton_id = 1",
+                    Integer.class));
+            assertEquals(1, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM foreverdb_request_budget
+                    WHERE singleton_id = 1
+                      AND quota_date = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date
+                    """, Integer.class));
+        } finally {
+            jdbcTemplate.update("DELETE FROM foreverdb_request_budget WHERE singleton_id = 1");
+        }
+    }
+
+    @Test
+    void rollsBackCatalogAndRecipeChangesWhenProfessionScopePublicationFails() {
+        String prefix = testProviderPrefix();
+        String outputId = prefix + "1";
+        String materialId = prefix + "2";
+        String replacementOutputId = prefix + "3";
+        String replacementMaterialId = prefix + "4";
+        String recipeId = prefix + "-recipe";
+        String replacementRecipeId = prefix + "-replacement-recipe";
+        String rankKey = prefix + "-rank";
+        UUID baselineExecutionId = UUID.randomUUID();
+        UUID failedExecutionId = UUID.randomUUID();
+        String baselineDatasetKey = prefix + "-baseline";
+        String failedDatasetKey = prefix + "-failed";
+        Instant retrievedAt = Instant.parse("2026-01-01T12:00:00Z");
+        List<ProviderSource> sources = foreverDbTestSources();
+        Set<String> completedScopes = Set.of(
+                "Mining:recipes", "Mining:training", "Mining:gathering");
+        List<CatalogPublication.Item> baselineItems =
+                foreverDbTestItems(outputId, materialId, sources);
+        CatalogPublication.Recipe baselineRecipe =
+                foreverDbTestRecipe(recipeId, outputId, materialId, sources);
+        List<ProfessionReferencePublication.Entry> baselineEntries =
+                foreverDbTestReferences(rankKey, materialId, sources);
+
+        try {
+            catalogService.publish(new CatalogPublication.Batch(
+                    "FOREVERDB", null, retrievedAt, baselineItems));
+            catalogService.publishRecipes(
+                    "FOREVERDB", null, retrievedAt, List.of(baselineRecipe),
+                    Set.of("Mining:recipes"));
+            createRunningExecution(
+                    baselineExecutionId, SyncWorkflow.PROFESSION_REFERENCE,
+                    baselineDatasetKey, retrievedAt);
+            referenceService.stage(
+                    baselineExecutionId, "FOREVERDB", null, retrievedAt, baselineEntries);
+            referenceService.publish(new ProfessionReferencePublication.Batch(
+                    baselineExecutionId, "FOREVERDB", null, retrievedAt,
+                    baselineEntries, completedScopes));
+
+            createRunningExecution(
+                    failedExecutionId, SyncWorkflow.PROFESSION_REFERENCE,
+                    failedDatasetKey, retrievedAt);
+            List<ProfessionReferencePublication.Entry> invalidEntries = List.of(
+                    new ProfessionReferencePublication.Entry(
+                            "Mining", "training", " ", "Invalid Replacement Rank",
+                            1, 75, "FOREVER_VERIFIED", "ForeverDB.net", "", null, sources));
+            NormalizedBatch.ProfessionReferenceBatch replacementBatch =
+                    new NormalizedBatch.ProfessionReferenceBatch(
+                            "FOREVERDB",
+                            "ForeverDB.net",
+                            null,
+                            retrievedAt.plusSeconds(60),
+                            true,
+                            false,
+                            invalidEntries,
+                            List.of(foreverDbTestRecipe(
+                                    replacementRecipeId, replacementOutputId,
+                                    replacementMaterialId, sources)),
+                            foreverDbTestItems(replacementOutputId, replacementMaterialId, sources),
+                            completedScopes,
+                            new SyncCoverage(4, 4, 4, 0, 0));
+
+            assertThrows(InvalidRequestException.class, () -> syncPublication.publishProfessionReference(
+                    failedExecutionId, replacementBatch, "replacement-fingerprint", null));
+
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM profession_recipe
+                    WHERE source_provider = 'FOREVERDB' AND provider_recipe_id = ?
+                    """, Long.class, recipeId));
+            assertEquals(0L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM profession_recipe
+                    WHERE source_provider = 'FOREVERDB' AND provider_recipe_id = ?
+                    """, Long.class, replacementRecipeId));
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM profession_reference_source
+                    WHERE provider = 'FOREVERDB' AND subject_type = 'training'
+                      AND subject_key = ?
+                    """, Long.class, rankKey));
+            assertEquals(0L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM provider_mapping
+                    WHERE provider = 'FOREVERDB' AND provider_item_id IN (?, ?)
+                    """, Long.class, replacementOutputId, replacementMaterialId));
+        } finally {
+            cleanupForeverDbTestData(
+                    prefix,
+                    List.of(baselineExecutionId, failedExecutionId),
+                    List.of(baselineDatasetKey, failedDatasetKey));
+        }
+    }
+
+    private void publishForeverDbItem(
+            Instant retrievedAt,
+            List<ProviderSource> sources,
+            String providerItemId,
+            Long price,
+            boolean pricePresent) {
+        catalogService.publish(new CatalogPublication.Batch(
+                "FOREVERDB",
+                null,
+                retrievedAt,
+                List.of(new CatalogPublication.Item(
+                        null, providerItemId, "Vendor Semantics", price,
+                        "UNVERIFIED", "ForeverDB.net", pricePresent, sources))));
+    }
+
+    private void publishForeverDbProfessionOrder(boolean catalogFirst) {
+        String prefix = testProviderPrefix();
+        String outputId = prefix + "1";
+        String materialId = prefix + "2";
+        String recipeId = prefix + "-recipe";
+        String rankKey = prefix + "-rank";
+        String datasetKey = prefix;
+        UUID catalogExecutionId = UUID.randomUUID();
+        UUID professionExecutionId = UUID.randomUUID();
+        Instant retrievedAt = Instant.parse("2026-01-01T12:00:00Z");
+        List<ProviderSource> sources = foreverDbTestSources();
+        List<CatalogPublication.Item> items =
+                foreverDbTestItems(outputId, materialId, sources);
+        Set<String> completedScopes = Set.of(
+                "Mining:recipes", "Mining:training", "Mining:gathering");
+        List<ProfessionReferencePublication.Entry> records =
+                foreverDbTestReferences(rankKey, materialId, sources);
+
+        try {
+            createRunningExecution(
+                    catalogExecutionId, SyncWorkflow.CATALOG, datasetKey, retrievedAt);
+            createRunningExecution(
+                    professionExecutionId, SyncWorkflow.PROFESSION_REFERENCE,
+                    datasetKey, retrievedAt);
+            NormalizedBatch.CatalogBatch catalogBatch = new NormalizedBatch.CatalogBatch(
+                    "FOREVERDB", "ForeverDB.net", null, retrievedAt, true, false,
+                    items, new SyncCoverage(2, 2, 2, 0, 0));
+            NormalizedBatch.ProfessionReferenceBatch professionBatch =
+                    new NormalizedBatch.ProfessionReferenceBatch(
+                            "FOREVERDB",
+                            "ForeverDB.net",
+                            null,
+                            retrievedAt,
+                            true,
+                            false,
+                            records,
+                            List.of(foreverDbTestRecipe(recipeId, outputId, materialId, sources)),
+                            catalogFirst ? List.of() : items,
+                            completedScopes,
+                            new SyncCoverage(5, 5, 4, 0, 0));
+
+            if (catalogFirst) {
+                syncPublication.publishCatalog(
+                        catalogExecutionId, catalogBatch, prefix + "-catalog", null);
+            }
+            referenceService.stage(
+                    professionExecutionId, "FOREVERDB", null, retrievedAt, records);
+            syncPublication.publishProfessionReference(
+                    professionExecutionId, professionBatch, prefix + "-profession", null);
+            if (!catalogFirst) {
+                syncPublication.publishCatalog(
+                        catalogExecutionId, catalogBatch, prefix + "-catalog", null);
+            }
+
+            long outputInternalId = providerItemInternalId(outputId);
+            long materialInternalId = providerItemInternalId(materialId);
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM provider_mapping
+                    WHERE provider = 'FOREVERDB' AND provider_item_id = ?
+                    """, Long.class, outputId));
+            assertEquals(outputInternalId, jdbcTemplate.queryForObject("""
+                    SELECT output_item_id FROM profession_recipe
+                    WHERE source_provider = 'FOREVERDB' AND provider_recipe_id = ?
+                    """, Long.class, recipeId));
+            assertEquals(materialInternalId, jdbcTemplate.queryForObject("""
+                    SELECT material.item_id FROM recipe_material material
+                    JOIN profession_recipe recipe ON recipe.id = material.recipe_id
+                    WHERE recipe.source_provider = 'FOREVERDB'
+                      AND recipe.provider_recipe_id = ?
+                    """, Long.class, recipeId));
+            assertEquals(Long.toString(canonicalItemId(materialId)),
+                    jdbcTemplate.queryForObject("""
+                            SELECT subject_key FROM profession_reference_source
+                            WHERE provider = 'FOREVERDB' AND subject_type = 'gathering'
+                              AND subject_key = ?
+                            """, String.class, Long.toString(canonicalItemId(materialId))));
+            assertNull(jdbcTemplate.queryForObject("""
+                    SELECT source_observed_at FROM profession_recipe
+                    WHERE source_provider = 'FOREVERDB' AND provider_recipe_id = ?
+                    """, java.time.OffsetDateTime.class, recipeId));
+            assertEquals(retrievedAt,
+                    jdbcTemplate.queryForObject("""
+                            SELECT retrieved_at FROM profession_recipe
+                            WHERE source_provider = 'FOREVERDB' AND provider_recipe_id = ?
+                            """, java.time.OffsetDateTime.class, recipeId).toInstant());
+        } finally {
+            cleanupForeverDbTestData(
+                    prefix,
+                    List.of(catalogExecutionId, professionExecutionId),
+                    List.of(datasetKey));
+        }
+    }
+
+    private void createRunningExecution(
+            UUID id, SyncWorkflow workflow, String datasetKey, Instant now) {
+        syncRepository.createExecution(new SyncRepository.Execution(
+                id,
+                workflow,
+                datasetKey,
+                SyncTriggerType.MANUAL,
+                "FOREVERDB",
+                id.toString(),
+                SyncExecutionStatus.RUNNING,
+                "PUBLISHING",
+                null,
+                null,
+                now,
+                now.plusSeconds(300),
+                now.plusSeconds(1800),
+                now,
+                null,
+                null,
+                null,
+                null,
+                null,
+                false,
+                null,
+                null,
+                null,
+                null));
+    }
+
+    private List<CatalogPublication.Item> foreverDbTestItems(
+            String outputId, String materialId, List<ProviderSource> sources) {
+        return List.of(
+                new CatalogPublication.Item(
+                        null, outputId, "Test Smelted Bar", null,
+                        "FOREVER_VERIFIED", "ForeverDB.net", false, sources),
+                new CatalogPublication.Item(
+                        null, materialId, "Test Ore", null,
+                        "FOREVER_VERIFIED", "ForeverDB.net", false, sources));
+    }
+
+    private CatalogPublication.Recipe foreverDbTestRecipe(
+            String recipeId, String outputId, String materialId, List<ProviderSource> sources) {
+        return new CatalogPublication.Recipe(
+                recipeId,
+                "Mining",
+                "Test Smelting Recipe",
+                "Smelting",
+                null,
+                20,
+                25,
+                35,
+                45,
+                55,
+                outputId,
+                1,
+                1,
+                List.of("TRAINERS"),
+                "FOREVER_VERIFIED",
+                "FOREVER_VERIFIED",
+                "ForeverDB.net",
+                sources,
+                List.of(new CatalogPublication.RecipeMaterial(materialId, 2)));
+    }
+
+    private List<ProfessionReferencePublication.Entry> foreverDbTestReferences(
+            String rankKey, String materialId, List<ProviderSource> sources) {
+        return List.of(
+                new ProfessionReferencePublication.Entry(
+                        "Mining", "training", rankKey, "Test Rank",
+                        1, 75, "FOREVER_VERIFIED", "ForeverDB.net", "", null, sources),
+                new ProfessionReferencePublication.Entry(
+                        "Mining", "gathering", materialId, "Test Ore",
+                        5, null, "FOREVER_VERIFIED", "ForeverDB.net",
+                        "activity:GATHERING", "ELIGIBLE", sources));
+    }
+
+    private List<ProviderSource> foreverDbTestSources() {
+        return List.of(new ProviderSource(
+                "foreverdb", "GPL-3.0", "ForeverDB", "https://foreverdb.net"));
+    }
+
+    private String testProviderPrefix() {
+        long value = 1_000_000_000_000L
+                + Math.floorMod(UUID.randomUUID().getMostSignificantBits(),
+                        8_000_000_000_000L);
+        return "9" + value;
+    }
+
+    private long providerItemInternalId(String providerItemId) {
+        return jdbcTemplate.queryForObject("""
+                SELECT item_id FROM provider_mapping
+                WHERE provider = 'FOREVERDB' AND provider_item_id = ?
+                """, Long.class, providerItemId);
+    }
+
+    private long canonicalItemId(String providerItemId) {
+        return jdbcTemplate.queryForObject("""
+                SELECT item.canonical_id
+                FROM provider_mapping mapping
+                JOIN catalog_item item ON item.id = mapping.item_id
+                WHERE mapping.provider = 'FOREVERDB' AND mapping.provider_item_id = ?
+                """, Long.class, providerItemId);
+    }
+
+    private void cleanupForeverDbTestData(
+            String prefix, List<UUID> executionIds, List<String> datasetKeys) {
+        jdbcTemplate.update("""
+                DELETE FROM profession_reference_source reference
+                WHERE reference.provider = 'FOREVERDB'
+                  AND (reference.subject_key LIKE ?
+                    OR EXISTS (
+                        SELECT 1
+                        FROM provider_mapping mapping
+                        JOIN catalog_item item ON item.id = mapping.item_id
+                        WHERE mapping.provider = 'FOREVERDB'
+                          AND mapping.provider_item_id LIKE ?
+                          AND reference.subject_type = 'gathering'
+                          AND reference.subject_key = item.canonical_id::text
+                    ))
+                """, prefix + "%", prefix + "%");
+        jdbcTemplate.update("""
+                DELETE FROM profession_recipe
+                WHERE source_provider = 'FOREVERDB' AND canonical_id LIKE ?
+                """, "FDB-" + prefix + "%");
+        List<Long> itemIds = jdbcTemplate.queryForList("""
+                SELECT item_id FROM provider_mapping
+                WHERE provider = 'FOREVERDB' AND provider_item_id LIKE ?
+                """, Long.class, prefix + "%");
+        jdbcTemplate.update("""
+                DELETE FROM provider_mapping
+                WHERE provider = 'FOREVERDB' AND provider_item_id LIKE ?
+                """, prefix + "%");
+        if (!itemIds.isEmpty()) {
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE id IN (" +
+                    itemIds.stream().map(ignored -> "?")
+                            .collect(java.util.stream.Collectors.joining(",")) + ")",
+                    itemIds.toArray());
+        }
+        for (UUID executionId : executionIds) {
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id = ?", executionId);
+        }
+        for (String datasetKey : datasetKeys) {
+            jdbcTemplate.update("DELETE FROM sync_workflow WHERE dataset_key = ?", datasetKey);
+        }
     }
 
     @Test
@@ -1590,7 +2130,8 @@ class DatabaseIntegrationTest {
         referenceService.stage(
                 executionId, "FOREVERDB", observedAt, retrievedAt, entries);
         referenceService.publish(new ProfessionReferencePublication.Batch(
-                executionId, "FOREVERDB", observedAt, retrievedAt, entries));
+                executionId, "FOREVERDB", observedAt, retrievedAt, entries,
+                java.util.Set.of("Mining:gathering")));
     }
 
     private HttpResponse<String> get(String path) throws IOException, InterruptedException {

@@ -6,6 +6,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import com.wowcompanion.synchronization.domain.SyncExecutionStatus;
+import com.wowcompanion.shared.domain.SyncCoverage;
 import com.wowcompanion.synchronization.domain.SyncTriggerType;
 import com.wowcompanion.synchronization.domain.SyncWorkflow;
 
@@ -34,7 +35,40 @@ public interface SyncRepository {
             String contentFingerprint,
             String failureCode,
             String failureReason,
-            String previousFingerprint) {}
+            String previousFingerprint,
+            SyncCoverage coverage) {
+        public Execution(
+                UUID id,
+                SyncWorkflow workflow,
+                String datasetKey,
+                SyncTriggerType triggerType,
+                String provider,
+                String correlationId,
+                SyncExecutionStatus status,
+                String phase,
+                Long progressCurrent,
+                Long progressTotal,
+                Instant queuedAt,
+                Instant queueDeadlineAt,
+                Instant executionDeadlineAt,
+                Instant startedAt,
+                Instant completedAt,
+                Instant nextAttemptAt,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                Instant publishedAt,
+                boolean cached,
+                String contentFingerprint,
+                String failureCode,
+                String failureReason,
+                String previousFingerprint) {
+            this(id, workflow, datasetKey, triggerType, provider, correlationId, status, phase,
+                    progressCurrent, progressTotal, queuedAt, queueDeadlineAt,
+                    executionDeadlineAt, startedAt, completedAt, nextAttemptAt,
+                    sourceObservedAt, retrievedAt, publishedAt, cached, contentFingerprint,
+                    failureCode, failureReason, previousFingerprint, null);
+        }
+    }
 
     record ProviderAttempt(
             long id,
@@ -64,7 +98,27 @@ public interface SyncRepository {
             String failureReason,
             String contentFingerprint,
             boolean cached,
-            boolean fixtureBacked) {}
+            boolean fixtureBacked,
+            SyncCoverage coverage) {
+        public WorkflowState(
+                String workflow,
+                String datasetKey,
+                String status,
+                Instant lastAttemptAt,
+                Instant lastSuccessAt,
+                Instant observedAt,
+                Instant retrievedAt,
+                Instant publishedAt,
+                Instant nextEligibleAt,
+                String failureReason,
+                String contentFingerprint,
+                boolean cached,
+                boolean fixtureBacked) {
+            this(workflow, datasetKey, status, lastAttemptAt, lastSuccessAt, observedAt,
+                    retrievedAt, publishedAt, nextEligibleAt, failureReason,
+                    contentFingerprint, cached, fixtureBacked, null);
+        }
+    }
 
     void createExecution(Execution execution);
 
@@ -111,6 +165,8 @@ public interface SyncRepository {
             String failureReason);
 
     void updateProgress(UUID executionId, String phase, Long current, Long total);
+
+    void updateCoverage(UUID executionId, SyncCoverage coverage);
 
     void setRetryWait(
             UUID executionId,
