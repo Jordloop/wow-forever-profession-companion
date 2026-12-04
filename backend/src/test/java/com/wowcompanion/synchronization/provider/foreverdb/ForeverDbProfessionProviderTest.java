@@ -243,6 +243,13 @@ class ForeverDbProfessionProviderTest {
             assertTrue(message.contains("recipe_missing_identity=1"));
             assertTrue(message.contains("gathering_missing_item_identity=1"));
             assertFalse(message.contains("private-record-name"));
+            String shape = appender.list.stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .filter(value -> value.contains("Mining recipe record fields and types"))
+                    .findFirst().orElseThrow();
+            assertTrue(shape.contains("makes.itemId:NUMBER"));
+            assertTrue(shape.contains("reagents:ARRAY"));
+            assertFalse(shape.contains("private-record-name"));
         } finally {
             logger.detachAppender(appender);
             appender.stop();

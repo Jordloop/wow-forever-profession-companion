@@ -104,6 +104,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
             }
             completedEndpoints++;
             if (professionPages != null) {
+                logRecordShape(profession, "recipe", professionPages.recipes());
                 completedScopes.add(profession + ":training");
                 completedScopes.add(profession + ":recipes");
                 transportRecords += professionPages.ranks().size()
@@ -182,6 +183,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
             }
             completedEndpoints++;
             if (gatheringNodes != null) {
+                logRecordShape(profession, "gathering", arrayOrEmpty(gatheringNodes));
                 transportRecords += gatheringNodes.size();
                 for (JsonNode node : gatheringNodes) {
                     ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(node);
@@ -499,6 +501,40 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
 
     private static void countExclusion(Map<String, Long> reasons, String reason) {
         reasons.merge(reason, 1L, Long::sum);
+    }
+
+    private static void logRecordShape(String profession, String kind, List<JsonNode> records) {
+        Set<String> fields = new TreeSet<>();
+        records.stream().limit(10).forEach(record -> collectShape(record, "", fields, 0));
+        LOGGER.info("ForeverDB {} {} record fields and types: {}", profession, kind, fields);
+    }
+
+    private static void collectShape(JsonNode value, String prefix, Set<String> fields, int depth) {
+        if (value == null || !value.isObject() || depth > 1 || fields.size() >= 80) {
+            return;
+        }
+        for (var entry : value.properties()) {
+            if (fields.size() >= 80) {
+                break;
+            }
+            String name = entry.getKey();
+            if (!name.matches("[A-Za-z][A-Za-z0-9_]{0,39}")) {
+                continue;
+            }
+            JsonNode child = entry.getValue();
+            String path = prefix + name;
+            fields.add(path + ":" + child.getNodeType());
+            if (depth == 0 && Set.of("item", "items", "makes", "reagents", "drops",
+                    "loot", "skill", "learnedFrom").contains(name)) {
+                if (child.isArray()) {
+                    for (int i = 0; i < Math.min(child.size(), 3); i++) {
+                        collectShape(child.get(i), path + "[].", fields, depth + 1);
+                    }
+                } else {
+                    collectShape(child, path + ".", fields, depth + 1);
+                }
+            }
+        }
     }
 
     private static ProfessionReferencePublication.Entry normalizeGathering(
