@@ -70,6 +70,7 @@ public final class BlizzardCatalogApiClient {
         String accessToken = oauthClient.accessToken();
         List<NormalizedBatch.CatalogItem> items = new ArrayList<>(PILOT_ITEM_COUNT);
         List<Instant> sourceDates = new ArrayList<>(PILOT_ITEM_COUNT);
+        boolean cached = false;
         for (long itemId : itemIds) {
             HttpResponse<String> response = fetchItem(itemId, accessToken);
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -80,15 +81,20 @@ public final class BlizzardCatalogApiClient {
                         clock);
             }
             items.add(normalizeItem(itemId, response.body()));
-            BlizzardHttpResponses.sourceDate(response.headers().firstValue("Date"))
-                    .ifPresent(sourceDates::add);
+            Instant lastModified = BlizzardHttpResponses.lastModified(
+                    response.headers().firstValue("Last-Modified"))
+                    .orElseThrow(BlizzardCatalogApiClient::sourceTimestampUnavailable);
+            sourceDates.add(lastModified);
+            cached |= BlizzardHttpResponses.sourceCached(response.headers().firstValue("Age"));
         }
 
         Instant retrievedAt = clock.instant();
+        if (sourceDates.stream().anyMatch(date -> date.isAfter(retrievedAt))) {
+            throw invalidSourceTimestamp();
+        }
         Instant sourceObservedAt = sourceDates.stream()
-                .filter(date -> !date.isAfter(retrievedAt))
-                .max(Comparator.naturalOrder())
-                .orElse(retrievedAt);
+                .min(Comparator.naturalOrder())
+                .orElseThrow(BlizzardCatalogApiClient::sourceTimestampUnavailable);
         String batchProvenance = ITEM_PROVENANCE + " (" + namespace + ")";
         return new NormalizedBatch.CatalogBatch(
                 PROVIDER,
@@ -96,7 +102,7 @@ public final class BlizzardCatalogApiClient {
                 sourceObservedAt,
                 retrievedAt,
                 true,
-                false,
+                cached,
                 items);
     }
 
@@ -188,6 +194,20 @@ public final class BlizzardCatalogApiClient {
         return new SyncProviderException(
                 FailureClassification.INVALID_DATA,
                 "BLIZZARD_CATALOG_RESPONSE_INVALID",
+                null);
+    }
+
+    private static SyncProviderException sourceTimestampUnavailable() {
+        return new SyncProviderException(
+                FailureClassification.INVALID_DATA,
+                "BLIZZARD_CATALOG_SOURCE_TIMESTAMP_UNAVAILABLE",
+                null);
+    }
+
+    private static SyncProviderException invalidSourceTimestamp() {
+        return new SyncProviderException(
+                FailureClassification.INVALID_DATA,
+                "BLIZZARD_CATALOG_SOURCE_TIMESTAMP_INVALID",
                 null);
     }
 }

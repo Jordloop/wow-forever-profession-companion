@@ -139,16 +139,29 @@ class BlizzardOAuthClientTest {
     @Test
     void classifiesServerAndTransportFailuresWithoutExposingResponseData() throws Exception {
         try (MockBlizzardServer server = new MockBlizzardServer()) {
-            server.enqueue(503, "synthetic-client-secret must not escape");
+            server.enqueue(503, "synthetic-client-secret must not escape",
+                    Map.of("Retry-After", "Fri, 4 Dec 2026 16:00:12 GMT"));
             BlizzardOAuthClient client = oauthClient(
                     server, new MutableClock(NOW), credentials());
 
-            SyncProviderException exception = assertThrows(
+            SyncProviderException unavailable = assertThrows(
                     SyncProviderException.class, client::accessToken);
 
-            assertEquals(FailureClassification.TRANSIENT, exception.classification());
-            assertEquals("BLIZZARD_OAUTH_TEMPORARILY_UNAVAILABLE", exception.code());
-            assertFalse(exception.toString().contains(CLIENT_SECRET));
+            assertEquals(FailureClassification.TRANSIENT, unavailable.classification());
+            assertEquals("BLIZZARD_OAUTH_TEMPORARILY_UNAVAILABLE", unavailable.code());
+            assertEquals(NOW.plusSeconds(12), unavailable.retryAfter());
+            assertFalse(unavailable.toString().contains(CLIENT_SECRET));
+
+            server.enqueue(408, "synthetic-client-secret must not escape");
+            BlizzardOAuthClient timedOut = oauthClient(
+                    server, new MutableClock(NOW), credentials());
+            SyncProviderException timeout = assertThrows(
+                    SyncProviderException.class, timedOut::accessToken);
+
+            assertEquals(FailureClassification.TRANSIENT, timeout.classification());
+            assertEquals("BLIZZARD_OAUTH_REQUEST_TIMEOUT", timeout.code());
+            assertNull(timeout.retryAfter());
+            assertFalse(timeout.toString().contains(CLIENT_SECRET));
         }
 
         MockBlizzardServer unavailableServer = new MockBlizzardServer();

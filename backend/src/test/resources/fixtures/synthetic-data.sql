@@ -97,7 +97,7 @@ SELECT
     'US',
     'Normal',
     'Alliance',
-    TIMESTAMPTZ '2026-11-25 12:00:00+00' - (hours.sequence_value * INTERVAL '1 hour'),
+    CURRENT_TIMESTAMP - (hours.sequence_value * INTERVAL '1 hour'),
     100 + (hours.sequence_value % 7) * 3,
     125 + (hours.sequence_value % 9) * 2,
     NULL,

@@ -22,6 +22,12 @@ final class BlizzardHttpResponses {
                     "BLIZZARD_" + operation + "_UNAUTHORIZED",
                     null);
         }
+        if (statusCode == 408) {
+            return new SyncProviderException(
+                    FailureClassification.TRANSIENT,
+                    "BLIZZARD_" + operation + "_REQUEST_TIMEOUT",
+                    null);
+        }
         if (statusCode == 429) {
             return new SyncProviderException(
                     FailureClassification.RATE_LIMITED,
@@ -32,7 +38,9 @@ final class BlizzardHttpResponses {
             return new SyncProviderException(
                     FailureClassification.TRANSIENT,
                     "BLIZZARD_" + operation + "_TEMPORARILY_UNAVAILABLE",
-                    null);
+                    statusCode == 503
+                            ? retryAfter.flatMap(value -> parseRetryAfter(value, clock)).orElse(null)
+                            : null);
         }
         return new SyncProviderException(
                 FailureClassification.INVALID_DATA,
@@ -40,8 +48,29 @@ final class BlizzardHttpResponses {
                 null);
     }
 
-    static Optional<Instant> sourceDate(Optional<String> dateHeader) {
-        return dateHeader.flatMap(BlizzardHttpResponses::parseHttpDate);
+    static Optional<Instant> lastModified(Optional<String> header) {
+        return header.flatMap(BlizzardHttpResponses::parseHttpDate);
+    }
+
+    static boolean sourceCached(Optional<String> ageHeader) {
+        if (ageHeader.isEmpty()) {
+            return false;
+        }
+        try {
+            if (Long.parseLong(ageHeader.get()) < 0) {
+                throw invalidCacheMetadata();
+            }
+            return true;
+        } catch (NumberFormatException exception) {
+            throw invalidCacheMetadata();
+        }
+    }
+
+    private static SyncProviderException invalidCacheMetadata() {
+        return new SyncProviderException(
+                FailureClassification.INVALID_DATA,
+                "BLIZZARD_CATALOG_CACHE_METADATA_INVALID",
+                null);
     }
 
     private static Optional<Instant> parseRetryAfter(String value, Clock clock) {

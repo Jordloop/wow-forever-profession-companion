@@ -2,7 +2,10 @@ package com.wowcompanion.synchronization.provider.blizzard;
 
 import java.net.http.HttpClient;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -23,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BlizzardCatalogApiClientTest {
     private static final Instant NOW = Instant.parse("2026-12-04T16:00:00Z");
+    private static final Instant SOURCE_OBSERVED_AT = Instant.parse("2026-12-04T15:58:00Z");
     private static final List<Long> RUNTIME_SELECTION = List.of(101L, 102L, 103L, 104L, 105L, 106L, 107L);
     private static final String CLIENT_ID = "synthetic-client-id";
     private static final String CLIENT_SECRET = "synthetic-client-secret";
@@ -32,15 +36,16 @@ class BlizzardCatalogApiClientTest {
     void fetchesOnlyRuntimeSelectionAndNormalizesCompleteCatalogBatch() throws Exception {
         try (MockBlizzardServer server = new MockBlizzardServer()) {
             server.enqueue(200, tokenResponse());
-            Instant retrievedAt = Instant.now().plusSeconds(120);
-            for (Long itemId : RUNTIME_SELECTION) {
+            Instant retrievedAt = NOW.plusSeconds(120);
+            for (int index = 0; index < RUNTIME_SELECTION.size(); index++) {
+                Long itemId = RUNTIME_SELECTION.get(index);
                 String payload = switch (itemId.intValue()) {
                     case 101 -> item(itemId, "Mock Ore", 5);
                     case 102 -> item(itemId, "Mock Bar", 0);
                     case 103 -> "{\"id\":103,\"name\":\"Unknown Sell Value\"}";
                     default -> item(itemId, "Mock Item " + itemId, 20 + itemId);
                 };
-                server.enqueue(200, payload);
+                server.enqueue(200, payload, catalogHeaders(index, false));
             }
             MutableClock clock = new MutableClock(retrievedAt);
             BlizzardCatalogApiClient client = catalogClient(server, clock);
@@ -50,8 +55,7 @@ class BlizzardCatalogApiClientTest {
             assertEquals("BLIZZARD", batch.provider());
             assertEquals("Blizzard World of Warcraft Game Data API (static-forever-us)",
                     batch.provenance());
-            assertTrue(batch.sourceObservedAt().isBefore(batch.retrievedAt()));
-            assertTrue(batch.sourceObservedAt().isAfter(retrievedAt.minusSeconds(180)));
+            assertEquals(SOURCE_OBSERVED_AT, batch.sourceObservedAt());
             assertEquals(retrievedAt, batch.retrievedAt());
             assertTrue(batch.complete());
             assertFalse(batch.cached());
@@ -87,6 +91,23 @@ class BlizzardCatalogApiClientTest {
     }
 
     @Test
+    void marksBatchCachedWhenHttpAgeMetadataIsPresent() throws Exception {
+        try (MockBlizzardServer server = new MockBlizzardServer()) {
+            server.enqueue(200, tokenResponse());
+            for (int index = 0; index < RUNTIME_SELECTION.size(); index++) {
+                long itemId = RUNTIME_SELECTION.get(index);
+                server.enqueue(200, item(itemId, "Mock Item " + itemId, 1),
+                        catalogHeaders(index, index == 0));
+            }
+            BlizzardCatalogApiClient client = catalogClient(server, new MutableClock(NOW.plusSeconds(120)));
+
+            NormalizedBatch.CatalogBatch batch = client.fetch(RUNTIME_SELECTION);
+
+            assertTrue(batch.cached());
+        }
+    }
+
+    @Test
     void rejectsInvalidRuntimeSelectionBeforeRequestingCredentialsOrProviderData() throws Exception {
         try (MockBlizzardServer server = new MockBlizzardServer()) {
             BlizzardCatalogApiClient client = catalogClient(
@@ -112,7 +133,7 @@ class BlizzardCatalogApiClientTest {
     void rejectsMismatchedProviderItemIdAndDoesNotReturnPartialBatch() throws Exception {
         try (MockBlizzardServer server = new MockBlizzardServer()) {
             server.enqueue(200, tokenResponse());
-            server.enqueue(200, item(999L, "Wrong Item", 1));
+            server.enqueue(200, item(999L, "Wrong Item", 1), catalogHeaders(0, false));
             BlizzardCatalogApiClient client = catalogClient(
                     server, new MutableClock(NOW));
 
@@ -152,16 +173,30 @@ class BlizzardCatalogApiClientTest {
     void classifiesCatalogServerFailuresWithoutExposingProviderBodies() throws Exception {
         try (MockBlizzardServer server = new MockBlizzardServer()) {
             server.enqueue(200, tokenResponse());
-            server.enqueue(503, "synthetic-access-token must not escape");
+            server.enqueue(408, "synthetic-access-token must not escape");
             BlizzardCatalogApiClient client = catalogClient(
                     server, new MutableClock(NOW));
 
-            SyncProviderException exception = assertThrows(
+            SyncProviderException timeout = assertThrows(
                     SyncProviderException.class, () -> client.fetch(RUNTIME_SELECTION));
 
-            assertEquals(FailureClassification.TRANSIENT, exception.classification());
-            assertEquals("BLIZZARD_CATALOG_TEMPORARILY_UNAVAILABLE", exception.code());
-            assertFalse(exception.toString().contains(ACCESS_TOKEN));
+            assertEquals(FailureClassification.TRANSIENT, timeout.classification());
+            assertEquals("BLIZZARD_CATALOG_REQUEST_TIMEOUT", timeout.code());
+            assertNull(timeout.retryAfter());
+            assertFalse(timeout.toString().contains(ACCESS_TOKEN));
+
+            server.enqueue(200, tokenResponse());
+            server.enqueue(503, "synthetic-access-token must not escape",
+                    Map.of("Retry-After", "Fri, 4 Dec 2026 16:00:12 GMT"));
+            BlizzardCatalogApiClient unavailable = catalogClient(
+                    server, new MutableClock(NOW));
+            SyncProviderException serviceUnavailable = assertThrows(
+                    SyncProviderException.class, () -> unavailable.fetch(RUNTIME_SELECTION));
+
+            assertEquals(FailureClassification.TRANSIENT, serviceUnavailable.classification());
+            assertEquals("BLIZZARD_CATALOG_TEMPORARILY_UNAVAILABLE", serviceUnavailable.code());
+            assertEquals(NOW.plusSeconds(12), serviceUnavailable.retryAfter());
+            assertFalse(serviceUnavailable.toString().contains(ACCESS_TOKEN));
         }
     }
 
@@ -171,7 +206,8 @@ class BlizzardCatalogApiClientTest {
             try (MockBlizzardServer server = new MockBlizzardServer()) {
                 server.enqueue(200, tokenResponse());
                 server.enqueue(200,
-                        "{\"id\":101,\"name\":\"Malformed\",\"sell_price\":" + sellPrice + "}");
+                        "{\"id\":101,\"name\":\"Malformed\",\"sell_price\":" + sellPrice + "}",
+                        catalogHeaders(0, false));
                 BlizzardCatalogApiClient client = catalogClient(
                         server, new MutableClock(NOW));
 
@@ -189,7 +225,7 @@ class BlizzardCatalogApiClientTest {
         for (String body : List.of("", "null", "[]")) {
             try (MockBlizzardServer server = new MockBlizzardServer()) {
                 server.enqueue(200, tokenResponse());
-                server.enqueue(200, body);
+                server.enqueue(200, body, catalogHeaders(0, false));
                 BlizzardCatalogApiClient client = catalogClient(
                         server, new MutableClock(NOW));
 
@@ -198,6 +234,44 @@ class BlizzardCatalogApiClientTest {
 
                 assertEquals("BLIZZARD_CATALOG_RESPONSE_INVALID", exception.code());
             }
+        }
+    }
+
+    @Test
+    void rejectsCatalogResponsesWithoutSourceModificationTimeInsteadOfUsingResponseDate() throws Exception {
+        try (MockBlizzardServer server = new MockBlizzardServer()) {
+            server.enqueue(200, tokenResponse());
+            server.enqueue(200, item(101L, "Mock Ore", 5),
+                    Map.of("Date", httpDate(NOW.plusSeconds(5))));
+            BlizzardCatalogApiClient client = catalogClient(server, new MutableClock(NOW.plusSeconds(10)));
+
+            SyncProviderException exception = assertThrows(
+                    SyncProviderException.class, () -> client.fetch(RUNTIME_SELECTION));
+
+            assertEquals(FailureClassification.INVALID_DATA, exception.classification());
+            assertEquals("BLIZZARD_CATALOG_SOURCE_TIMESTAMP_UNAVAILABLE", exception.code());
+            assertEquals(2, server.requests().size());
+        }
+    }
+
+    @Test
+    void rejectsSourceModificationTimesLaterThanRetrievalTime() throws Exception {
+        try (MockBlizzardServer server = new MockBlizzardServer()) {
+            server.enqueue(200, tokenResponse());
+            for (int index = 0; index < RUNTIME_SELECTION.size(); index++) {
+                long itemId = RUNTIME_SELECTION.get(index);
+                Map<String, String> headers = new HashMap<>(catalogHeaders(index, false));
+                if (index == RUNTIME_SELECTION.size() - 1) {
+                    headers.put("Last-Modified", httpDate(NOW.plusSeconds(1)));
+                }
+                server.enqueue(200, item(itemId, "Mock Item " + itemId, 1), Map.copyOf(headers));
+            }
+            BlizzardCatalogApiClient client = catalogClient(server, new MutableClock(NOW));
+
+            SyncProviderException exception = assertThrows(
+                    SyncProviderException.class, () -> client.fetch(RUNTIME_SELECTION));
+
+            assertEquals("BLIZZARD_CATALOG_SOURCE_TIMESTAMP_INVALID", exception.code());
         }
     }
 
@@ -230,5 +304,19 @@ class BlizzardCatalogApiClientTest {
     private static String item(long id, String name, long sellPrice) {
         return "{\"id\":" + id + ",\"name\":\"" + name
                 + "\",\"sell_price\":" + sellPrice + "}";
+    }
+
+    private static Map<String, String> catalogHeaders(int offsetSeconds, boolean cached) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Date", httpDate(NOW.plusSeconds(offsetSeconds)));
+        headers.put("Last-Modified", httpDate(SOURCE_OBSERVED_AT.plusSeconds(offsetSeconds)));
+        if (cached) {
+            headers.put("Age", "0");
+        }
+        return Map.copyOf(headers);
+    }
+
+    private static String httpDate(Instant instant) {
+        return DateTimeFormatter.RFC_1123_DATE_TIME.format(instant.atZone(ZoneOffset.UTC));
     }
 }
