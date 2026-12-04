@@ -149,6 +149,26 @@ describe('ReferenceDataPage', () => {
     expect(failedFixture.componentInstance.error()).toBeNull();
   });
 
+  it('credits provider-reported recipes without per-record source metadata', () => {
+    fixture.componentInstance.recipes.set([
+      {
+        ...recipe('UNSOURCED_RECIPE', 'Mining'),
+        sourceProvider: 'FOREVERDB',
+        sources: [],
+      },
+    ]);
+    const browseRecipes = Array.from(
+      fixture.nativeElement.querySelectorAll('summary') as NodeListOf<HTMLElement>,
+    ).find((summary) => summary.textContent?.includes('Browse recipes and materials'));
+    browseRecipes?.click();
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement
+        .querySelector('section.panel app-source-attribution a[href="https://foreverdb.net"]'),
+    ).not.toBeNull();
+  });
+
   it('ignores stale reference success and recipe failure after changing professions', () => {
     const oldReference = new Subject<ProfessionReference[]>();
     const oldRecipes = new Subject<ProfessionRecipe[]>();

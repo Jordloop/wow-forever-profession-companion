@@ -82,7 +82,7 @@ import {
               [sources]="attributionForProvider(recipe.outputItemSourceProvider)"
             />
             <app-source-attribution
-              [sources]="effectiveSources(recipe.effectiveFields)"
+              [sources]="attributionForProvider(recipe.sourceProvider, recipe.provenance)"
               [providerSources]="recipe.sources ?? []"
             />
             <details>

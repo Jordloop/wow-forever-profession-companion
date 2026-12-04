@@ -145,6 +145,22 @@ describe('ProfessionsPage effective reference consumption', () => {
     expect(link?.textContent).toBe('ForeverDB.net');
   });
 
+  it('credits provider-reported recipes when per-record source metadata is absent', () => {
+    fixture.componentInstance.recipes.set([
+      {
+        ...recipe('UNSOURCED_RECIPE', 'Mining'),
+        sourceProvider: 'FOREVERDB',
+        sources: [],
+      },
+    ]);
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement
+        .querySelector('.reference app-source-attribution a[href="https://foreverdb.net"]'),
+    ).not.toBeNull();
+  });
+
   it('renders effective material quantities rather than their source values', async () => {
     const buttons = Array.from(
       fixture.nativeElement.querySelectorAll('button'),

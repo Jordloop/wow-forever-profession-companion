@@ -45,9 +45,7 @@ class ForeverDbCatalogProviderTest {
             pageRequests.incrementAndGet();
             String body = offset == 0 ? """
                 {"data":[
-                  {"id":1001,"name":"Licensed Item","sources":[
-                    {"key":"foreverdb","licence":"GPL-3.0","label":"ForeverDB","url":"https://foreverdb.net"}
-                  ]},
+                  {"id":1001,"name":"No Source Metadata"},
                   {"id":1002,"name":"Explicit Null","sellPrice":null,"sources":[
                     {"key":"everloot","licence":"MIT","label":"Everloot","url":"https://example.org"}
                   ]}
@@ -90,6 +88,8 @@ class ForeverDbCatalogProviderTest {
         assertFalse(absent.vendorSellPricePresent());
         assertNull(absent.vendorSellCopper());
         assertNull(absent.canonicalId());
+        assertTrue(absent.sources().isEmpty());
+        assertEquals("ForeverDB.net", absent.provenance());
 
         var explicitNull = batch.items().get(1);
         assertTrue(explicitNull.vendorSellPricePresent());

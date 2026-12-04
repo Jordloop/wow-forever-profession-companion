@@ -262,11 +262,9 @@ public class NormalizedBatchValidator {
                     || item.minimumSkill() != null && item.minimumSkill() < 0
                     || item.rankCap() != null && item.rankCap() < 0
                     || "training".equals(item.subjectType())
-                        && (item.minimumSkill() == null || item.rankCap() == null
-                                || item.rankCap() < item.minimumSkill())
-                    || "gathering".equals(item.subjectType()) && item.minimumSkill() == null
-                    || !nonBlank(item.verificationStatus()) || !nonBlank(item.provenance())
-                    || "FOREVERDB".equals(reference.provider()) && item.sources().isEmpty()) {
+                        && item.minimumSkill() != null && item.rankCap() != null
+                        && item.rankCap() < item.minimumSkill()
+                    || !nonBlank(item.verificationStatus()) || !nonBlank(item.provenance())) {
                 throw invalid("PROFESSION_REFERENCE_ENTRY_INVALID");
             }
             if ("FOREVERDB".equals(reference.provider())
@@ -281,14 +279,15 @@ public class NormalizedBatchValidator {
                     || !recipeIds.add(recipe.providerRecipeId())
                     || !Set.of("Mining", "Herbalism").contains(recipe.profession())
                     || !nonBlank(recipe.name())
-                    || recipe.learnedSkill() == null || recipe.learnedSkill() < 0
-                    || recipe.skillOrange() == null || recipe.skillOrange() < 0
+                    || recipe.learnedSkill() != null && recipe.learnedSkill() < 0
+                    || recipe.skillOrange() != null && recipe.skillOrange() < 0
+                    || recipe.skillYellow() != null && recipe.skillYellow() < 0
+                    || recipe.skillGreen() != null && recipe.skillGreen() < 0
+                    || recipe.skillGrey() != null && recipe.skillGrey() < 0
                     || !nonBlank(recipe.outputProviderItemId())
                     || recipe.outputQuantityMin() == null || recipe.outputQuantityMin() < 1
                     || recipe.outputQuantityMax() == null
                     || recipe.outputQuantityMax() < recipe.outputQuantityMin()
-                    || recipe.trainingRequirements().isEmpty()
-                    || recipe.materials().isEmpty()
                     || !nonBlank(recipe.sourceClassification())
                     || !Set.of("FOREVER_VERIFIED", "CLASSIC_FALLBACK", "PROVIDER_REPORTED")
                             .contains(recipe.sourceClassification())

@@ -141,7 +141,7 @@ public class CatalogService implements CatalogPublication {
             if (item.canonicalId() != null && item.canonicalId() <= 0
                     || item.canonicalId() == null && !"FOREVERDB".equals(batch.provider())
                     || "FOREVERDB".equals(batch.provider())
-                        && (item.canonicalId() != null || item.sources().isEmpty())
+                        && item.canonicalId() != null
                     || item.providerItemId() == null
                     || item.providerItemId().isBlank() || item.name() == null
                     || item.name().isBlank() || item.vendorSellCopper() != null

@@ -55,9 +55,9 @@ import { workspaces } from '../../core/workspaces';
             @if (workflow.coverage; as coverage) {
               <small>
                 Records: {{ coverage.transportRecords }} transported ·
-                {{ coverage.rightsClearedRecords }} rights-cleared ·
+                {{ coverage.rightsClearedRecords }} policy-accepted ·
                 {{ coverage.usableRecords }} usable ·
-                {{ coverage.excludedRightsRecords }} rights-excluded ·
+                {{ coverage.excludedRightsRecords }} policy-excluded ·
                 {{ coverage.excludedContractRecords }} contract/mapping-excluded
               </small>
             }
@@ -117,9 +117,9 @@ import { workspaces } from '../../core/workspaces';
             @if (run.coverage; as coverage) {
               <small>
                 Records: {{ coverage.transportRecords }} transported ·
-                {{ coverage.rightsClearedRecords }} rights-cleared ·
+                {{ coverage.rightsClearedRecords }} policy-accepted ·
                 {{ coverage.usableRecords }} usable ·
-                {{ coverage.excludedRightsRecords }} rights-excluded ·
+                {{ coverage.excludedRightsRecords }} policy-excluded ·
                 {{ coverage.excludedContractRecords }} contract/mapping-excluded
               </small>
             }

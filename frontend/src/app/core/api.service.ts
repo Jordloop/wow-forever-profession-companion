@@ -71,6 +71,7 @@ export interface ProfessionRecipe {
   outputItemRetrievedAt: string | null;
   verificationStatus: string | null;
   provenance: string | null;
+  sourceProvider?: string | null;
   sources?: ProviderSource[];
   trainingRequirements?: string[];
   sourceClassification?: string | null;

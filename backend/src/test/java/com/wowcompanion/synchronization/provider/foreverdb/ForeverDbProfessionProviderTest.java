@@ -65,7 +65,7 @@ class ForeverDbProfessionProviderTest {
     }
 
     @Test
-    void filtersRightsRequiresUsableRelationshipsAndPreservesRecipeSkillEvidence() {
+    void acceptsOptionalSourceAndSkillMetadataButPreservesRequiredRecipeRelationships() {
         CatalogLookup catalogLookup = mock(CatalogLookup.class);
         when(catalogLookup.findByProviderItemIds(eq("FOREVERDB"), anySet()))
                 .thenReturn(Map.of(
@@ -87,7 +87,7 @@ class ForeverDbProfessionProviderTest {
                 "Mining:training", "Mining:recipes", "Mining:gathering",
                 "Herbalism:training", "Herbalism:recipes", "Herbalism:gathering"),
                 batch.completedScopes());
-        assertEquals(new com.wowcompanion.shared.domain.SyncCoverage(7, 5, 5, 2, 0),
+        assertEquals(new com.wowcompanion.shared.domain.SyncCoverage(8, 6, 5, 2, 1),
                 batch.coverage());
 
         assertEquals(2, batch.recipes().size());
@@ -105,23 +105,29 @@ class ForeverDbProfessionProviderTest {
         assertEquals(List.of("TRAINERS"), recipe.trainingRequirements());
         assertEquals("1002", recipe.materials().getFirst().providerItemId());
         assertEquals(2, recipe.materials().getFirst().quantity());
+        assertEquals("GPL-3.0", recipe.sources().getFirst().licence());
         var unknownLearnedSkill = batch.recipes().stream()
                 .filter(value -> value.providerRecipeId().equals("7003"))
                 .findFirst()
                 .orElseThrow();
         assertNull(unknownLearnedSkill.learnedSkill());
+        assertNull(unknownLearnedSkill.skillOrange());
+        assertTrue(unknownLearnedSkill.trainingRequirements().isEmpty());
+        assertTrue(unknownLearnedSkill.materials().isEmpty());
 
         assertEquals(2, batch.records().size());
-        assertTrue(batch.records().stream().anyMatch(record ->
-                record.subjectType().equals("training")
-                        && record.minimumSkill() == 1
-                        && record.rankCap() == 75));
+        var training = batch.records().stream()
+                .filter(record -> record.subjectType().equals("training"))
+                .findFirst()
+                .orElseThrow();
+        assertNull(training.minimumSkill());
+        assertEquals(75, training.rankCap());
         var gathering = batch.records().stream()
                 .filter(record -> record.subjectType().equals("gathering"))
                 .findFirst()
                 .orElseThrow();
         assertEquals("1002", gathering.subjectKey());
-        assertEquals(5, gathering.minimumSkill());
+        assertNull(gathering.minimumSkill());
         assertEquals("FOREVER_VERIFIED", gathering.verificationStatus());
         assertEquals("UNKNOWN", gathering.eligibilityStatus());
         assertEquals(1, batch.relatedCatalogItems().size());
@@ -129,6 +135,15 @@ class ForeverDbProfessionProviderTest {
         assertEquals("1002", relatedItem.providerItemId());
         assertTrue(relatedItem.vendorSellPricePresent());
         assertEquals(0L, relatedItem.vendorSellCopper());
+        assertTrue(relatedItem.sources().isEmpty());
+
+        new com.wowcompanion.synchronization.application.NormalizedBatchValidator(
+                100_000, 33_554_432).validate(
+                        com.wowcompanion.synchronization.domain.SyncWorkflow.PROFESSION_REFERENCE,
+                        "FOREVERDB",
+                        new SyncRequest("GLOBAL", null, "execution", "correlation"),
+                        batch,
+                        RETRIEVED_AT);
 
         verify(catalogLookup).findByProviderItemIds(
                 "FOREVERDB", Set.of("1001", "1002"));
@@ -246,8 +261,8 @@ class ForeverDbProfessionProviderTest {
         return switch (path) {
             case "/api/v1/professions/mining" -> """
                 {"data":{
-                  "ranks":[{"id":1,"name":"Apprentice","minimumSkill":1,"skillCap":75,
-                    "seenInForever":true,"sources":[FOREVER_SOURCE]}],
+                  "ranks":[{"id":1,"name":"Apprentice","skillCap":75,
+                    "seenInForever":true}],
                   "trainers":[],
                   "recipes":[
                     {"id":7001,"name":"Licensed Smelt",
@@ -262,12 +277,13 @@ class ForeverDbProfessionProviderTest {
                      "learnedFrom":{"sources":{"trainers":[{"id":1}]}},
                      "sources":[UNRESOLVED_SOURCE]},
                     {"id":7003,"name":"Unknown Skill Smelt",
+                     "makes":{"itemId":1001,"count":1},"reagents":[],
+                     "seenInForever":true},
+                    {"id":7004,"name":"Missing Materials Smelt",
                      "skill":{"orange":40},"makes":{"itemId":1001,"count":1},
-                     "reagents":[{"itemId":1002,"quantity":2}],
-                     "learnedFrom":{"sources":{"trainers":[{"id":1}]}},
-                     "seenInForever":true,"sources":[FOREVER_SOURCE]}
+                     "seenInForever":true}
                   ]
-                },"meta":{"total":3,"offset":0,"limit":100,"next":null}}
+                },"meta":{"total":4,"offset":0,"limit":100,"next":null}}
                 """.replace("FOREVER_SOURCE", foreverSource())
                         .replace("UNRESOLVED_SOURCE", unresolvedSource());
             case "/api/v1/professions/herbalism" -> """
@@ -276,8 +292,7 @@ class ForeverDbProfessionProviderTest {
                 """;
             case "/api/v1/gathering/mining" -> """
                 {"data":{"nodes":[
-                  {"itemId":1002,"itemName":"Copper Ingredient","minimumSkill":5,
-                   "seenInForever":true,"sources":[FOREVER_SOURCE]},
+                  {"itemId":1002,"itemName":"Copper Ingredient","seenInForever":true},
                   {"itemId":1003,"itemName":"Unresolved Ingredient","minimumSkill":10,
                    "sources":[UNRESOLVED_SOURCE]}
                 ],"zones":[],"bestZones":[]},"meta":{}}
@@ -287,8 +302,8 @@ class ForeverDbProfessionProviderTest {
                 "{\"data\":{\"nodes\":[],\"zones\":[],\"bestZones\":{}},\"meta\":{}}";
             case "/api/v1/items/1002" -> """
                 {"data":{"id":1002,"name":"Copper Ingredient","sellPrice":0,
-                 "seenInForever":true,"sources":[FOREVER_SOURCE]},"meta":{}}
-                """.replace("FOREVER_SOURCE", foreverSource());
+                 "seenInForever":true},"meta":{}}
+                """;
             default -> throw new IllegalArgumentException("Unexpected test request: " + path);
         };
     }

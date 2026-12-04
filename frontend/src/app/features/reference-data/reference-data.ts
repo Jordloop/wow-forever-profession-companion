@@ -552,7 +552,10 @@ type ReferenceGap = {
               ? recipe.trainingRequirements.join(', ')
               : 'unknown' }}
           </small>
-          <app-source-attribution [sources]="[]" [providerSources]="recipe.sources ?? []" />
+          <app-source-attribution
+            [sources]="attributionForProvider(recipe.sourceProvider, recipe.provenance)"
+            [providerSources]="recipe.sources ?? []"
+          />
           @if (recipe.outputItemName) {
             <div>
               Output item: {{ recipe.outputItemName }}

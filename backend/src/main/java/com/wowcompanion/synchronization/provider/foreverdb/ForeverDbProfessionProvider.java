@@ -385,8 +385,10 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
         }
         Integer minimumSkill = integer(rank, "minimumSkill", "minSkill", "skillRequired");
         Integer rankCap = integer(rank, "skillCap", "rankCap", "maxSkill");
-        if (name == null || key == null || minimumSkill == null || rankCap == null
-                || minimumSkill < 0 || rankCap < minimumSkill) {
+        if (name == null || key == null
+                || minimumSkill != null && minimumSkill < 0
+                || rankCap != null && rankCap < 0
+                || minimumSkill != null && rankCap != null && rankCap < minimumSkill) {
             return null;
         }
         String subjectKey = safeKey(key);
@@ -429,8 +431,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                 ? categoryNode.stringValue()
                 : string(categoryNode, "name");
         String categoryParent = string(categoryNode, "parent");
-        if (recipeId == null || name == null || orange == null || output == null
-                || materials.isEmpty() || trainingRequirements.isEmpty()) {
+        if (recipeId == null || name == null || output == null || materials == null) {
             return null;
         }
         return new CatalogPublication.Recipe(
@@ -467,7 +468,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
             name = string(node.get("item"), "name");
         }
         Integer skill = integer(node, "minimumSkill", "skillRequired", "skill");
-        if (itemId == null || name == null || skill == null || skill < 0) {
+        if (itemId == null || name == null || skill != null && skill < 0) {
             return null;
         }
         return new ProfessionReferencePublication.Entry(
@@ -515,7 +516,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
 
     private static List<CatalogPublication.RecipeMaterial> normalizeMaterials(JsonNode reagents) {
         if (reagents == null || !reagents.isArray()) {
-            return List.of();
+            return null;
         }
         Map<String, CatalogPublication.RecipeMaterial> materials = new LinkedHashMap<>();
         for (JsonNode reagent : reagents) {
@@ -527,7 +528,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
             if (itemId == null || quantity == null || quantity < 1
                     || materials.putIfAbsent(itemId,
                             new CatalogPublication.RecipeMaterial(itemId, quantity)) != null) {
-                return List.of();
+                return null;
             }
         }
         return List.copyOf(materials.values());

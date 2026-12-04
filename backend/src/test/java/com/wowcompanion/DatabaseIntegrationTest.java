@@ -433,6 +433,88 @@ class DatabaseIntegrationTest {
     }
 
     @Test
+    void publishesForeverDbDataWithoutPerRecordSourceOrOptionalSkillMetadata() {
+        String prefix = testProviderPrefix();
+        String outputId = prefix + "1";
+        String gatheringItemId = prefix + "2";
+        String recipeId = prefix + "-recipe";
+        String rankKey = prefix + "-rank";
+        String datasetKey = prefix + "-optional-metadata";
+        UUID executionId = UUID.randomUUID();
+        Instant retrievedAt = Instant.parse("2026-01-01T12:00:00Z");
+        List<CatalogPublication.Item> items = List.of(
+                new CatalogPublication.Item(
+                        null, outputId, "Output Item", null,
+                        "PROVIDER_REPORTED", "ForeverDB.net", false, List.of()),
+                new CatalogPublication.Item(
+                        null, gatheringItemId, "Gathering Item", null,
+                        "PROVIDER_REPORTED", "ForeverDB.net", false, List.of()));
+        List<ProfessionReferencePublication.Entry> entries = List.of(
+                new ProfessionReferencePublication.Entry(
+                        "Mining", "training", rankKey, "Unknown Rank Skills",
+                        null, null, "PROVIDER_REPORTED", "ForeverDB.net", "", null, List.of()),
+                new ProfessionReferencePublication.Entry(
+                        "Mining", "gathering", gatheringItemId, "Gathering Item",
+                        null, null, "PROVIDER_REPORTED", "ForeverDB.net",
+                        "activity:GATHERING", "UNKNOWN", List.of()));
+        CatalogPublication.Recipe recipe = new CatalogPublication.Recipe(
+                recipeId, "Mining", "Unknown Profession Details", null, null,
+                null, null, null, null, null,
+                outputId, 1, 1, List.of(), "PROVIDER_REPORTED",
+                "PROVIDER_REPORTED", "ForeverDB.net", List.of(), List.of());
+        Set<String> completedScopes = Set.of(
+                "Mining:training", "Mining:recipes", "Mining:gathering",
+                "Herbalism:training", "Herbalism:recipes", "Herbalism:gathering");
+
+        try {
+            catalogService.publish(new CatalogPublication.Batch(
+                    "FOREVERDB", null, retrievedAt, items));
+            catalogService.publishRecipes(
+                    "FOREVERDB", null, retrievedAt, List.of(recipe), Set.of("Mining:recipes"));
+            createRunningExecution(
+                    executionId, SyncWorkflow.PROFESSION_REFERENCE, datasetKey, retrievedAt);
+            referenceService.stage(
+                    executionId, "FOREVERDB", null, retrievedAt, entries);
+            referenceService.publish(new ProfessionReferencePublication.Batch(
+                    executionId, "FOREVERDB", null, retrievedAt, entries, completedScopes));
+
+            assertEquals("[]", jdbcTemplate.queryForObject("""
+                    SELECT item.source_license_metadata::text FROM catalog_item item
+                    JOIN provider_mapping mapping ON mapping.item_id = item.id
+                    WHERE mapping.provider = 'FOREVERDB' AND mapping.provider_item_id = ?
+                    """, String.class, outputId));
+            assertEquals("[]", jdbcTemplate.queryForObject("""
+                    SELECT source_license_metadata::text FROM profession_recipe
+                    WHERE source_provider = 'FOREVERDB' AND provider_recipe_id = ?
+                    """, String.class, recipeId));
+            assertEquals("[]", jdbcTemplate.queryForObject("""
+                    SELECT training_requirements::text FROM profession_recipe
+                    WHERE source_provider = 'FOREVERDB' AND provider_recipe_id = ?
+                    """, String.class, recipeId));
+            assertNull(jdbcTemplate.queryForObject("""
+                    SELECT skill_orange FROM profession_recipe
+                    WHERE source_provider = 'FOREVERDB' AND provider_recipe_id = ?
+                    """, Integer.class, recipeId));
+            assertEquals(0L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM recipe_material material
+                    JOIN profession_recipe recipe ON recipe.id = material.recipe_id
+                    WHERE recipe.source_provider = 'FOREVERDB'
+                      AND recipe.provider_recipe_id = ?
+                    """, Long.class, recipeId));
+            assertEquals("[]", jdbcTemplate.queryForObject("""
+                    SELECT source_license_metadata::text FROM profession_reference_source
+                    WHERE provider = 'FOREVERDB' AND subject_key = ?
+                    """, String.class, rankKey));
+            assertNull(jdbcTemplate.queryForObject("""
+                    SELECT minimum_skill FROM profession_reference_source
+                    WHERE provider = 'FOREVERDB' AND subject_key = ?
+                    """, Integer.class, rankKey));
+        } finally {
+            cleanupForeverDbTestData(prefix, List.of(executionId), List.of(datasetKey));
+        }
+    }
+
+    @Test
     void enforcesAndResetsForeverDbDailyRequestBudget() {
         jdbcTemplate.update("""
                 INSERT INTO foreverdb_request_budget (singleton_id, quota_date, request_count)

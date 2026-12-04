@@ -4,7 +4,6 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 
 import com.wowcompanion.shared.domain.ProviderSource;
@@ -16,22 +15,15 @@ public final class ForeverDbRightsPolicy {
             "GPL-3.0-ONLY",
             "GPL-3.0-OR-LATER",
             "MIT",
+            "CC-BY-4.0",
             "CC-BY-SA-4.0");
-    private static final Set<String> GPL3_LICENSES = Set.of(
-            "GPL-3.0", "GPL-3.0-ONLY", "GPL-3.0-OR-LATER");
-    private static final Map<String, Set<String>> SOURCE_LICENSES = Map.of(
-            "foreverdb", GPL3_LICENSES,
-            "cmangos", GPL3_LICENSES,
-            "questiedb", GPL3_LICENSES,
-            "droptablescontributors", REUSABLE_LICENSES,
-            "everloot", REUSABLE_LICENSES,
-            "allthethings", REUSABLE_LICENSES,
-            "shortestpathforever", REUSABLE_LICENSES);
-
     public Assessment assess(JsonNode record) {
         JsonNode sourcesNode = record == null ? null : record.get("sources");
-        if (sourcesNode == null || !sourcesNode.isArray() || sourcesNode.isEmpty()) {
-            return new Assessment(false, "SOURCE_EVIDENCE_MISSING", List.of());
+        if (sourcesNode == null || sourcesNode.isNull()) {
+            return new Assessment(true, null, List.of());
+        }
+        if (!sourcesNode.isArray()) {
+            return new Assessment(false, "SOURCE_EVIDENCE_INVALID", List.of());
         }
 
         List<ForeverDbSource> sources = new ArrayList<>();
@@ -54,7 +46,7 @@ public final class ForeverDbRightsPolicy {
 
     public static boolean reusableSources(List<ProviderSource> sources) {
         if (sources == null || sources.isEmpty()) {
-            return false;
+            return true;
         }
         for (ProviderSource source : sources) {
             if (source == null || blank(source.key()) || blank(source.licence())
@@ -63,12 +55,7 @@ public final class ForeverDbRightsPolicy {
                     || "vmangos".equals(normalizeSourceName(source.label()))) {
                 return false;
             }
-            // These categories are explicitly named in the private reuse assessment.
-            String category = sourceCategory(source.label());
-            String keyCategory = sourceKeyCategory(source.key());
-            Set<String> permittedLicenses = SOURCE_LICENSES.get(category);
-            if (permittedLicenses == null || keyCategory == null || !category.equals(keyCategory)
-                    || !permittedLicenses.contains(normalizeLicense(source.licence()))) {
+            if (!REUSABLE_LICENSES.contains(normalizeLicense(source.licence()))) {
                 return false;
             }
             try {
@@ -78,7 +65,7 @@ public final class ForeverDbRightsPolicy {
                         || uri.getHost() == null || uri.getUserInfo() != null) {
                     return false;
                 }
-                if ("foreverdb".equals(category)
+                if ("foreverdb".equals(normalizeSourceName(source.key()))
                         && !"foreverdb.net".equalsIgnoreCase(uri.getHost())) {
                     return false;
                 }
@@ -109,13 +96,6 @@ public final class ForeverDbRightsPolicy {
             return "cmangos";
         }
         return normalized;
-    }
-
-    private static String sourceKeyCategory(String key) {
-        String normalized = normalizeSourceName(key);
-        return "classic".equals(normalized) ? "cmangos" : SOURCE_LICENSES.containsKey(normalized)
-                ? normalized
-                : null;
     }
 
     private static String normalizeSourceName(String value) {
@@ -157,6 +137,9 @@ public final class ForeverDbRightsPolicy {
         }
         if ("CCBY-SA4.0".equals(normalized)) {
             return "CC-BY-SA-4.0";
+        }
+        if ("CCBY4.0".equals(normalized)) {
+            return "CC-BY-4.0";
         }
         return normalized;
     }

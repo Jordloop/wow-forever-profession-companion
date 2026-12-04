@@ -6,6 +6,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ForeverDbRightsPolicyTest {
@@ -13,10 +14,25 @@ class ForeverDbRightsPolicyTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
-    void acceptsExplicitlyLicensedForeverDbAndSourceContributions() throws Exception {
+    void acceptsMissingNullAndEmptySourcesWithoutInventingSourceMetadata() throws Exception {
+        var missing = policy.assess(objectMapper.readTree("{\"id\":9}"));
+        var nullSources = policy.assess(objectMapper.readTree("{\"id\":10,\"sources\":null}"));
+        var emptySources = policy.assess(objectMapper.readTree("{\"id\":11,\"sources\":[]}"));
+
+        assertTrue(missing.reusable());
+        assertTrue(nullSources.reusable());
+        assertTrue(emptySources.reusable());
+        assertNull(missing.exclusionReason());
+        assertTrue(missing.sources().isEmpty());
+        assertTrue(nullSources.sources().isEmpty());
+        assertTrue(emptySources.sources().isEmpty());
+    }
+
+    @Test
+    void acceptsDeclaredReusableLicensesWithoutAnApprovedSourceKeyList() throws Exception {
         var record = objectMapper.readTree("""
             {"sources":[
-              {"key":"foreverdb","licence":"GPL-3.0","label":"ForeverDB","url":"https://foreverdb.net"},
+              {"key":"community","licence":"CC BY 4.0","label":"Community data","url":"https://example.org"},
               {"key":"everloot","licence":"CC BY-SA 4.0","label":"Everloot","url":"https://example.org"}
             ]}
             """);
@@ -25,67 +41,25 @@ class ForeverDbRightsPolicyTest {
 
         assertTrue(result.reusable());
         assertEquals(2, result.sources().size());
+        assertEquals("CC BY 4.0", result.sources().getFirst().licence());
+        assertEquals("community", result.sources().getFirst().key());
     }
 
     @Test
-    void rejectsMissingOrUnresolvedSourceLicensingWithoutExposingRecordValues() throws Exception {
-        var missing = policy.assess(objectMapper.readTree("{\"id\":9}"));
+    void rejectsOutsideSourceWithUnresolvedLicense() throws Exception {
         var unresolved = policy.assess(objectMapper.readTree("""
             {"sources":[
               {"key":"client","licence":"unknown","label":"Client","url":"https://example.org"}
             ]}
             """));
 
-        assertFalse(missing.reusable());
-        assertEquals("SOURCE_EVIDENCE_MISSING", missing.exclusionReason());
         assertFalse(unresolved.reusable());
         assertEquals("SOURCE_LICENSE_UNRESOLVED", unresolved.exclusionReason());
         assertTrue(unresolved.sources().isEmpty());
     }
 
     @Test
-    void requiresAnApprovedSourceCategoryInAdditionToAnAllowedLicense() throws Exception {
-        var unrecognizedCategory = policy.assess(objectMapper.readTree("""
-            {"id":9,"name":"Uncleared","sources":[
-              {"key":"community","licence":"MIT","label":"Community","url":"https://example.org"}
-            ]}
-            """));
-        var mismatchedCategoryLicense = policy.assess(objectMapper.readTree("""
-            {"id":10,"name":"Uncleared","sources":[
-              {"key":"foreverdb","licence":"MIT","label":"ForeverDB","url":"https://foreverdb.net"}
-            ]}
-            """));
-        var mixedSources = policy.assess(objectMapper.readTree("""
-            {"sources":[
-              {"key":"foreverdb","licence":"GPL-3.0","label":"ForeverDB","url":"https://foreverdb.net"},
-              {"key":"unknown","licence":"MIT","label":"Unknown source","url":"https://example.org"}
-            ]}
-            """));
-        var sourceIdentityMismatch = policy.assess(objectMapper.readTree("""
-            {"sources":[
-              {"key":"cmangos","licence":"MIT","label":"Everloot","url":"https://example.org"}
-            ]}
-            """));
-        var unrecognizedSourceKey = policy.assess(objectMapper.readTree("""
-            {"sources":[
-              {"key":"unrecognized","licence":"MIT","label":"Everloot","url":"https://example.org"}
-            ]}
-            """));
-
-        assertFalse(unrecognizedCategory.reusable());
-        assertFalse(mismatchedCategoryLicense.reusable());
-        assertFalse(mixedSources.reusable());
-        assertFalse(sourceIdentityMismatch.reusable());
-        assertFalse(unrecognizedSourceKey.reusable());
-        assertEquals("SOURCE_LICENSE_UNRESOLVED", unrecognizedCategory.exclusionReason());
-        assertEquals("SOURCE_LICENSE_UNRESOLVED", mismatchedCategoryLicense.exclusionReason());
-        assertEquals("SOURCE_LICENSE_UNRESOLVED", mixedSources.exclusionReason());
-        assertEquals("SOURCE_LICENSE_UNRESOLVED", sourceIdentityMismatch.exclusionReason());
-        assertEquals("SOURCE_LICENSE_UNRESOLVED", unrecognizedSourceKey.exclusionReason());
-    }
-
-    @Test
-    void rejectsInvalidSourceMetadataAndComparisonOnlySource() throws Exception {
+    void rejectsMalformedSourceMetadataAndComparisonOnlySource() throws Exception {
         var invalid = policy.assess(objectMapper.readTree("""
             {"sources":[
               {"key":"licensed","licence":"MIT","label":"Licensed","url":"javascript:alert(1)"}
@@ -93,11 +67,21 @@ class ForeverDbRightsPolicyTest {
             """));
         var comparisonOnly = policy.assess(objectMapper.readTree("""
             {"sources":[
-              {"key":"vmangos","licence":"GPL-3.0","label":"Comparison","url":"https://example.org"}
+              {"key":"vmangos","licence":"GPL-2.0-or-later","label":"Comparison","url":"https://example.org"}
+            ]}
+            """));
+        var malformedSources = policy.assess(objectMapper.readTree("""
+            {"sources":{"key":"community","licence":"MIT"}}
+            """));
+        var mismatchedForeverDbUrl = policy.assess(objectMapper.readTree("""
+            {"sources":[
+              {"key":"foreverdb","licence":"GPL-3.0","label":"ForeverDB","url":"https://example.org"}
             ]}
             """));
 
         assertEquals("SOURCE_EVIDENCE_INVALID", invalid.exclusionReason());
+        assertEquals("SOURCE_EVIDENCE_INVALID", malformedSources.exclusionReason());
         assertEquals("SOURCE_LICENSE_UNRESOLVED", comparisonOnly.exclusionReason());
+        assertEquals("SOURCE_LICENSE_UNRESOLVED", mismatchedForeverDbUrl.exclusionReason());
     }
 }
