@@ -283,6 +283,27 @@ class DatabaseIntegrationTest {
     }
 
     @Test
+    @org.springframework.transaction.annotation.Transactional
+    void foreverDbCatalogPublicationHandlesFullCatalogInOneTransaction() {
+        int size = 24_000;
+        List<CatalogPublication.Item> items = java.util.stream.IntStream.range(0, size)
+                .mapToObj(index -> new CatalogPublication.Item(
+                        null, Long.toString(1_000_000_000L + index),
+                        "Synthetic Catalog Item " + index, null, "UNVERIFIED",
+                        "ForeverDB.net", false, List.of()))
+                .toList();
+
+        catalogService.publish(new CatalogPublication.Batch(
+                "FOREVERDB", null, Instant.parse("2026-01-01T12:00:00Z"), items));
+
+        assertEquals(size, jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM provider_mapping
+                WHERE provider = 'FOREVERDB'
+                  AND provider_item_id BETWEEN '1000000000' AND '1000023999'
+                """, Integer.class));
+    }
+
+    @Test
     void foreverDbPublicationPreservesIdentityOwnershipAndVendorSellSemantics() {
         Instant retrievedAt = Instant.parse("2026-01-01T12:00:00Z");
         java.time.OffsetDateTime observedAt =

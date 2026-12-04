@@ -92,6 +92,12 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
 
     @Override
     public void publish(CatalogPublication.Batch batch) {
+        if ("FOREVERDB".equals(batch.provider())) {
+            jdbc.queryForObject(
+                    "SELECT pg_advisory_xact_lock(hashtext(?))",
+                    Object.class,
+                    "FOREVERDB:CATALOG");
+        }
         for (CatalogPublication.Item item : batch.items()) {
             if ("FOREVERDB".equals(batch.provider())) {
                 publishForeverDbItem(batch, item);
@@ -255,10 +261,6 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
 
     private void publishForeverDbItem(
             CatalogPublication.Batch batch, CatalogPublication.Item item) {
-            jdbc.queryForObject(
-                    "SELECT pg_advisory_xact_lock(hashtext(?))",
-                    Object.class,
-                    batch.provider() + ":" + item.providerItemId());
             List<Long> mappedItemIds = jdbc.queryForList("""
                     SELECT item_id FROM provider_mapping
                     WHERE provider = ? AND provider_item_id = ?

@@ -194,6 +194,56 @@ class SyncExecutionWorkerTest {
     }
 
     @Test
+    void doesNotRefetchForeverDbAfterTransientPublicationFailure() {
+        SyncRepository repository = mock(SyncRepository.class);
+        SyncPublicationCoordinator publication = mock(SyncPublicationCoordinator.class);
+        MarketCurrentPublicationPort market = mock(MarketCurrentPublicationPort.class);
+        ProfessionReferencePublication reference = mock(ProfessionReferencePublication.class);
+        UUID executionId = UUID.randomUUID();
+        Execution execution = execution(
+                executionId, SyncWorkflow.CATALOG, "GLOBAL", NOW.plusSeconds(3600), "FOREVERDB");
+        when(repository.markRunning(executionId, NOW)).thenReturn(true);
+        when(repository.execution(executionId)).thenReturn(Optional.of(execution));
+        when(repository.nextAttemptNumber(executionId)).thenReturn(1);
+        doThrow(new DataAccessResourceFailureException("database temporarily unavailable"))
+                .when(publication).publishCatalog(any(), any(), any(), any());
+        SyncProvider provider = new SyncProvider() {
+            @Override
+            public String providerId() {
+                return "FOREVERDB";
+            }
+
+            @Override
+            public SyncWorkflow workflow() {
+                return SyncWorkflow.CATALOG;
+            }
+
+            @Override
+            public ProviderAvailability availability() {
+                return ProviderAvailability.READY;
+            }
+
+            @Override
+            public NormalizedBatch fetch(SyncRequest request, SyncProgress progress) {
+                return new NormalizedBatch.CatalogBatch(
+                        "FOREVERDB", "ForeverDB.net", null, NOW.minusSeconds(10),
+                        true, false, List.of(new CatalogPublication.Item(
+                                null, "100", "Synthetic Item", null,
+                                "UNVERIFIED", "ForeverDB.net", false, List.of())));
+            }
+        };
+        SyncExecutionWorker worker = worker(repository, provider, publication, market, reference);
+
+        worker.execute(executionId);
+
+        verify(repository).finishExecution(
+                executionId, SyncExecutionStatus.FAILED_PERMANENT, NOW,
+                "DATABASE_TEMPORARILY_UNAVAILABLE",
+                "Automatic retries are disabled for ForeverDB requests.");
+        verify(repository, never()).setRetryWait(eq(executionId), any(), any(), any(), any());
+    }
+
+    @Test
     void doesNotRetryPermanentDatabaseIntegrityFailures() {
         SyncRepository repository = mock(SyncRepository.class);
         SyncPublicationCoordinator publication = mock(SyncPublicationCoordinator.class);
@@ -273,12 +323,17 @@ class SyncExecutionWorkerTest {
 
     private static Execution execution(
             UUID id, SyncWorkflow workflow, String datasetKey, Instant deadline) {
+        return execution(id, workflow, datasetKey, deadline, "deterministic-test-provider");
+    }
+
+    private static Execution execution(
+            UUID id, SyncWorkflow workflow, String datasetKey, Instant deadline, String provider) {
         return new Execution(
                 id,
                 workflow,
                 datasetKey,
                 SyncTriggerType.MANUAL,
-                "deterministic-test-provider",
+                provider,
                 "correlation-id",
                 SyncExecutionStatus.RUNNING,
                 "FETCHING",
