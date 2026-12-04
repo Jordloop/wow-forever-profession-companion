@@ -1416,6 +1416,9 @@ class DatabaseIntegrationTest {
                     "The provider rate limit prevented synchronization.");
             assertEquals(SyncExecutionStatus.RETRY_WAIT,
                     syncRepository.execution(retryId).orElseThrow().status());
+            assertNull(syncRepository.workflowState(
+                    SyncWorkflow.CURRENT_MARKET, datasetKey + "-retry")
+                    .orElseThrow().publishedAt());
             assertEquals("CLEANUP_PENDING",
                     syncRepository.execution(retryId).orElseThrow().phase());
             assertTrue(syncRepository.queuedExecutions(retryAt, 10).stream()

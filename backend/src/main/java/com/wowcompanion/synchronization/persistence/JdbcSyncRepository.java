@@ -485,7 +485,7 @@ public class JdbcSyncRepository implements SyncRepository {
                 null,
                 null,
                 null,
-                nextAttemptAt,
+                null,
                 failureReason,
                 execution.previousFingerprint(),
                 false);
