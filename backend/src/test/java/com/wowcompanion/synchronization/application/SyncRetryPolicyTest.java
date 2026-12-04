@@ -48,6 +48,22 @@ class SyncRetryPolicyTest {
     }
 
     @Test
+    void doesNotRetryForeverDbRateLimits() {
+        SyncRetryPolicy.Decision decision = policy.decide(
+                new SyncProviderException(
+                        FailureClassification.RATE_LIMITED,
+                        "FOREVERDB_RATE_LIMITED",
+                        NOW.plusSeconds(60)),
+                1,
+                NOW,
+                DEADLINE);
+
+        assertFalse(decision.retry());
+        assertEquals(SyncExecutionStatus.DEFERRED_RATE_LIMIT, decision.terminalStatus());
+        assertEquals("FOREVERDB_RATE_LIMITED", decision.failureCode());
+    }
+
+    @Test
     void doesNotRetryPermanentOrUnauthorizedFailures() {
         SyncRetryPolicy.Decision permanent = policy.decide(
                 new SyncProviderException(FailureClassification.PERMANENT, "BAD_REQUEST", null),

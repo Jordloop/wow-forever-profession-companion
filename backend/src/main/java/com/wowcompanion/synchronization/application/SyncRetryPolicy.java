@@ -51,6 +51,12 @@ public class SyncRetryPolicy {
                     safeCode(exception.code()), safeReason(classification));
         }
 
+        if (classification == FailureClassification.RATE_LIMITED
+                && "FOREVERDB_RATE_LIMITED".equals(exception.code())) {
+            return terminal(SyncExecutionStatus.DEFERRED_RATE_LIMIT,
+                    safeCode(exception.code()), safeReason(classification));
+        }
+
         if (classification != FailureClassification.TRANSIENT
                 && classification != FailureClassification.RATE_LIMITED) {
             return terminal(SyncExecutionStatus.FAILED_PERMANENT,
