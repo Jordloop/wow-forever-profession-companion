@@ -46,6 +46,7 @@ class ForeverDbProfessionProviderTest {
     private final List<String> requestedPaths = new ArrayList<>();
     private final Map<String, Integer> failedStatuses = new ConcurrentHashMap<>();
     private boolean diagnosticFixture;
+    private boolean duplicateGatheringFixture;
 
     @BeforeEach
     void startServer() throws IOException {
@@ -58,7 +59,8 @@ class ForeverDbProfessionProviderTest {
             if (status != null) {
                 respond(exchange, status, "synthetic capability failure");
             } else {
-                respond(exchange, 200, diagnosticFixture ? diagnosticResponse(path) : response(path));
+                respond(exchange, 200, diagnosticFixture ? diagnosticResponse(path)
+                        : duplicateGatheringFixture ? duplicateGatheringResponse(path) : response(path));
             }
         });
         server.start();
@@ -285,6 +287,42 @@ class ForeverDbProfessionProviderTest {
         assertTrue(batch.completedScopes().contains("Herbalism:recipes"));
     }
 
+    @Test
+    void collapsesEquivalentGatheringEntriesAndExcludesConflictingItemThresholds() {
+        duplicateGatheringFixture = true;
+        CatalogLookup catalogLookup = mock(CatalogLookup.class);
+        when(catalogLookup.findByProviderItemIds(eq("FOREVERDB"), anySet()))
+                .thenReturn(Map.of(
+                        "1001", new CatalogLookup.Item(
+                                11L, 1001L, "Licensed Bar", "FOREVERDB",
+                                null, RETRIEVED_AT, null, "FOREVERDB", RETRIEVED_AT)));
+        Logger logger = (Logger) LoggerFactory.getLogger(ForeverDbProfessionProvider.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var request = new SyncRequest("GLOBAL", null, "execution", "correlation");
+            var batch = (NormalizedBatch.ProfessionReferenceBatch) provider(
+                    catalogLookup, Clock.fixed(RETRIEVED_AT, ZoneOffset.UTC))
+                    .fetch(request, (phase, current, total) -> {});
+            assertEquals(1, batch.records().stream()
+                    .filter(entry -> entry.subjectType().equals("gathering")).count());
+            assertTrue(batch.records().stream().noneMatch(entry -> entry.subjectKey().equals("1004")));
+            assertEquals(4, batch.coverage().excludedContractRecords());
+            String message = appender.list.getLast().getFormattedMessage();
+            assertTrue(message.contains("gathering_duplicate_equivalent=1"));
+            assertTrue(message.contains("gathering_conflicting_item_reference=2"));
+            new com.wowcompanion.synchronization.application.NormalizedBatchValidator(
+                    100_000, 33_554_432).validate(
+                            com.wowcompanion.synchronization.domain.SyncWorkflow.PROFESSION_REFERENCE,
+                            "FOREVERDB", request, batch, RETRIEVED_AT);
+            assertFalse(requestedPaths.contains("/api/v1/items/1004"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
     private ForeverDbProfessionProvider provider(CatalogLookup catalogLookup, Clock clock) {
         var properties = new ForeverDbProviderProperties("synthetic-key");
         URI baseUri = URI.create(
@@ -363,6 +401,20 @@ class ForeverDbProfessionProviderTest {
                 "{\"data\":{\"nodes\":[{\"name\":\"private-record-name\"}]},\"meta\":{}}";
             default -> response(path);
         };
+    }
+
+    private static String duplicateGatheringResponse(String path) {
+        if (path.equals("/api/v1/gathering/mining")) {
+            return """
+                {"data":{"nodes":[
+                  {"name":"Vein A","item":{"itemId":1002,"name":"Copper Ingredient"},"skill":5},
+                  {"name":"Vein B","item":{"itemId":1002,"name":"Copper Ingredient"},"skill":5},
+                  {"name":"Vein C","item":{"itemId":1004,"name":"Other Ingredient"},"skill":10},
+                  {"name":"Vein D","item":{"itemId":1004,"name":"Other Ingredient"},"skill":20}
+                ]},"meta":{}}
+                """;
+        }
+        return response(path);
     }
 
     private static String foreverSource() {

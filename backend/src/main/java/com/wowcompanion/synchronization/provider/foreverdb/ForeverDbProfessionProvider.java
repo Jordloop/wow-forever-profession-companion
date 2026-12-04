@@ -185,6 +185,8 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
             if (gatheringNodes != null) {
                 logRecordShape(profession, "gathering", arrayOrEmpty(gatheringNodes));
                 transportRecords += gatheringNodes.size();
+                Map<String, List<ProfessionReferencePublication.Entry>> gatheringByItem =
+                        new LinkedHashMap<>();
                 for (JsonNode node : gatheringNodes) {
                     ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(node);
                     if (!assessment.reusable()) {
@@ -198,13 +200,29 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                         excludedContractRecords++;
                         countExclusion(exclusionReasons, gatheringExclusionReason(node));
                     } else {
-                        references.add(normalized);
-                        relevantItemIds.add(normalized.subjectKey());
+                        gatheringByItem.computeIfAbsent(
+                                normalized.subjectKey(), ignored -> new ArrayList<>()).add(normalized);
+                    }
+                }
+                for (List<ProfessionReferencePublication.Entry> entries : gatheringByItem.values()) {
+                    if (entries.stream().distinct().count() > 1) {
+                        excludedContractRecords += entries.size();
+                        for (int i = 0; i < entries.size(); i++) {
+                            countExclusion(exclusionReasons, "gathering_conflicting_item_reference");
+                        }
+                    } else {
+                        ProfessionReferencePublication.Entry entry = entries.getFirst();
+                        references.add(entry);
+                        relevantItemIds.add(entry.subjectKey());
                         itemDependenciesByScope
                                 .computeIfAbsent(
                                         profession + ":gathering",
                                         ignored -> new LinkedHashSet<>())
-                                .add(normalized.subjectKey());
+                                .add(entry.subjectKey());
+                        excludedContractRecords += entries.size() - 1;
+                        for (int i = 1; i < entries.size(); i++) {
+                            countExclusion(exclusionReasons, "gathering_duplicate_equivalent");
+                        }
                     }
                 }
             }
