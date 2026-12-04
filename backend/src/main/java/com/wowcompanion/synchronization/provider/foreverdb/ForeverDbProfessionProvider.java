@@ -23,11 +23,14 @@ import com.wowcompanion.synchronization.domain.SyncWorkflow;
 import com.wowcompanion.synchronization.provider.SyncProvider;
 import com.wowcompanion.shared.domain.ProviderSource;
 import com.wowcompanion.shared.domain.SyncCoverage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 @Component
 public final class ForeverDbProfessionProvider implements SyncProvider {
+    private static final Logger LOGGER = LoggerFactory.getLogger(ForeverDbProfessionProvider.class);
     private static final int PAGE_SIZE = 100;
     private static final int MAXIMUM_DETAIL_REQUESTS = 500;
     private static final List<String> PROFESSIONS = List.of("Mining", "Herbalism");
@@ -77,6 +80,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
         Map<String, String> incompleteScopes = new LinkedHashMap<>();
         Map<String, Set<String>> itemDependenciesByScope = new LinkedHashMap<>();
         Map<String, String> detailFailures = new HashMap<>();
+        Map<String, Long> exclusionReasons = new LinkedHashMap<>();
         long transportRecords = 0;
         long rightsClearedRecords = 0;
         long excludedRightsRecords = 0;
@@ -116,6 +120,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                             normalizeRank(profession, rank, assessment.sources());
                     if (normalized == null) {
                         excludedContractRecords++;
+                        countExclusion(exclusionReasons, "invalid_rank");
                     } else {
                         references.add(normalized);
                     }
@@ -127,6 +132,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                     } else {
                         rightsClearedRecords++;
                         excludedContractRecords++;
+                        countExclusion(exclusionReasons, "unsupported_trainer");
                     }
                 }
                 for (JsonNode recipe : professionPages.recipes()) {
@@ -140,6 +146,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                             normalizeRecipe(profession, recipe, assessment.sources());
                     if (normalized == null) {
                         excludedContractRecords++;
+                        countExclusion(exclusionReasons, recipeExclusionReason(recipe));
                         continue;
                     }
                     recipes.add(normalized);
@@ -187,6 +194,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                             normalizeGathering(profession, node, assessment.sources());
                     if (normalized == null) {
                         excludedContractRecords++;
+                        countExclusion(exclusionReasons, gatheringExclusionReason(node));
                     } else {
                         references.add(normalized);
                         relevantItemIds.add(normalized.subjectKey());
@@ -200,6 +208,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
             }
         }
 
+        LOGGER.info("ForeverDB profession initial contract exclusions: {}", exclusionReasons);
         Map<String, CatalogLookup.Item> existingItems =
                 catalogLookup.findByProviderItemIds(providerId(), relevantItemIds);
         Set<String> detailIds = relevantItemIds.stream()
@@ -244,6 +253,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                     ForeverDbCatalogProvider.normalizeItem(response.data(), assessment.sources());
             if (item == null || !item.providerItemId().equals(itemId)) {
                 excludedContractRecords++;
+                countExclusion(exclusionReasons, "invalid_item_detail");
                 detailFailures.put(itemId, "FOREVERDB_ITEM_CONTRACT_INVALID");
                 continue;
             }
@@ -280,6 +290,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                 usableRecipes.add(recipe);
             } else {
                 excludedContractRecords++;
+                countExclusion(exclusionReasons, "incomplete_scope");
             }
         }
         List<ProfessionReferencePublication.Entry> usableReferences = new ArrayList<>();
@@ -290,9 +301,11 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                 usableReferences.add(reference);
             } else {
                 excludedContractRecords++;
+                countExclusion(exclusionReasons, "incomplete_scope");
             }
         }
 
+        LOGGER.info("ForeverDB profession contract exclusions: {}", exclusionReasons);
         if (completedScopes.isEmpty()) {
             if (firstCapabilityFailure != null) {
                 throw firstCapabilityFailure;
@@ -431,6 +444,9 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                 ? categoryNode.stringValue()
                 : string(categoryNode, "name");
         String categoryParent = string(categoryNode, "parent");
+        if (categoryParent == null && categoryNode != null) {
+            categoryParent = string(categoryNode.get("parent"), "name");
+        }
         if (recipeId == null || name == null || output == null || materials == null) {
             return null;
         }
@@ -454,6 +470,35 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                 "ForeverDB.net",
                 providerSources(sources),
                 materials);
+    }
+
+    private static String recipeExclusionReason(JsonNode recipe) {
+        if (numericId(recipe.get("id")) == null && numericId(recipe.get("recipeId")) == null) {
+            return "recipe_missing_identity";
+        }
+        if (string(recipe, "name") == null) {
+            return "recipe_missing_name";
+        }
+        if (normalizeOutput(recipe.get("makes")) == null) {
+            return "recipe_invalid_output";
+        }
+        return "recipe_invalid_reagents";
+    }
+
+    private static String gatheringExclusionReason(JsonNode node) {
+        String itemId = numericId(node.get("itemId"));
+        JsonNode item = node.get("item");
+        if (itemId == null && (item == null || numericId(item.get("id")) == null)) {
+            return "gathering_missing_item_identity";
+        }
+        if (string(node, "itemName", "name") == null && string(item, "name") == null) {
+            return "gathering_missing_name";
+        }
+        return "gathering_invalid_skill";
+    }
+
+    private static void countExclusion(Map<String, Long> reasons, String reason) {
+        reasons.merge(reason, 1L, Long::sum);
     }
 
     private static ProfessionReferencePublication.Entry normalizeGathering(

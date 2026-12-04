@@ -15,6 +15,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.wowcompanion.catalog.application.CatalogLookup;
@@ -23,6 +26,7 @@ import com.wowcompanion.synchronization.provider.SyncProvider.SyncRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -41,6 +45,7 @@ class ForeverDbProfessionProviderTest {
     private HttpServer server;
     private final List<String> requestedPaths = new ArrayList<>();
     private final Map<String, Integer> failedStatuses = new ConcurrentHashMap<>();
+    private boolean diagnosticFixture;
 
     @BeforeEach
     void startServer() throws IOException {
@@ -53,7 +58,7 @@ class ForeverDbProfessionProviderTest {
             if (status != null) {
                 respond(exchange, status, "synthetic capability failure");
             } else {
-                respond(exchange, 200, response(path));
+                respond(exchange, 200, diagnosticFixture ? diagnosticResponse(path) : response(path));
             }
         });
         server.start();
@@ -96,6 +101,7 @@ class ForeverDbProfessionProviderTest {
                 .findFirst()
                 .orElseThrow();
         assertEquals("7001", recipe.providerRecipeId());
+        assertEquals("Smelting", recipe.categoryParent());
         assertEquals(20, recipe.learnedSkill());
         assertEquals(25, recipe.skillOrange());
         assertEquals(35, recipe.skillYellow());
@@ -216,6 +222,34 @@ class ForeverDbProfessionProviderTest {
     }
 
     @Test
+    void reportsDistinctSanitizedContractExclusionReasons() {
+        diagnosticFixture = true;
+        CatalogLookup catalogLookup = mock(CatalogLookup.class);
+        when(catalogLookup.findByProviderItemIds(eq("FOREVERDB"), anySet()))
+                .thenReturn(Map.of());
+        Logger logger = (Logger) LoggerFactory.getLogger(ForeverDbProfessionProvider.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            NormalizedBatch.ProfessionReferenceBatch batch =
+                    (NormalizedBatch.ProfessionReferenceBatch) provider(
+                            catalogLookup, Clock.fixed(RETRIEVED_AT, ZoneOffset.UTC)).fetch(
+                            new SyncRequest("GLOBAL", null, "execution", "correlation"),
+                            (phase, current, total) -> {});
+            assertEquals(3, batch.coverage().excludedContractRecords());
+            String message = appender.list.getLast().getFormattedMessage();
+            assertTrue(message.contains("unsupported_trainer=1"));
+            assertTrue(message.contains("recipe_missing_identity=1"));
+            assertTrue(message.contains("gathering_missing_item_identity=1"));
+            assertFalse(message.contains("private-record-name"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
     void preservesScopesThatDependOnAnUnavailableCatalogIdentity() {
         failedStatuses.put("/api/v1/items/1002", 404);
         CatalogLookup catalogLookup = mock(CatalogLookup.class);
@@ -266,6 +300,7 @@ class ForeverDbProfessionProviderTest {
                   "trainers":[],
                   "recipes":[
                     {"id":7001,"name":"Licensed Smelt",
+                     "category":{"name":"Bars","parent":{"name":"Smelting"}},
                      "skill":{"orange":25,"yellow":35,"green":45,"grey":55},
                      "learnedSkill":20,"makes":{"itemId":1001,"count":1},
                      "reagents":[{"itemId":1002,"quantity":2}],
@@ -305,6 +340,19 @@ class ForeverDbProfessionProviderTest {
                  "seenInForever":true},"meta":{}}
                 """;
             default -> throw new IllegalArgumentException("Unexpected test request: " + path);
+        };
+    }
+
+    private static String diagnosticResponse(String path) {
+        return switch (path) {
+            case "/api/v1/professions/mining" -> """
+                {"data":{"ranks":[],"trainers":[{"name":"private-record-name","npcId":12}],
+                "recipes":[{"name":"private-record-name","makes":{"itemId":1001,"count":1},
+                "reagents":[]}]},"meta":{"total":1,"offset":0,"limit":100,"next":null}}
+                """;
+            case "/api/v1/gathering/mining" ->
+                "{\"data\":{\"nodes\":[{\"name\":\"private-record-name\"}]},\"meta\":{}}";
+            default -> response(path);
         };
     }
 

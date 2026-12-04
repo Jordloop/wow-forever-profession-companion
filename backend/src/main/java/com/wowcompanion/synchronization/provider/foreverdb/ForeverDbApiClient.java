@@ -21,12 +21,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import com.wowcompanion.synchronization.domain.FailureClassification;
 import com.wowcompanion.synchronization.domain.SyncProviderException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 public final class ForeverDbApiClient {
-    static final URI API_BASE_URI = URI.create("https://foreverdb.net/api/v1");
+    private static final Logger LOGGER = LoggerFactory.getLogger(ForeverDbApiClient.class);
+    static final URI API_BASE_URI = URI.create("https://api.foreverdb.net/api/v1");
     static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
     static final Duration MINIMUM_REQUEST_INTERVAL = Duration.ofSeconds(3);
     static final int MAXIMUM_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -114,6 +117,12 @@ public final class ForeverDbApiClient {
                     request, HttpResponse.BodyHandlers.ofInputStream());
             try (java.io.InputStream body = response.body()) {
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    if (response.statusCode() >= 500 && "/items".equals(path)) {
+                        String offset = query.get("offset");
+                        LOGGER.warn("ForeverDB catalog HTTP failure: endpoint=/api/v1/items offset={} status={}",
+                                offset != null && offset.matches("[0-9]{1,6}") ? offset : "unknown",
+                                response.statusCode());
+                    }
                     throw httpFailure(response.statusCode(),
                             response.headers().firstValue("Retry-After"));
                 }

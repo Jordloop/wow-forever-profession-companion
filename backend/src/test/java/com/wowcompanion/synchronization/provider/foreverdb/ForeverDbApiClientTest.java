@@ -17,12 +17,16 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.sun.net.httpserver.HttpServer;
 import com.wowcompanion.synchronization.domain.FailureClassification;
 import com.wowcompanion.synchronization.domain.SyncProviderException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -73,6 +77,8 @@ class ForeverDbApiClientTest {
             exchange.getResponseHeaders().add("Location", "/api/v1/meta");
             respond(exchange, 302, "synthetic-redirect-body");
         });
+        server.createContext("/api/v1/items", exchange ->
+                respond(exchange, 503, "synthetic-secret-error-body"));
         server.createContext("/api/v1/serial", exchange -> {
             int active = activeSerialRequests.incrementAndGet();
             maximumActiveSerialRequests.accumulateAndGet(active, Math::max);
@@ -113,6 +119,8 @@ class ForeverDbApiClientTest {
 
     @Test
     void sendsOnlyTheConfiguredCredentialAndIdentifyingUserAgentToTheDocumentedOrigin() {
+        assertEquals(URI.create("https://api.foreverdb.net/api/v1"),
+                ForeverDbApiClient.API_BASE_URI);
         ForeverDbApiClient client = client("synthetic-key");
 
         var response = client.get("/meta", Map.of());
@@ -182,6 +190,33 @@ class ForeverDbApiClientTest {
         } finally {
             releaseFirstResponse.countDown();
             callers.shutdownNow();
+        }
+    }
+
+    @Test
+    void logsOnlySafeCatalogFailureDetails() {
+        Logger logger = (Logger) LoggerFactory.getLogger(ForeverDbApiClient.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            SyncProviderException failure = assertThrows(SyncProviderException.class,
+                    () -> client("synthetic-key").get("/items",
+                            Map.of("offset", "700", "q", "private-query")));
+            assertEquals("FOREVERDB_TEMPORARILY_UNAVAILABLE", failure.code());
+            String message = appender.list.getFirst().getFormattedMessage();
+            assertTrue(message.contains("endpoint=/api/v1/items offset=700 status=503"));
+            assertFalse(message.contains("synthetic"));
+            assertFalse(message.contains("private-query"));
+            assertThrows(SyncProviderException.class,
+                    () -> client("synthetic-key").get("/items",
+                            Map.of("offset", "private-offset")));
+            String invalidOffsetMessage = appender.list.getLast().getFormattedMessage();
+            assertTrue(invalidOffsetMessage.contains("offset=unknown status=503"));
+            assertFalse(invalidOffsetMessage.contains("private-offset"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
         }
     }
 
