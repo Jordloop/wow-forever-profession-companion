@@ -430,9 +430,16 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
         if (recipeId == null) {
             recipeId = numericId(recipe.get("recipeId"));
         }
+        if (recipeId == null) {
+            String spellId = numericId(recipe.get("spellId"));
+            recipeId = spellId == null ? null : "spell-" + spellId;
+        }
         String name = string(recipe, "name");
         JsonNode skill = recipe.get("skill");
         Integer learnedSkill = integer(recipe, "learnedSkill");
+        if (learnedSkill == null && recipe.path("learnedFrom").path("sources").isObject()) {
+            learnedSkill = integer(recipe.path("learnedFrom").path("sources"), "learnAtSkill");
+        }
         Integer orange = integer(skill, "orange");
         Integer yellow = integer(skill, "yellow");
         Integer green = integer(skill, "green");
@@ -475,7 +482,8 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
     }
 
     private static String recipeExclusionReason(JsonNode recipe) {
-        if (numericId(recipe.get("id")) == null && numericId(recipe.get("recipeId")) == null) {
+        if (numericId(recipe.get("id")) == null && numericId(recipe.get("recipeId")) == null
+                && numericId(recipe.get("spellId")) == null) {
             return "recipe_missing_identity";
         }
         if (string(recipe, "name") == null) {
@@ -490,7 +498,8 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
     private static String gatheringExclusionReason(JsonNode node) {
         String itemId = numericId(node.get("itemId"));
         JsonNode item = node.get("item");
-        if (itemId == null && (item == null || numericId(item.get("id")) == null)) {
+        if (itemId == null && (item == null || numericId(item.get("id")) == null
+                && numericId(item.get("itemId")) == null)) {
             return "gathering_missing_item_identity";
         }
         if (string(node, "itemName", "name") == null && string(item, "name") == null) {
@@ -543,10 +552,16 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
         if (itemId == null) {
             JsonNode item = node.get("item");
             itemId = item == null ? null : numericId(item.get("id"));
+            if (itemId == null && item != null) {
+                itemId = numericId(item.get("itemId"));
+            }
         }
-        String name = string(node, "itemName", "name");
+        String name = string(node, "itemName");
         if (name == null && node.get("item") != null) {
             name = string(node.get("item"), "name");
+        }
+        if (name == null) {
+            name = string(node, "name");
         }
         Integer skill = integer(node, "minimumSkill", "skillRequired", "skill");
         if (itemId == null || name == null || skill != null && skill < 0) {

@@ -97,10 +97,10 @@ class ForeverDbProfessionProviderTest {
 
         assertEquals(2, batch.recipes().size());
         var recipe = batch.recipes().stream()
-                .filter(value -> value.providerRecipeId().equals("7001"))
+                .filter(value -> value.providerRecipeId().equals("spell-7001"))
                 .findFirst()
                 .orElseThrow();
-        assertEquals("7001", recipe.providerRecipeId());
+        assertEquals("spell-7001", recipe.providerRecipeId());
         assertEquals("Smelting", recipe.categoryParent());
         assertEquals(20, recipe.learnedSkill());
         assertEquals(25, recipe.skillOrange());
@@ -133,7 +133,8 @@ class ForeverDbProfessionProviderTest {
                 .findFirst()
                 .orElseThrow();
         assertEquals("1002", gathering.subjectKey());
-        assertNull(gathering.minimumSkill());
+        assertEquals(5, gathering.minimumSkill());
+        assertEquals("Copper Ingredient", gathering.displayName());
         assertEquals("FOREVER_VERIFIED", gathering.verificationStatus());
         assertEquals("UNKNOWN", gathering.eligibilityStatus());
         assertEquals(1, batch.relatedCatalogItems().size());
@@ -306,12 +307,12 @@ class ForeverDbProfessionProviderTest {
                     "seenInForever":true}],
                   "trainers":[],
                   "recipes":[
-                    {"id":7001,"name":"Licensed Smelt",
+                    {"spellId":7001,"name":"Licensed Smelt",
                      "category":{"name":"Bars","parent":{"name":"Smelting"}},
                      "skill":{"orange":25,"yellow":35,"green":45,"grey":55},
-                     "learnedSkill":20,"makes":{"itemId":1001,"count":1},
-                     "reagents":[{"itemId":1002,"quantity":2}],
-                     "learnedFrom":{"sources":{"trainers":[{"id":1}]}},
+                     "makes":{"itemId":1001,"count":1},
+                     "reagents":[{"itemId":1002,"count":2}],
+                     "learnedFrom":{"sources":{"learnAtSkill":20,"trainers":[{"id":1}]}},
                      "seenInForever":true,"sources":[FOREVER_SOURCE]},
                     {"id":7002,"name":"Unresolved Smelt",
                      "skill":{"orange":30},"makes":{"itemId":1003,"count":1},
@@ -334,7 +335,8 @@ class ForeverDbProfessionProviderTest {
                 """;
             case "/api/v1/gathering/mining" -> """
                 {"data":{"nodes":[
-                  {"itemId":1002,"itemName":"Copper Ingredient","seenInForever":true},
+                  {"name":"Copper Vein","item":{"itemId":1002,"name":"Copper Ingredient"},
+                   "skill":5,"seenInForever":true},
                   {"itemId":1003,"itemName":"Unresolved Ingredient","minimumSkill":10,
                    "sources":[UNRESOLVED_SOURCE]}
                 ],"zones":[],"bestZones":[]},"meta":{}}
