@@ -21,6 +21,8 @@ import com.wowcompanion.synchronization.domain.SyncWorkflow;
 import com.wowcompanion.synchronization.persistence.SyncRepository;
 import com.wowcompanion.synchronization.persistence.SyncRepository.Execution;
 import com.wowcompanion.synchronization.persistence.SyncRepository.WorkflowState;
+import com.wowcompanion.synchronization.domain.ProviderAvailability;
+import com.wowcompanion.synchronization.provider.SyncProvider;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -36,6 +38,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import org.mockito.ArgumentCaptor;
+import java.util.concurrent.atomic.AtomicInteger;
 
 class SyncExecutionWorkerTest {
     private static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
@@ -69,6 +72,57 @@ class SyncExecutionWorkerTest {
                 eq(executionId), eq(NOW), nextAttempt.capture(), eq("HTTP_429"), any());
         assertFalse(nextAttempt.getValue().isBefore(retryAfter));
         verify(publication, never()).publishCatalog(any(), any(), any(), any());
+    }
+
+    @Test
+    void doesNotScheduleRetryForForeverDbTransportFailure() {
+        SyncRepository repository = mock(SyncRepository.class);
+        SyncPublicationCoordinator publication = mock(SyncPublicationCoordinator.class);
+        MarketCurrentPublicationPort market = mock(MarketCurrentPublicationPort.class);
+        ProfessionReferencePublication reference = mock(ProfessionReferencePublication.class);
+        UUID executionId = UUID.randomUUID();
+        Execution execution = execution(
+                executionId, SyncWorkflow.CATALOG, "GLOBAL", NOW.plusSeconds(3600));
+        when(repository.markRunning(executionId, NOW)).thenReturn(true);
+        when(repository.execution(executionId)).thenReturn(Optional.of(execution));
+        when(repository.nextAttemptNumber(executionId)).thenReturn(1);
+        AtomicInteger fetchCount = new AtomicInteger();
+        SyncProvider provider = new SyncProvider() {
+            @Override
+            public String providerId() {
+                return "FOREVERDB";
+            }
+
+            @Override
+            public SyncWorkflow workflow() {
+                return SyncWorkflow.CATALOG;
+            }
+
+            @Override
+            public ProviderAvailability availability() {
+                return ProviderAvailability.READY;
+            }
+
+            @Override
+            public NormalizedBatch fetch(SyncRequest request, SyncProgress progress) {
+                fetchCount.incrementAndGet();
+                throw new SyncProviderException(
+                        FailureClassification.TRANSIENT, "FOREVERDB_TRANSPORT_FAILED", null);
+            }
+        };
+        SyncExecutionWorker worker = worker(repository, provider, publication, market, reference);
+
+        worker.execute(executionId);
+
+        assertTrue(fetchCount.get() == 1);
+        verify(repository).finishExecution(
+                executionId,
+                SyncExecutionStatus.FAILED_PERMANENT,
+                NOW,
+                "FOREVERDB_TRANSPORT_FAILED",
+                "Automatic retries are disabled for ForeverDB requests.");
+        verify(repository, never()).setRetryWait(
+                eq(executionId), any(), any(), any(), any());
     }
 
     @Test
@@ -171,7 +225,7 @@ class SyncExecutionWorkerTest {
 
     private static SyncExecutionWorker worker(
             SyncRepository repository,
-            DeterministicSyncProvider provider,
+            SyncProvider provider,
             SyncPublicationCoordinator publication,
             MarketCurrentPublicationPort market,
             ProfessionReferencePublication reference) {

@@ -91,7 +91,7 @@ public final class ForeverDbApiClient {
         this.requestBudget = requestBudget;
     }
 
-    public ApiResponse get(String path, Map<String, String> query) {
+    public synchronized ApiResponse get(String path, Map<String, String> query) {
         if (!properties.isConfigured()) {
             throw failure(FailureClassification.UNAUTHORIZED, "FOREVERDB_NOT_CONFIGURED");
         }

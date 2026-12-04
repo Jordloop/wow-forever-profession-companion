@@ -64,7 +64,25 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
       (startedAt) => performance.now() - startedAt,
       editStartedAt,
     );
+    const inventoryRequestTiming = await page.evaluate((startedAt) => {
+      const request = performance
+        .getEntriesByType('resource')
+        .filter(
+          (entry): entry is PerformanceResourceTiming =>
+            entry.startTime >= startedAt &&
+            entry.name.includes('/api/v1/characters/') &&
+            entry.name.includes('/inventory/'),
+        )
+        .at(-1);
+      return request
+        ? {
+            requestToFirstByteMs: request.responseStart - request.requestStart,
+            requestToCompleteMs: request.responseEnd - request.requestStart,
+          }
+        : null;
+    }, editStartedAt);
     console.info(`[BA-R006] inventory edit and save: ${inventoryEditMs.toFixed(1)} ms`);
+    console.info(`[BA-R006] inventory save request: ${JSON.stringify(inventoryRequestTiming)}`);
     expect(inventoryEditMs).toBeLessThan(200);
 
     await expect(page.getByRole('button', { name: 'Edit Copper Ore quantity' })).toBeFocused();

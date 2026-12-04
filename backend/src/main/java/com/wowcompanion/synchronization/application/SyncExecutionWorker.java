@@ -278,6 +278,13 @@ public class SyncExecutionWorker {
             publication.publishCatalog(execution.id(), catalog, fingerprint, nextEligibleAt);
             return true;
         } else if (batch instanceof NormalizedBatch.ProfessionReferenceBatch reference) {
+            if (!reference.incompleteScopes().isEmpty()) {
+                LOGGER.warn(
+                        "Synchronization execution {} ({}) is publishing completed profession scopes while preserving incomplete scopes {}.",
+                        execution.id(),
+                        execution.correlationId(),
+                        reference.incompleteScopes());
+            }
             stageProfessionReference(execution, reference);
             publication.publishProfessionReference(
                     execution.id(), reference, fingerprint, nextEligibleAt);

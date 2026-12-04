@@ -35,8 +35,13 @@ class ForeverDbCatalogProviderTest {
         server = HttpServer.create(
                 new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         server.createContext("/api/v1/items", exchange -> {
-            int offset = Integer.parseInt(
-                    exchange.getRequestURI().getQuery().replaceAll(".*offset=", ""));
+            int offset = java.util.Arrays.stream(
+                            exchange.getRequestURI().getQuery().split("&"))
+                    .filter(parameter -> parameter.startsWith("offset="))
+                    .map(parameter -> parameter.substring("offset=".length()))
+                    .mapToInt(Integer::parseInt)
+                    .findFirst()
+                    .orElseThrow();
             pageRequests.incrementAndGet();
             String body = offset == 0 ? """
                 {"data":[
@@ -44,13 +49,13 @@ class ForeverDbCatalogProviderTest {
                     {"key":"foreverdb","licence":"GPL-3.0","label":"ForeverDB","url":"https://foreverdb.net"}
                   ]},
                   {"id":1002,"name":"Explicit Null","sellPrice":null,"sources":[
-                    {"key":"community","licence":"MIT","label":"Community","url":"https://example.org"}
+                    {"key":"everloot","licence":"MIT","label":"Everloot","url":"https://example.org"}
                   ]}
                 ],"meta":{"total":4,"offset":0,"limit":100,"next":2}}
                 """ : """
                 {"data":[
                   {"id":1003,"name":"Explicit Zero","sellPrice":0,"sources":[
-                    {"key":"classic","licence":"GPL-3.0","label":"Classic","url":"https://example.org"}
+                    {"key":"cmangos","licence":"GPL-3.0","label":"CMaNGOS classic-db","url":"https://example.org"}
                   ]},
                   {"id":1004,"name":"Unresolved","sellPrice":5,"sources":[
                     {"key":"client","licence":"unknown","label":"Client","url":"https://example.org"}

@@ -64,6 +64,33 @@ class SyncRetryPolicyTest {
     }
 
     @Test
+    void doesNotRetryForeverDbTransportOrTimeoutFailuresButRetainsOtherProviderRetries() {
+        for (String code : new String[] {
+                "FOREVERDB_TRANSPORT_FAILED",
+                "FOREVERDB_REQUEST_TIMEOUT",
+                "FOREVERDB_TEMPORARILY_UNAVAILABLE"}) {
+            SyncRetryPolicy.Decision foreverDb = policy.decide(
+                    new SyncProviderException(FailureClassification.TRANSIENT, code, null),
+                    1,
+                    NOW,
+                    DEADLINE);
+
+            assertFalse(foreverDb.retry(), code);
+            assertEquals(SyncExecutionStatus.FAILED_PERMANENT, foreverDb.terminalStatus(), code);
+            assertEquals("Automatic retries are disabled for ForeverDB requests.",
+                    foreverDb.safeFailureReason(), code);
+        }
+
+        SyncRetryPolicy.Decision otherProvider = policy.decide(
+                new SyncProviderException(FailureClassification.TRANSIENT, "BLIZZARD_TIMEOUT", null),
+                1,
+                NOW,
+                DEADLINE);
+
+        assertTrue(otherProvider.retry());
+    }
+
+    @Test
     void doesNotRetryPermanentOrUnauthorizedFailures() {
         SyncRetryPolicy.Decision permanent = policy.decide(
                 new SyncProviderException(FailureClassification.PERMANENT, "BAD_REQUEST", null),

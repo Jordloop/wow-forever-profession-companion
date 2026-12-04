@@ -57,6 +57,14 @@ public class SyncRetryPolicy {
                     safeCode(exception.code()), safeReason(classification));
         }
 
+        if (classification == FailureClassification.TRANSIENT
+                && exception.code() != null
+                && exception.code().startsWith("FOREVERDB_")) {
+            return terminal(SyncExecutionStatus.FAILED_PERMANENT,
+                    safeCode(exception.code()),
+                    "Automatic retries are disabled for ForeverDB requests.");
+        }
+
         if (classification != FailureClassification.TRANSIENT
                 && classification != FailureClassification.RATE_LIMITED) {
             return terminal(SyncExecutionStatus.FAILED_PERMANENT,

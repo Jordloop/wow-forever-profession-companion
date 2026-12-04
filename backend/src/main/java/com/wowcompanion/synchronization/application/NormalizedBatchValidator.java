@@ -20,6 +20,10 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class NormalizedBatchValidator {
+    private static final Set<String> FOREVERDB_REFERENCE_SCOPES = Set.of(
+            "Mining:training", "Mining:recipes", "Mining:gathering",
+            "Herbalism:training", "Herbalism:recipes", "Herbalism:gathering");
+
     private final int maximumRecords;
     private final long maximumEstimatedBytes;
 
@@ -50,7 +54,12 @@ public class NormalizedBatchValidator {
                 || batch.retrievedAt().isAfter(now)) {
             throw invalid("PROVIDER_BATCH_METADATA_INVALID");
         }
-        if (!batch.complete()) {
+        boolean partialForeverDbReference = batch
+                instanceof NormalizedBatch.ProfessionReferenceBatch reference
+                && "FOREVERDB".equals(reference.provider())
+                && !reference.completedScopes().isEmpty()
+                && !reference.incompleteScopes().isEmpty();
+        if (!batch.complete() && !partialForeverDbReference) {
             throw invalid("PROVIDER_DATASET_INCOMPLETE");
         }
         validateBatchBounds(batch);
@@ -233,7 +242,15 @@ public class NormalizedBatchValidator {
         if ("FOREVERDB".equals(reference.provider())
                 && (reference.completedScopes().isEmpty()
                         || reference.completedScopes().stream().anyMatch(scope ->
-                                !scope.matches("(Mining|Herbalism):(training|recipes|gathering)")))) {
+                                !FOREVERDB_REFERENCE_SCOPES.contains(scope))
+                        || reference.incompleteScopes().keySet().stream().anyMatch(scope ->
+                                !FOREVERDB_REFERENCE_SCOPES.contains(scope))
+                        || reference.incompleteScopes().values().stream().anyMatch(code ->
+                                !nonBlank(code) || !code.matches("[A-Z0-9_]{1,64}"))
+                        || reference.completedScopes().stream().anyMatch(
+                                reference.incompleteScopes()::containsKey)
+                        || !scopeOutcomes(reference).equals(FOREVERDB_REFERENCE_SCOPES)
+                        || reference.complete() != reference.incompleteScopes().isEmpty())) {
             throw invalid("PROFESSION_REFERENCE_SCOPE_INVALID");
         }
         Set<String> keys = new HashSet<>();
@@ -432,6 +449,13 @@ public class NormalizedBatchValidator {
 
     private static boolean nonBlank(String value) {
         return value != null && !value.isBlank();
+    }
+
+    private static Set<String> scopeOutcomes(
+            NormalizedBatch.ProfessionReferenceBatch reference) {
+        Set<String> scopes = new HashSet<>(reference.completedScopes());
+        scopes.addAll(reference.incompleteScopes().keySet());
+        return scopes;
     }
 
     private static boolean allowsUnknownObservationTime(SyncWorkflow workflow, String provider) {

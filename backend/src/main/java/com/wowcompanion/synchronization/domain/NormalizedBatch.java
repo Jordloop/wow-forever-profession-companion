@@ -65,6 +65,7 @@ public sealed interface NormalizedBatch permits
             List<CatalogPublication.Recipe> recipes,
             List<CatalogPublication.Item> relatedCatalogItems,
             java.util.Set<String> completedScopes,
+            java.util.Map<String, String> incompleteScopes,
             SyncCoverage coverage) implements NormalizedBatch {
         public ProfessionReferenceBatch(
                 String provider,
@@ -75,7 +76,7 @@ public sealed interface NormalizedBatch permits
                 boolean cached,
                 List<ProfessionReferencePublication.Entry> records) {
             this(provider, provenance, sourceObservedAt, retrievedAt, complete, cached,
-                    records, List.of(), List.of(), java.util.Set.of(),
+                    records, List.of(), List.of(), java.util.Set.of(), java.util.Map.of(),
                     SyncCoverage.unspecified(records.size()));
         }
 
@@ -89,7 +90,7 @@ public sealed interface NormalizedBatch permits
                 List<ProfessionReferencePublication.Entry> records,
                 SyncCoverage coverage) {
             this(provider, provenance, sourceObservedAt, retrievedAt, complete, cached,
-                    records, List.of(), List.of(), java.util.Set.of(), coverage);
+                    records, List.of(), List.of(), java.util.Set.of(), java.util.Map.of(), coverage);
         }
 
         public ProfessionReferenceBatch(
@@ -104,7 +105,25 @@ public sealed interface NormalizedBatch permits
                 List<CatalogPublication.Item> relatedCatalogItems,
                 SyncCoverage coverage) {
             this(provider, provenance, sourceObservedAt, retrievedAt, complete, cached,
-                    records, recipes, relatedCatalogItems, java.util.Set.of(), coverage);
+                    records, recipes, relatedCatalogItems, java.util.Set.of(),
+                    java.util.Map.of(), coverage);
+        }
+
+        public ProfessionReferenceBatch(
+                String provider,
+                String provenance,
+                Instant sourceObservedAt,
+                Instant retrievedAt,
+                boolean complete,
+                boolean cached,
+                List<ProfessionReferencePublication.Entry> records,
+                List<CatalogPublication.Recipe> recipes,
+                List<CatalogPublication.Item> relatedCatalogItems,
+                java.util.Set<String> completedScopes,
+                SyncCoverage coverage) {
+            this(provider, provenance, sourceObservedAt, retrievedAt, complete, cached,
+                    records, recipes, relatedCatalogItems, completedScopes,
+                    java.util.Map.of(), coverage);
         }
 
         public ProfessionReferenceBatch {
@@ -112,11 +131,18 @@ public sealed interface NormalizedBatch permits
             Objects.requireNonNull(recipes);
             Objects.requireNonNull(relatedCatalogItems);
             Objects.requireNonNull(completedScopes);
+            Objects.requireNonNull(incompleteScopes);
             Objects.requireNonNull(coverage);
             records = List.copyOf(records);
             recipes = List.copyOf(recipes);
             relatedCatalogItems = List.copyOf(relatedCatalogItems);
             completedScopes = java.util.Set.copyOf(completedScopes);
+            incompleteScopes = java.util.Map.copyOf(incompleteScopes);
+            if (complete != incompleteScopes.isEmpty()
+                    || !complete && completedScopes.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "Profession reference completeness must match its scope outcomes.");
+            }
         }
     }
 

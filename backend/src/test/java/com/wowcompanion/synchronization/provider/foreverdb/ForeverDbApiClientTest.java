@@ -10,6 +10,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpServer;
@@ -22,12 +27,19 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ForeverDbApiClientTest {
     private HttpServer server;
+    private ExecutorService serverExecutor;
     private final AtomicInteger hits = new AtomicInteger();
+    private final AtomicInteger activeSerialRequests = new AtomicInteger();
+    private final AtomicInteger maximumActiveSerialRequests = new AtomicInteger();
+    private final CountDownLatch firstResponseStarted = new CountDownLatch(1);
+    private final CountDownLatch releaseFirstResponse = new CountDownLatch(1);
+    private final CountDownLatch secondRequestStarted = new CountDownLatch(1);
     private String lastApiKey;
     private String lastUserAgent;
 
@@ -35,6 +47,8 @@ class ForeverDbApiClientTest {
     void startServer() throws IOException {
         server = HttpServer.create(
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        serverExecutor = Executors.newCachedThreadPool();
+        server.setExecutor(serverExecutor);
         server.createContext("/api/v1/meta", exchange -> {
             hits.incrementAndGet();
             lastApiKey = exchange.getRequestHeaders().getFirst("X-API-Key");
@@ -59,12 +73,42 @@ class ForeverDbApiClientTest {
             exchange.getResponseHeaders().add("Location", "/api/v1/meta");
             respond(exchange, 302, "synthetic-redirect-body");
         });
+        server.createContext("/api/v1/serial", exchange -> {
+            int active = activeSerialRequests.incrementAndGet();
+            maximumActiveSerialRequests.accumulateAndGet(active, Math::max);
+            try {
+                exchange.sendResponseHeaders(200, 0);
+                try (var body = exchange.getResponseBody()) {
+                    if ("order=first".equals(exchange.getRequestURI().getQuery())) {
+                        body.write("{\"data\":".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        body.flush();
+                        firstResponseStarted.countDown();
+                        if (!releaseFirstResponse.await(5, TimeUnit.SECONDS)) {
+                            throw new IOException("Timed out waiting to release the first response.");
+                        }
+                        body.write("{\"build\":\"first\"},\"meta\":{}}"
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    } else {
+                        secondRequestStarted.countDown();
+                        body.write("{\"data\":{\"build\":\"second\"},\"meta\":{}}"
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IOException("The synthetic response was interrupted.", exception);
+            } finally {
+                activeSerialRequests.decrementAndGet();
+            }
+        });
         server.start();
     }
 
     @AfterEach
     void stopServer() {
+        releaseFirstResponse.countDown();
         server.stop(0);
+        serverExecutor.shutdownNow();
     }
 
     @Test
@@ -115,6 +159,30 @@ class ForeverDbApiClientTest {
                 () -> client("synthetic-key").get("/redirect", Map.of()));
         assertEquals("FOREVERDB_REQUEST_REJECTED", redirect.code());
         assertEquals(3, hits.get());
+    }
+
+    @Test
+    void serializesConcurrentRequestsUntilEachResponseBodyIsConsumed() throws Exception {
+        ForeverDbApiClient client = client("synthetic-key");
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        try {
+            Future<ForeverDbApiClient.ApiResponse> first =
+                    callers.submit(() -> client.get("/serial", Map.of("order", "first")));
+            assertTrue(firstResponseStarted.await(2, TimeUnit.SECONDS));
+
+            Future<ForeverDbApiClient.ApiResponse> second =
+                    callers.submit(() -> client.get("/serial", Map.of("order", "second")));
+            assertFalse(secondRequestStarted.await(150, TimeUnit.MILLISECONDS));
+
+            releaseFirstResponse.countDown();
+            assertEquals("first", first.get(2, TimeUnit.SECONDS).data().get("build").stringValue());
+            assertEquals("second", second.get(2, TimeUnit.SECONDS).data().get("build").stringValue());
+            assertTrue(secondRequestStarted.await(2, TimeUnit.SECONDS));
+            assertEquals(1, maximumActiveSerialRequests.get());
+        } finally {
+            releaseFirstResponse.countDown();
+            callers.shutdownNow();
+        }
     }
 
     private ForeverDbApiClient client(String apiKey) {

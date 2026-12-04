@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -39,6 +40,7 @@ class ForeverDbProfessionProviderTest {
     private static final Instant RETRIEVED_AT = Instant.parse("2026-01-01T12:00:00Z");
     private HttpServer server;
     private final List<String> requestedPaths = new ArrayList<>();
+    private final Map<String, Integer> failedStatuses = new ConcurrentHashMap<>();
 
     @BeforeEach
     void startServer() throws IOException {
@@ -47,7 +49,12 @@ class ForeverDbProfessionProviderTest {
         server.createContext("/api/v1/", exchange -> {
             String path = exchange.getRequestURI().getPath();
             requestedPaths.add(path);
-            respond(exchange, response(path));
+            Integer status = failedStatuses.get(path);
+            if (status != null) {
+                respond(exchange, status, "synthetic capability failure");
+            } else {
+                respond(exchange, 200, response(path));
+            }
         });
         server.start();
     }
@@ -65,18 +72,8 @@ class ForeverDbProfessionProviderTest {
                         "1001", new CatalogLookup.Item(
                                 11L, 1001L, "Licensed Bar", "FOREVERDB",
                                 null, RETRIEVED_AT, null, "FOREVERDB", RETRIEVED_AT)));
-        var properties = new ForeverDbProviderProperties("synthetic-key");
-        URI baseUri = URI.create(
-                "http://127.0.0.1:" + server.getAddress().getPort() + "/api/v1");
-        HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(2))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
         Clock clock = Clock.fixed(RETRIEVED_AT, ZoneOffset.UTC);
-        var client = new ForeverDbApiClient(
-                properties, httpClient, new ObjectMapper(), clock, baseUri, Duration.ZERO);
-        var provider = new ForeverDbProfessionProvider(
-                properties, client, new ForeverDbRightsPolicy(), catalogLookup, clock);
+        var provider = provider(catalogLookup, clock);
 
         NormalizedBatch.ProfessionReferenceBatch batch =
                 (NormalizedBatch.ProfessionReferenceBatch) provider.fetch(
@@ -145,6 +142,106 @@ class ForeverDbProfessionProviderTest {
         assertFalse(requestedPaths.contains("/api/v1/items/1003"));
     }
 
+    @Test
+    void publishesOnlyIndependentlyCompleteScopesAfterCapabilityFailure() {
+        failedStatuses.put("/api/v1/professions/mining", 500);
+        CatalogLookup catalogLookup = mock(CatalogLookup.class);
+        when(catalogLookup.findByProviderItemIds(eq("FOREVERDB"), anySet()))
+                .thenReturn(Map.of());
+        Clock clock = Clock.fixed(RETRIEVED_AT, ZoneOffset.UTC);
+
+        NormalizedBatch.ProfessionReferenceBatch batch =
+                (NormalizedBatch.ProfessionReferenceBatch) provider(catalogLookup, clock).fetch(
+                        new SyncRequest("GLOBAL", null, "execution", "correlation"),
+                        (phase, current, total) -> {});
+
+        assertFalse(batch.complete());
+        assertEquals(Map.of(
+                "Mining:training", "FOREVERDB_TEMPORARILY_UNAVAILABLE",
+                "Mining:recipes", "FOREVERDB_TEMPORARILY_UNAVAILABLE"),
+                batch.incompleteScopes());
+        assertEquals(Set.of(
+                "Mining:gathering",
+                "Herbalism:training", "Herbalism:recipes", "Herbalism:gathering"),
+                batch.completedScopes());
+        assertTrue(batch.records().stream().allMatch(
+                entry -> entry.profession().equals("Mining")
+                        && entry.subjectType().equals("gathering")));
+        assertTrue(batch.recipes().isEmpty());
+
+        new com.wowcompanion.synchronization.application.NormalizedBatchValidator(
+                100_000, 33_554_432).validate(
+                        com.wowcompanion.synchronization.domain.SyncWorkflow.PROFESSION_REFERENCE,
+                        "FOREVERDB",
+                        new SyncRequest("GLOBAL", null, "execution", "correlation"),
+                        batch,
+                        RETRIEVED_AT);
+        assertEquals(List.of(
+                "/api/v1/professions/mining",
+                "/api/v1/gathering/mining",
+                "/api/v1/professions/herbalism",
+                "/api/v1/gathering/herbalism",
+                "/api/v1/items/1002"), requestedPaths);
+    }
+
+    @Test
+    void stopsAllCapabilityRequestsAfterGlobalRateLimit() {
+        failedStatuses.put("/api/v1/professions/mining", 429);
+        CatalogLookup catalogLookup = mock(CatalogLookup.class);
+        Clock clock = Clock.fixed(RETRIEVED_AT, ZoneOffset.UTC);
+
+        var exception = org.junit.jupiter.api.Assertions.assertThrows(
+                com.wowcompanion.synchronization.domain.SyncProviderException.class,
+                () -> provider(catalogLookup, clock).fetch(
+                        new SyncRequest("GLOBAL", null, "execution", "correlation"),
+                        (phase, current, total) -> {}));
+
+        assertEquals("FOREVERDB_RATE_LIMITED", exception.code());
+        assertEquals(List.of("/api/v1/professions/mining"), requestedPaths);
+    }
+
+    @Test
+    void preservesScopesThatDependOnAnUnavailableCatalogIdentity() {
+        failedStatuses.put("/api/v1/items/1002", 404);
+        CatalogLookup catalogLookup = mock(CatalogLookup.class);
+        when(catalogLookup.findByProviderItemIds(eq("FOREVERDB"), anySet()))
+                .thenReturn(Map.of(
+                        "1001", new CatalogLookup.Item(
+                                11L, 1001L, "Licensed Bar", "FOREVERDB",
+                                null, RETRIEVED_AT, null, "FOREVERDB", RETRIEVED_AT)));
+        Clock clock = Clock.fixed(RETRIEVED_AT, ZoneOffset.UTC);
+
+        NormalizedBatch.ProfessionReferenceBatch batch =
+                (NormalizedBatch.ProfessionReferenceBatch) provider(catalogLookup, clock).fetch(
+                        new SyncRequest("GLOBAL", null, "execution", "correlation"),
+                        (phase, current, total) -> {});
+
+        assertFalse(batch.complete());
+        assertEquals(Map.of(
+                "Mining:recipes", "FOREVERDB_RECORD_NOT_FOUND",
+                "Mining:gathering", "FOREVERDB_RECORD_NOT_FOUND"),
+                batch.incompleteScopes());
+        assertTrue(batch.recipes().isEmpty());
+        assertTrue(batch.records().stream().noneMatch(entry ->
+                entry.profession().equals("Mining") && entry.subjectType().equals("gathering")));
+        assertTrue(batch.completedScopes().contains("Mining:training"));
+        assertTrue(batch.completedScopes().contains("Herbalism:recipes"));
+    }
+
+    private ForeverDbProfessionProvider provider(CatalogLookup catalogLookup, Clock clock) {
+        var properties = new ForeverDbProviderProperties("synthetic-key");
+        URI baseUri = URI.create(
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/api/v1");
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(2))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        var client = new ForeverDbApiClient(
+                properties, httpClient, new ObjectMapper(), clock, baseUri, Duration.ZERO);
+        return new ForeverDbProfessionProvider(
+                properties, client, new ForeverDbRightsPolicy(), catalogLookup, clock);
+    }
+
     private static String response(String path) {
         return switch (path) {
             case "/api/v1/professions/mining" -> """
@@ -210,9 +307,9 @@ class ForeverDbProfessionProviderTest {
                 """.trim();
     }
 
-    private static void respond(HttpExchange exchange, String body) throws IOException {
+    private static void respond(HttpExchange exchange, int status, String body) throws IOException {
         byte[] content = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        exchange.sendResponseHeaders(200, content.length);
+        exchange.sendResponseHeaders(status, content.length);
         try (var output = exchange.getResponseBody()) {
             output.write(content);
         }

@@ -74,89 +74,128 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
         List<CatalogPublication.Recipe> recipes = new ArrayList<>();
         Set<String> relevantItemIds = new TreeSet<>(Comparator.comparingLong(Long::parseLong));
         Set<String> completedScopes = new LinkedHashSet<>();
+        Map<String, String> incompleteScopes = new LinkedHashMap<>();
+        Map<String, Set<String>> itemDependenciesByScope = new LinkedHashMap<>();
+        Map<String, String> detailFailures = new HashMap<>();
         long transportRecords = 0;
         long rightsClearedRecords = 0;
         long excludedRightsRecords = 0;
         long excludedContractRecords = 0;
         int completedEndpoints = 0;
+        SyncProviderException firstCapabilityFailure = null;
 
         for (String profession : PROFESSIONS) {
             String slug = profession.toLowerCase(java.util.Locale.ROOT);
-            ProfessionPages professionPages = fetchProfessionPages(slug, progress);
-            completedEndpoints++;
-            completedScopes.add(profession + ":training");
-            completedScopes.add(profession + ":recipes");
-
-            transportRecords += professionPages.ranks().size()
-                    + professionPages.trainers().size()
-                    + professionPages.recipes().size();
-            for (JsonNode rank : professionPages.ranks()) {
-                ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(rank);
-                if (!assessment.reusable()) {
-                    excludedRightsRecords++;
-                    continue;
+            ProfessionPages professionPages = null;
+            try {
+                professionPages = fetchProfessionPages(slug, progress);
+            } catch (SyncProviderException exception) {
+                if (isGlobalStop(exception)) {
+                    throw exception;
                 }
-                rightsClearedRecords++;
-                ProfessionReferencePublication.Entry normalized =
-                        normalizeRank(profession, rank, assessment.sources());
-                if (normalized == null) {
-                    excludedContractRecords++;
-                } else {
-                    references.add(normalized);
-                }
+                incompleteScopes.put(profession + ":training", safeFailureCode(exception));
+                incompleteScopes.put(profession + ":recipes", safeFailureCode(exception));
+                firstCapabilityFailure = firstCapabilityFailure == null
+                        ? exception : firstCapabilityFailure;
             }
-            for (JsonNode trainer : professionPages.trainers()) {
-                ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(trainer);
-                if (!assessment.reusable()) {
-                    excludedRightsRecords++;
-                } else {
+            completedEndpoints++;
+            if (professionPages != null) {
+                completedScopes.add(profession + ":training");
+                completedScopes.add(profession + ":recipes");
+                transportRecords += professionPages.ranks().size()
+                        + professionPages.trainers().size()
+                        + professionPages.recipes().size();
+                for (JsonNode rank : professionPages.ranks()) {
+                    ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(rank);
+                    if (!assessment.reusable()) {
+                        excludedRightsRecords++;
+                        continue;
+                    }
                     rightsClearedRecords++;
-                    excludedContractRecords++;
+                    ProfessionReferencePublication.Entry normalized =
+                            normalizeRank(profession, rank, assessment.sources());
+                    if (normalized == null) {
+                        excludedContractRecords++;
+                    } else {
+                        references.add(normalized);
+                    }
                 }
-            }
-            for (JsonNode recipe : professionPages.recipes()) {
-                ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(recipe);
-                if (!assessment.reusable()) {
-                    excludedRightsRecords++;
-                    continue;
+                for (JsonNode trainer : professionPages.trainers()) {
+                    ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(trainer);
+                    if (!assessment.reusable()) {
+                        excludedRightsRecords++;
+                    } else {
+                        rightsClearedRecords++;
+                        excludedContractRecords++;
+                    }
                 }
-                rightsClearedRecords++;
-                CatalogPublication.Recipe normalized =
-                        normalizeRecipe(profession, recipe, assessment.sources());
-                if (normalized == null) {
-                    excludedContractRecords++;
-                    continue;
+                for (JsonNode recipe : professionPages.recipes()) {
+                    ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(recipe);
+                    if (!assessment.reusable()) {
+                        excludedRightsRecords++;
+                        continue;
+                    }
+                    rightsClearedRecords++;
+                    CatalogPublication.Recipe normalized =
+                            normalizeRecipe(profession, recipe, assessment.sources());
+                    if (normalized == null) {
+                        excludedContractRecords++;
+                        continue;
+                    }
+                    recipes.add(normalized);
+                    relevantItemIds.add(normalized.outputProviderItemId());
+                    Set<String> dependencies = itemDependenciesByScope.computeIfAbsent(
+                            profession + ":recipes", ignored -> new LinkedHashSet<>());
+                    dependencies.add(normalized.outputProviderItemId());
+                    normalized.materials().stream()
+                            .map(CatalogPublication.RecipeMaterial::providerItemId)
+                            .forEach(dependencies::add);
+                    normalized.materials().stream()
+                            .map(CatalogPublication.RecipeMaterial::providerItemId)
+                            .forEach(relevantItemIds::add);
                 }
-                recipes.add(normalized);
-                relevantItemIds.add(normalized.outputProviderItemId());
-                normalized.materials().stream()
-                        .map(CatalogPublication.RecipeMaterial::providerItemId)
-                        .forEach(relevantItemIds::add);
             }
 
-            ForeverDbApiClient.ApiResponse gatheringResponse =
-                    client.get("/gathering/" + slug, Map.of());
-            completedEndpoints++;
-            completedScopes.add(profession + ":gathering");
-            JsonNode nodes = gatheringResponse.data().get("nodes");
-            if (nodes == null || !nodes.isArray()) {
-                throw invalid("FOREVERDB_GATHERING_RESPONSE_INVALID");
-            }
-            transportRecords += nodes.size();
-            for (JsonNode node : nodes) {
-                ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(node);
-                if (!assessment.reusable()) {
-                    excludedRightsRecords++;
-                    continue;
+            JsonNode gatheringNodes = null;
+            try {
+                ForeverDbApiClient.ApiResponse gatheringResponse =
+                        client.get("/gathering/" + slug, Map.of());
+                gatheringNodes = gatheringResponse.data().get("nodes");
+                if (gatheringNodes == null || !gatheringNodes.isArray()) {
+                    throw invalid("FOREVERDB_GATHERING_RESPONSE_INVALID");
                 }
-                rightsClearedRecords++;
-                ProfessionReferencePublication.Entry normalized =
-                        normalizeGathering(profession, node, assessment.sources());
-                if (normalized == null) {
-                    excludedContractRecords++;
-                } else {
-                    references.add(normalized);
-                    relevantItemIds.add(normalized.subjectKey());
+                completedScopes.add(profession + ":gathering");
+            } catch (SyncProviderException exception) {
+                if (isGlobalStop(exception)) {
+                    throw exception;
+                }
+                incompleteScopes.put(profession + ":gathering", safeFailureCode(exception));
+                firstCapabilityFailure = firstCapabilityFailure == null
+                        ? exception : firstCapabilityFailure;
+            }
+            completedEndpoints++;
+            if (gatheringNodes != null) {
+                transportRecords += gatheringNodes.size();
+                for (JsonNode node : gatheringNodes) {
+                    ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(node);
+                    if (!assessment.reusable()) {
+                        excludedRightsRecords++;
+                        continue;
+                    }
+                    rightsClearedRecords++;
+                    ProfessionReferencePublication.Entry normalized =
+                            normalizeGathering(profession, node, assessment.sources());
+                    if (normalized == null) {
+                        excludedContractRecords++;
+                    } else {
+                        references.add(normalized);
+                        relevantItemIds.add(normalized.subjectKey());
+                        itemDependenciesByScope
+                                .computeIfAbsent(
+                                        profession + ":gathering",
+                                        ignored -> new LinkedHashSet<>())
+                                .add(normalized.subjectKey());
+                    }
                 }
             }
         }
@@ -179,19 +218,25 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
         }
         Map<String, CatalogPublication.Item> relatedItems = new LinkedHashMap<>();
         for (String itemId : detailIds) {
-            ForeverDbApiClient.ApiResponse response;
+            ForeverDbApiClient.ApiResponse response = null;
             try {
                 response = client.get("/items/" + itemId, Map.of());
             } catch (SyncProviderException exception) {
-                if ("FOREVERDB_RECORD_NOT_FOUND".equals(exception.code())) {
-                    continue;
+                if (isGlobalStop(exception)) {
+                    throw exception;
                 }
-                throw exception;
+                detailFailures.put(itemId, safeFailureCode(exception));
+                firstCapabilityFailure = firstCapabilityFailure == null
+                        ? exception : firstCapabilityFailure;
+            }
+            if (response == null) {
+                continue;
             }
             transportRecords++;
             ForeverDbRightsPolicy.Assessment assessment = rightsPolicy.assess(response.data());
             if (!assessment.reusable()) {
                 excludedRightsRecords++;
+                detailFailures.put(itemId, "FOREVERDB_SOURCE_LICENSE_UNRESOLVED");
                 continue;
             }
             rightsClearedRecords++;
@@ -199,6 +244,7 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                     ForeverDbCatalogProvider.normalizeItem(response.data(), assessment.sources());
             if (item == null || !item.providerItemId().equals(itemId)) {
                 excludedContractRecords++;
+                detailFailures.put(itemId, "FOREVERDB_ITEM_CONTRACT_INVALID");
                 continue;
             }
             relatedItems.put(itemId, item);
@@ -206,12 +252,31 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
 
         Set<String> mappedItemIds = new HashSet<>(existingItems.keySet());
         mappedItemIds.addAll(relatedItems.keySet());
+        for (Map.Entry<String, Set<String>> dependency : itemDependenciesByScope.entrySet()) {
+            if (completedScopes.contains(dependency.getKey())) {
+                String missingId = dependency.getValue().stream()
+                        .filter(itemId -> !mappedItemIds.contains(itemId))
+                        .findFirst()
+                        .orElse(null);
+                if (missingId != null) {
+                    incompleteScopes.put(
+                            dependency.getKey(),
+                            detailFailures.getOrDefault(
+                                    missingId, "FOREVERDB_ITEM_MAPPING_UNRESOLVED"));
+                    completedScopes.remove(dependency.getKey());
+                    firstCapabilityFailure = firstCapabilityFailure == null
+                            ? new SyncProviderException(
+                                    FailureClassification.INVALID_DATA,
+                                    incompleteScopes.get(dependency.getKey()),
+                                    null)
+                            : firstCapabilityFailure;
+                }
+            }
+        }
+
         List<CatalogPublication.Recipe> usableRecipes = new ArrayList<>();
         for (CatalogPublication.Recipe recipe : recipes) {
-            boolean allItemsMapped = mappedItemIds.contains(recipe.outputProviderItemId())
-                    && recipe.materials().stream()
-                            .allMatch(material -> mappedItemIds.contains(material.providerItemId()));
-            if (allItemsMapped) {
+            if (completedScopes.contains(recipe.profession() + ":recipes")) {
                 usableRecipes.add(recipe);
             } else {
                 excludedContractRecords++;
@@ -219,12 +284,20 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
         }
         List<ProfessionReferencePublication.Entry> usableReferences = new ArrayList<>();
         for (ProfessionReferencePublication.Entry reference : references) {
-            if (!"gathering".equals(reference.subjectType())
-                    || mappedItemIds.contains(reference.subjectKey())) {
+            String scopeType = "training".equals(reference.subjectType())
+                    ? "training" : "gathering";
+            if (completedScopes.contains(reference.profession() + ":" + scopeType)) {
                 usableReferences.add(reference);
             } else {
                 excludedContractRecords++;
             }
+        }
+
+        if (completedScopes.isEmpty()) {
+            if (firstCapabilityFailure != null) {
+                throw firstCapabilityFailure;
+            }
+            throw invalid("FOREVERDB_NO_COMPLETE_REFERENCE_SCOPES");
         }
 
         long usableRecords = usableRecipes.size() + usableReferences.size() + relatedItems.size();
@@ -240,12 +313,13 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
                 "ForeverDB.net",
                 null,
                 clock.instant(),
-                true,
+                incompleteScopes.isEmpty(),
                 false,
                 usableReferences,
                 usableRecipes,
                 List.copyOf(relatedItems.values()),
                 completedScopes,
+                incompleteScopes,
                 coverage);
     }
 
@@ -554,6 +628,22 @@ public final class ForeverDbProfessionProvider implements SyncProvider {
             throw invalid("FOREVERDB_PROFESSION_PAGINATION_INVALID");
         }
         return value.longValue();
+    }
+
+    private static boolean isGlobalStop(SyncProviderException exception) {
+        String code = exception.code();
+        return exception.classification() == FailureClassification.UNAUTHORIZED
+                || exception.classification() == FailureClassification.RATE_LIMITED
+                || exception.classification() == FailureClassification.UNAVAILABLE
+                || code != null
+                        && (code.contains("SECURITY") || code.contains("TERMS"));
+    }
+
+    private static String safeFailureCode(SyncProviderException exception) {
+        String code = exception.code();
+        return code != null && code.matches("[A-Z0-9_]{1,64}")
+                ? code
+                : "FOREVERDB_CAPABILITY_FAILED";
     }
 
     private static SyncProviderException invalid(String code) {

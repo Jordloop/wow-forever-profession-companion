@@ -558,6 +558,103 @@ class DatabaseIntegrationTest {
         }
     }
 
+    @Test
+    void preservesPreviouslyPublishedScopesWhenIndependentReferenceScopeIsIncomplete() {
+        String prefix = testProviderPrefix();
+        String outputId = prefix + "1";
+        String materialId = prefix + "2";
+        String recipeId = prefix + "-recipe";
+        String rankKey = prefix + "-rank";
+        String replacementRankKey = prefix + "-herbalism-rank";
+        UUID baselineExecutionId = UUID.randomUUID();
+        UUID partialExecutionId = UUID.randomUUID();
+        String baselineDatasetKey = prefix + "-baseline";
+        String partialDatasetKey = prefix + "-partial";
+        Instant retrievedAt = Instant.parse("2026-01-01T12:00:00Z");
+        List<ProviderSource> sources = foreverDbTestSources();
+        List<CatalogPublication.Item> items =
+                foreverDbTestItems(outputId, materialId, sources);
+        List<ProfessionReferencePublication.Entry> baselineEntries =
+                foreverDbTestReferences(rankKey, materialId, sources);
+        List<ProfessionReferencePublication.Entry> partialEntries = List.of(
+                new ProfessionReferencePublication.Entry(
+                        "Herbalism", "training", replacementRankKey, "Replacement Herbalism Rank",
+                        1, 75, "FOREVER_VERIFIED", "ForeverDB.net", "", null, sources));
+
+        try {
+            catalogService.publish(new CatalogPublication.Batch(
+                    "FOREVERDB", null, retrievedAt, items));
+            catalogService.publishRecipes(
+                    "FOREVERDB", null, retrievedAt,
+                    List.of(foreverDbTestRecipe(recipeId, outputId, materialId, sources)),
+                    Set.of("Mining:recipes"));
+            createRunningExecution(
+                    baselineExecutionId, SyncWorkflow.PROFESSION_REFERENCE,
+                    baselineDatasetKey, retrievedAt);
+            referenceService.stage(
+                    baselineExecutionId, "FOREVERDB", null, retrievedAt, baselineEntries);
+            referenceService.publish(new ProfessionReferencePublication.Batch(
+                    baselineExecutionId,
+                    "FOREVERDB",
+                    null,
+                    retrievedAt,
+                    baselineEntries,
+                    Set.of("Mining:training", "Mining:gathering", "Mining:recipes")));
+
+            createRunningExecution(
+                    partialExecutionId, SyncWorkflow.PROFESSION_REFERENCE,
+                    partialDatasetKey, retrievedAt.plusSeconds(60));
+            var partialBatch = new NormalizedBatch.ProfessionReferenceBatch(
+                    "FOREVERDB",
+                    "ForeverDB.net",
+                    null,
+                    retrievedAt.plusSeconds(60),
+                    false,
+                    false,
+                    partialEntries,
+                    List.of(),
+                    List.of(),
+                    Set.of("Herbalism:training"),
+                    Set.of(
+                            "Mining:training", "Mining:recipes", "Mining:gathering",
+                            "Herbalism:recipes", "Herbalism:gathering").stream()
+                            .collect(java.util.stream.Collectors.toMap(
+                                    scope -> scope,
+                                    ignored -> "FOREVERDB_TEMPORARILY_UNAVAILABLE")),
+                    new SyncCoverage(1, 1, 1, 0, 0));
+            referenceService.stage(
+                    partialExecutionId, "FOREVERDB", null,
+                    partialBatch.retrievedAt(), partialBatch.records());
+            syncPublication.publishProfessionReference(
+                    partialExecutionId, partialBatch, prefix + "-partial-fingerprint", null);
+
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM profession_recipe
+                    WHERE source_provider = 'FOREVERDB' AND provider_recipe_id = ?
+                    """, Long.class, recipeId));
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM profession_reference_source
+                    WHERE provider = 'FOREVERDB' AND subject_type = 'training'
+                      AND subject_key = ?
+                    """, Long.class, rankKey));
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM profession_reference_source
+                    WHERE provider = 'FOREVERDB' AND profession = 'Herbalism'
+                      AND subject_type = 'training' AND subject_key = ?
+                    """, Long.class, replacementRankKey));
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM profession_reference_source
+                    WHERE provider = 'FOREVERDB' AND subject_type = 'gathering'
+                      AND subject_key = ?
+                    """, Long.class, Long.toString(canonicalItemId(materialId))));
+        } finally {
+            cleanupForeverDbTestData(
+                    prefix,
+                    List.of(baselineExecutionId, partialExecutionId),
+                    List.of(baselineDatasetKey, partialDatasetKey));
+        }
+    }
+
     private void publishForeverDbItem(
             Instant retrievedAt,
             List<ProviderSource> sources,

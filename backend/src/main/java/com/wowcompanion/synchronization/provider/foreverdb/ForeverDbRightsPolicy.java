@@ -4,6 +4,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 import com.wowcompanion.shared.domain.ProviderSource;
@@ -16,6 +17,16 @@ public final class ForeverDbRightsPolicy {
             "GPL-3.0-OR-LATER",
             "MIT",
             "CC-BY-SA-4.0");
+    private static final Set<String> GPL3_LICENSES = Set.of(
+            "GPL-3.0", "GPL-3.0-ONLY", "GPL-3.0-OR-LATER");
+    private static final Map<String, Set<String>> SOURCE_LICENSES = Map.of(
+            "foreverdb", GPL3_LICENSES,
+            "cmangos", GPL3_LICENSES,
+            "questiedb", GPL3_LICENSES,
+            "droptablescontributors", REUSABLE_LICENSES,
+            "everloot", REUSABLE_LICENSES,
+            "allthethings", REUSABLE_LICENSES,
+            "shortestpathforever", REUSABLE_LICENSES);
 
     public Assessment assess(JsonNode record) {
         JsonNode sourcesNode = record == null ? null : record.get("sources");
@@ -48,8 +59,16 @@ public final class ForeverDbRightsPolicy {
         for (ProviderSource source : sources) {
             if (source == null || blank(source.key()) || blank(source.licence())
                     || blank(source.label()) || blank(source.url())
-                    || !REUSABLE_LICENSES.contains(normalizeLicense(source.licence()))
-                    || "vmangos".equalsIgnoreCase(source.key())) {
+                    || "vmangos".equals(normalizeSourceName(source.key()))
+                    || "vmangos".equals(normalizeSourceName(source.label()))) {
+                return false;
+            }
+            // These categories are explicitly named in the private reuse assessment.
+            String category = sourceCategory(source.label());
+            String keyCategory = sourceKeyCategory(source.key());
+            Set<String> permittedLicenses = SOURCE_LICENSES.get(category);
+            if (permittedLicenses == null || keyCategory == null || !category.equals(keyCategory)
+                    || !permittedLicenses.contains(normalizeLicense(source.licence()))) {
                 return false;
             }
             try {
@@ -57,6 +76,10 @@ public final class ForeverDbRightsPolicy {
                 if (!("http".equalsIgnoreCase(uri.getScheme())
                         || "https".equalsIgnoreCase(uri.getScheme()))
                         || uri.getHost() == null || uri.getUserInfo() != null) {
+                    return false;
+                }
+                if ("foreverdb".equals(category)
+                        && !"foreverdb.net".equalsIgnoreCase(uri.getHost())) {
                     return false;
                 }
             } catch (IllegalArgumentException exception) {
@@ -72,11 +95,33 @@ public final class ForeverDbRightsPolicy {
         if (seen != null && seen.isBoolean() && seen.booleanValue()) {
             return "FOREVER_VERIFIED";
         }
-        if (sources.stream().anyMatch(source -> source.key().equalsIgnoreCase("cmangos")
-                || source.key().equalsIgnoreCase("classic"))) {
+        if (sources.stream().anyMatch(source ->
+                Set.of("cmangos", "classic").contains(normalizeSourceName(source.key()))
+                        || "cmangos".equals(sourceCategory(source.label())))) {
             return "CLASSIC_FALLBACK";
         }
         return "PROVIDER_REPORTED";
+    }
+
+    private static String sourceCategory(String label) {
+        String normalized = normalizeSourceName(label);
+        if ("cmangosclassicdb".equals(normalized)) {
+            return "cmangos";
+        }
+        return normalized;
+    }
+
+    private static String sourceKeyCategory(String key) {
+        String normalized = normalizeSourceName(key);
+        return "classic".equals(normalized) ? "cmangos" : SOURCE_LICENSES.containsKey(normalized)
+                ? normalized
+                : null;
+    }
+
+    private static String normalizeSourceName(String value) {
+        return value == null
+                ? ""
+                : value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
     }
 
     private static ForeverDbSource parseSource(JsonNode node) {

@@ -39,6 +39,10 @@ public final class NormalizedBatchFingerprint {
                 write(digest, "coverage", reference.coverage());
                 reference.completedScopes().stream().sorted()
                         .forEach(scope -> write(digest, "completed-scope", scope));
+                reference.incompleteScopes().entrySet().stream()
+                        .sorted(java.util.Map.Entry.comparingByKey())
+                        .forEach(scope -> write(digest, "incomplete-scope",
+                                scope.getKey(), scope.getValue()));
                 reference.recipes().stream()
                         .sorted(Comparator.comparing(CatalogPublication.Recipe::providerRecipeId))
                         .forEach(recipe -> {
