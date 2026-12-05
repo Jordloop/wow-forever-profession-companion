@@ -25,6 +25,23 @@ export interface CatalogItem {
   vendorSellRetrievedAt?: string | null;
 }
 
+export interface InventoryTotal {
+  itemId: number;
+  name: string;
+  itemSourceProvider?: string | null;
+  characterCount: number;
+  recordedTotal: number | null;
+  hasUnknown: boolean;
+  knownCharacterCount: number;
+  totalCharacterCount: number;
+  holdings: Array<{ characterId: string; quantity: number | null }>;
+}
+
+export interface InventoryTotalsPage {
+  items: InventoryTotal[];
+  totalCount: number;
+}
+
 export interface EffectiveReferenceField {
   sourceValue: unknown;
   sources: Array<{
@@ -436,20 +453,29 @@ export class ApiService {
     );
   }
 
-  inventoryTotals() {
-    return this.http.get<
-      Array<{
-        itemId: number;
-        name: string;
-        itemSourceProvider?: string | null;
-        characterCount: number;
-        recordedTotal: number | null;
-        hasUnknown: boolean;
-        knownCharacterCount: number;
-        totalCharacterCount: number;
-        holdings: Array<{ characterId: string; quantity: number | null }>;
-      }>
-    >('/api/v1/inventory/totals');
+  inventoryTotals(limit: number, offset = 0) {
+    return this.http
+      .get<InventoryTotal[]>(`/api/v1/inventory/totals?limit=${limit}&offset=${offset}`, {
+        observe: 'response',
+      })
+      .pipe(
+        map((response) => {
+          if (response.body == null) throw new Error('The inventory totals response is empty.');
+          if (response.headers.get('X-Inventory-Totals-Paginated') !== 'true') {
+            return {
+              items: response.body.slice(offset, offset + limit),
+              totalCount: response.body.length,
+            };
+          }
+          const countHeader = response.headers.get('X-Inventory-Totals-Count');
+          if (countHeader == null) throw new Error('The inventory totals count is missing.');
+          const totalCount = Number(countHeader);
+          if (!Number.isSafeInteger(totalCount) || totalCount < 0) {
+            throw new Error('The inventory totals count is invalid.');
+          }
+          return { items: response.body, totalCount };
+        }),
+      );
   }
 
   setGoal(characterId: string, profession: string, targetSkill: number, strategy: string) {

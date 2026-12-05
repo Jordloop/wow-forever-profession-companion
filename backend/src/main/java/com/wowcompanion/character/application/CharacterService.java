@@ -20,6 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class CharacterService {
+    public record InventoryTotalsPage(List<Map<String, Object>> items, long totalCount) {}
+
     public record CreateCharacterCommand(String name, List<ProfessionCommand> professions) {}
     public record ProfessionCommand(String profession, Integer skillLevel, Integer rankCap) {}
     public record InventoryUpdate(Long itemId, Integer quantity) {}
@@ -172,6 +174,49 @@ public class CharacterService {
         result.sort((left, right) ->
                 String.valueOf(left.get("name")).compareTo(String.valueOf(right.get("name"))));
         return result;
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public InventoryTotalsPage inventoryTotals(int limit, int offset) {
+        if (limit < 1 || limit > 100 || offset < 0) {
+            throw new InvalidRequestException("INVENTORY_TOTALS_PAGE_INVALID",
+                    "Inventory totals pages must use a limit from 1 to 100 and a non-negative offset.");
+        }
+        List<Map<String, Object>> rows = repository.inventoryTotals(limit, offset);
+        long totalCount = repository.inventoryTotalCount();
+        List<Long> internalIds = rows.stream()
+                .map(row -> row.get("internalItemId"))
+                .filter(Number.class::isInstance)
+                .map(Number.class::cast)
+                .map(Number::longValue)
+                .toList();
+        Map<Long, CatalogLookup.Item> items = catalog.findByInternalIds(new LinkedHashSet<>(internalIds));
+        Map<Object, List<Map<String, Object>>> holdingsByItem = new LinkedHashMap<>();
+        for (Map<String, Object> row : repository.inventoryHoldings(internalIds)) {
+            Map<String, Object> holding = new LinkedHashMap<>(row);
+            Object itemId = holding.remove("internalItemId");
+            holdingsByItem.computeIfAbsent(itemId, key -> new ArrayList<>()).add(holding);
+        }
+
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            Object id = row.get("internalItemId");
+            if (!(id instanceof Number number)) continue;
+            CatalogLookup.Item item = items.get(number.longValue());
+            if (item == null) continue;
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("itemId", item.canonicalId());
+            entry.put("name", item.name());
+            entry.put("characterCount", row.get("characterCount"));
+            entry.put("recordedTotal", row.get("recordedTotal"));
+            entry.put("hasUnknown", row.get("hasUnknown"));
+            entry.put("knownCharacterCount", row.get("knownCharacterCount"));
+            entry.put("totalCharacterCount", row.get("totalCharacterCount"));
+            entry.put("holdings", holdingsByItem.getOrDefault(id, List.of()));
+            entry.put("itemSourceProvider", item.sourceProvider());
+            result.add(entry);
+        }
+        return new InventoryTotalsPage(result, totalCount);
     }
 
     @Transactional

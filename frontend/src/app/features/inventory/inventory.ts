@@ -1,98 +1,99 @@
 import { CommonModule, DOCUMENT } from '@angular/common';
 import {
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   QueryList,
   ViewChild,
   ViewChildren,
   afterNextRender,
-  computed,
   effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { finalize } from 'rxjs';
-import { ApiService, CatalogItem, Character } from '../../core/api.service';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subject, catchError, finalize, map, of, switchMap, timer } from 'rxjs';
+import { ApiService, CatalogItem, Character, InventoryTotal } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { workspaces } from '../../core/workspaces';
-import {
-  SourceAttribution,
-  sourceAttribution,
-  sourceAttributionForSources,
-} from '../../shared/source-attribution';
-import { InventoryDrafts } from './inventory-drafts';
+import { InventoryDraft, InventoryDrafts } from './inventory-drafts';
 import { formatDateTime, formatMissing } from '../../shared/formatting';
 
 type InventoryEntry = NonNullable<Character['inventory']>[number];
+type InventoryItemRow = Pick<CatalogItem, 'id' | 'name'>;
+
+const HOLDINGS_PAGE_SIZE = 25;
+const TOTALS_PAGE_SIZE = 25;
+const CATALOG_SUGGESTION_LIMIT = 10;
+
+interface CatalogSearchRequest {
+  query: string;
+  request: number;
+}
+
+interface CatalogSearchResult {
+  request: number;
+  items: CatalogItem[];
+  error: boolean;
+}
 
 @Component({
   selector: 'app-inventory-page',
-  imports: [CommonModule, FormsModule, SourceAttribution],
+  imports: [CommonModule, FormsModule],
   template: `
     <h1>{{ workspace.title }}</h1>
     @if (!context.characterId()) {
       <section class="panel">Select a character for inventory editing.</section>
     } @else {
-      @if (inventoryLoading()) {
-        <p role="status">Loading inventory for the selected character…</p>
-      }
+      <div class="inventory-status" role="status" aria-live="polite">
+        {{ inventoryLoading() ? 'Loading inventory for the selected character…' : ' ' }}
+      </div>
       @if (inventoryError()) {
         <section class="notice error" role="alert">
           <p>{{ inventoryError() }}</p>
           <button type="button" (click)="reloadInventory()">Try again</button>
         </section>
       }
-      @if (itemsError()) {
-        <section class="notice error" role="alert">
-          <p>{{ itemsError() }}</p>
-          <button type="button" (click)="loadItems()">Reload catalog</button>
-        </section>
-      }
       @if (saveError()) {
         <section class="notice error" role="alert">
           <p>{{ saveError() }}</p>
-          <app-source-attribution
-            label="Catalog name source:"
-            [sources]="attributionForProvider(saveErrorItem()?.sourceProvider)"
-          />
           <small>Your unsaved edits are retained. Correct the values or retry the save.</small>
         </section>
       }
-      @if (saveMessage()) {
-        <div class="notice success" role="status">
-          {{ saveMessage() }}
-          <app-source-attribution
-            label="Catalog name source:"
-            [sources]="attributionForProvider(saveMessageItem()?.sourceProvider)"
-          />
-        </div>
-      }
-      @if (draftCount() > 0) {
-        <section class="notice" role="status">
-          {{ draftCount() }} unsaved inventory edit{{ draftCount() === 1 ? '' : 's' }} for
-          {{ selectedCharacterName() }} remain in memory while this app is open. Reloading or
-          closing this tab discards them; the browser will warn before either action.
-          <button
-            type="button"
-            [disabled]="hasPendingSave() || inventoryError() !== ''"
-            (click)="saveBulk()"
-          >
-            Save all
-          </button>
-          <button
-            type="button"
-            [disabled]="hasPendingSave() || inventoryError() !== ''"
-            (click)="discardEdits()"
-          >
-            Discard edits
-          </button>
-        </section>
-      }
+      <div class="save-status" role="status" aria-live="polite">{{ saveMessage() || ' ' }}</div>
       <section class="panel">
         <div class="line">
           <h2>{{ selectedCharacterName() }} holdings</h2>
+          @if (draftCount() > 0) {
+            <span
+              class="muted"
+              role="status"
+              [title]="
+                'Unsaved edits for ' +
+                selectedCharacterName() +
+                ' remain in memory while this app is open. Reloading or closing this tab discards them.'
+              "
+            >
+              {{ draftCount() }} unsaved
+            </span>
+            <button
+              type="button"
+              [disabled]="hasPendingSave() || inventoryError() !== ''"
+              (click)="saveBulk()"
+            >
+              Save all
+            </button>
+            <button
+              type="button"
+              [disabled]="hasPendingSave() || inventoryError() !== ''"
+              (click)="discardEdits()"
+            >
+              Discard
+            </button>
+          }
           <button
             type="button"
             [disabled]="isBulkSaving() || inventoryLoading() || inventoryError() !== ''"
@@ -102,33 +103,97 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
           </button>
         </div>
         <p class="muted">Edit a quantity and press Enter to save; blank means unknown.</p>
-        <label>
-          Add item
-          <select
-            aria-label="Add inventory item"
-            [ngModel]="itemToAdd"
-            (ngModelChange)="itemToAdd = $event"
-            [disabled]="inventoryLoading() || inventoryError() !== '' || itemsLoading()"
-          >
-            <option [ngValue]="null">Choose a catalog item</option>
-            @for (item of items(); track item.id) {
-              <option [ngValue]="item">{{ item.name }}</option>
+        <div class="add-controls">
+          <div class="autocomplete">
+            <label for="catalog-item-search">Add item</label>
+            <input
+              id="catalog-item-search"
+              type="search"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-controls="catalog-item-suggestions"
+              [attr.aria-expanded]="showCatalogSearchPanel()"
+              [attr.aria-activedescendant]="activeSuggestionId()"
+              [value]="catalogSearchTerm()"
+              [disabled]="inventoryLoading() || inventoryError() !== ''"
+              (input)="onCatalogSearchInput($event)"
+              (keydown)="onCatalogSearchKeydown($event)"
+              autocomplete="off"
+            />
+            @if (showCatalogSearchPanel()) {
+              <div id="catalog-item-suggestions" class="suggestions">
+                @if (catalogSearchLoading()) {
+                  <p role="status">Searching catalog…</p>
+                } @else if (catalogSearchError()) {
+                  <p role="alert">
+                    Catalog search failed.
+                    <button type="button" (click)="retryCatalogSearch()">Try again</button>
+                  </p>
+                } @else if (catalogSuggestions().length === 0) {
+                  <p role="status">No matching items.</p>
+                } @else {
+                  <div role="listbox" aria-label="Catalog item suggestions">
+                    @for (item of catalogSuggestions(); track item.id; let index = $index) {
+                      <button
+                        type="button"
+                        role="option"
+                        [id]="catalogSuggestionId(index)"
+                        [attr.aria-selected]="activeSuggestionIndex() === index"
+                        [class.active]="activeSuggestionIndex() === index"
+                        [disabled]="isItemRecorded(item.id)"
+                        (mouseenter)="setActiveSuggestion(index)"
+                        (click)="selectCatalogItem(item)"
+                      >
+                        <span>{{ item.name }}</span>
+                        @if (isItemRecorded(item.id)) {
+                          <span class="muted">Already recorded</span>
+                        }
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
             }
-          </select>
-        </label>
-        <app-source-attribution label="Catalog names source:" [sources]="catalogAttribution()" />
-        <button
-          type="button"
-          [disabled]="!itemToAdd || inventoryLoading() || inventoryError() !== ''"
-          (click)="addItem()"
-        >
-          Add item
-        </button>
-        @if (visibleItems().length === 0) {
-          <p class="muted">No items are recorded. Add an item to begin tracking quantities.</p>
+          </div>
+          <button
+            type="button"
+            [disabled]="
+              !itemToAdd ||
+              isItemRecorded(itemToAdd.id) ||
+              inventoryLoading() ||
+              inventoryError() !== ''
+            "
+            (click)="addItem()"
+          >
+            Add item
+          </button>
+        </div>
+        <div class="holdings-toolbar">
+          <label for="holdings-filter">Filter holdings</label>
+          <input
+            id="holdings-filter"
+            type="search"
+            [ngModel]="holdingsFilter()"
+            (ngModelChange)="setHoldingsFilter($event)"
+          />
+          <span class="muted">{{ filteredHoldings().length }} recorded</span>
+        </div>
+        @if (filteredHoldings().length === 0) {
+          <p class="muted">
+            {{
+              holdingsFilter().trim()
+                ? 'No holdings match this filter.'
+                : 'No items are recorded. Add an item to begin tracking quantities.'
+            }}
+          </p>
         } @else {
-          <div class="table-scroll">
-            <table>
+          <div class="table-scroll holdings-scroll">
+            <table class="holdings-table">
+              <colgroup>
+                <col class="item-column" />
+                <col class="quantity-column" />
+                <col class="updated-column" />
+              </colgroup>
               <thead>
                 <tr>
                   <th scope="col">Item</th>
@@ -139,15 +204,8 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
               <tbody>
                 @for (item of visibleItems(); track item.id) {
                   <tr>
-                    <th scope="row">
-                      {{ item.name }}
-                      <app-source-attribution
-                        label="Catalog name source:"
-                        [sources]="attributionForProvider(item.sourceProvider)"
-                        [providerSources]="item.sources ?? []"
-                      />
-                    </th>
-                    <td>
+                    <th scope="row" [title]="item.name">{{ item.name }}</th>
+                    <td class="quantity-cell">
                       @if (bulkEditing()) {
                         <input
                           [attr.aria-label]="item.name + ' quantity'"
@@ -160,25 +218,27 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
                           [disabled]="isBulkSaving()"
                         />
                       } @else if (editingItemId() === item.id) {
-                        <input
-                          [attr.aria-label]="item.name + ' quantity (blank means unknown)'"
-                          type="number"
-                          min="0"
-                          step="1"
-                          placeholder="--"
-                          #inlineQuantity
-                          [ngModel]="quantity"
-                          (ngModelChange)="editSelectedQuantity($event)"
-                          (keydown.enter)="save()"
-                          [disabled]="isSingleSaving() || isBulkSaving()"
-                        />
-                        <button
-                          type="button"
-                          (click)="save()"
-                          [disabled]="hasPendingSave() || !isValidQuantity(quantity)"
-                        >
-                          Save
-                        </button>
+                        <div class="inline-editor">
+                          <input
+                            [attr.aria-label]="item.name + ' quantity (blank means unknown)'"
+                            type="number"
+                            min="0"
+                            step="1"
+                            placeholder="--"
+                            #inlineQuantity
+                            [ngModel]="quantity"
+                            (ngModelChange)="editSelectedQuantity($event)"
+                            (keydown)="onInlineQuantityKeydown($event)"
+                            [disabled]="isSingleSaving() || isBulkSaving()"
+                          />
+                          <button
+                            type="button"
+                            (click)="save()"
+                            [disabled]="hasPendingSave() || !isValidQuantity(quantity)"
+                          >
+                            Save
+                          </button>
+                        </div>
                       } @else {
                         <button
                           type="button"
@@ -212,6 +272,25 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
               </tbody>
             </table>
           </div>
+          <nav class="pagination" aria-label="Holdings pagination">
+            <button
+              type="button"
+              [disabled]="holdingsPage() === 0"
+              (click)="previousHoldingsPage()"
+            >
+              Previous
+            </button>
+            <span aria-live="polite">
+              Page {{ holdingsPage() + 1 }} of {{ holdingsPageCount() }}
+            </span>
+            <button
+              type="button"
+              [disabled]="holdingsPage() + 1 >= holdingsPageCount()"
+              (click)="nextHoldingsPage()"
+            >
+              Next
+            </button>
+          </nav>
         }
         @if (bulkEditing()) {
           <div class="actions">
@@ -256,13 +335,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
               <tbody>
                 @for (total of totals(); track total.itemId) {
                   <tr>
-                    <th scope="row">
-                      {{ total.name }}
-                      <app-source-attribution
-                        label="Catalog name source:"
-                        [sources]="attributionForProvider(total.itemSourceProvider)"
-                      />
-                    </th>
+                    <th scope="row">{{ total.name }}</th>
                     @for (character of context.characters(); track character.id) {
                       <td>{{ displayQuantity(holdingFor(total, character.id)) }}</td>
                     }
@@ -283,18 +356,43 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
               </tbody>
             </table>
           </div>
+          <nav class="pagination" aria-label="Recorded totals pagination">
+            <button
+              type="button"
+              [disabled]="totalsLoading() || totalsPage() === 0"
+              (click)="previousTotalsPage()"
+            >
+              Previous
+            </button>
+            <span aria-live="polite">
+              Page {{ totalsPage() + 1 }} of {{ totalsPageCount() }} ·
+              {{ totalsTotalCount() }} recorded items
+            </span>
+            <button
+              type="button"
+              [disabled]="totalsLoading() || totalsPage() + 1 >= totalsPageCount()"
+              (click)="nextTotalsPage()"
+            >
+              Next
+            </button>
+          </nav>
         }
       </section>
     }
   `,
   styles: [
     `
+      :host {
+        display: block;
+        min-width: 0;
+      }
       .panel {
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 6px;
-        padding: 12px;
-        margin: 10px 0;
+        padding: 10px 12px;
+        margin: 8px 0;
+        min-width: 0;
       }
       .line,
       .actions {
@@ -306,50 +404,215 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
       .line h2 {
         margin-right: auto;
       }
-      label {
-        display: block;
+      h2 {
+        margin: 0 0 8px;
+      }
+      .inventory-status,
+      .save-status {
+        min-height: 1.5rem;
+        line-height: 1.5rem;
+        margin: 2px 0;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .add-controls {
+        display: grid;
+        grid-template-columns: minmax(240px, 1fr) auto;
+        align-items: end;
+        gap: 8px;
         margin: 8px 0;
       }
-      input,
-      select {
-        margin-left: 8px;
+      .autocomplete {
+        position: relative;
+        min-width: 0;
+      }
+      .autocomplete label,
+      .holdings-toolbar label {
+        display: block;
+        margin-bottom: 4px;
+      }
+      .autocomplete input,
+      .holdings-toolbar input {
+        box-sizing: border-box;
+        width: 100%;
+        margin: 0;
+      }
+      .suggestions {
+        position: absolute;
+        z-index: 5;
+        top: calc(100% + 4px);
+        right: 0;
+        left: 0;
+        max-height: 240px;
+        overflow: auto;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--surface);
+        box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
+      }
+      .suggestions p {
+        margin: 0;
+        padding: 8px;
+      }
+      .suggestions button {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        width: 100%;
+        padding: 7px 9px;
+        border: 0;
+        border-bottom: 1px solid var(--border);
+        background: transparent;
+        color: inherit;
+        text-align: left;
+      }
+      .suggestions button.active,
+      .suggestions button:not(:disabled):hover {
+        background: var(--control);
+      }
+      .suggestions button:disabled {
+        opacity: 0.7;
+      }
+      .holdings-toolbar {
+        display: grid;
+        grid-template-columns: minmax(180px, 320px) auto;
+        align-items: end;
+        gap: 8px;
+        margin: 10px 0 6px;
+      }
+      .holdings-toolbar label {
+        grid-column: 1 / -1;
+        margin: 0;
       }
       input[type='number'] {
-        width: 120px;
+        box-sizing: border-box;
+        width: 84px;
+        height: 30px;
+        margin: 0;
       }
       .quantity {
         color: var(--accent);
         background: transparent;
-        border: 0;
-        padding: 0;
+        border: 1px solid transparent;
+        border-radius: 3px;
+        min-width: 42px;
+        min-height: 30px;
+        padding: 3px 7px;
+        text-align: left;
+        cursor: pointer;
+      }
+      .quantity:hover {
+        background: var(--control);
+      }
+      .inline-editor {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-height: 32px;
+      }
+      .inline-editor button {
+        min-width: 48px;
+        min-height: 30px;
       }
       .table-scroll {
-        max-height: 55vh;
+        max-height: min(38vh, 340px);
         overflow: auto;
+        overscroll-behavior: contain;
+      }
+      .totals-scroll {
+        max-height: min(48vh, 420px);
       }
       table {
         width: 100%;
-        border-collapse: collapse;
+        border-collapse: separate;
+        border-spacing: 0;
         text-align: left;
+      }
+      .holdings-table {
+        table-layout: fixed;
+      }
+      .totals-table {
+        width: max-content;
+        min-width: 100%;
+      }
+      .item-column {
+        width: auto;
+      }
+      .quantity-column {
+        width: 180px;
+      }
+      .updated-column {
+        width: 230px;
       }
       th,
       td {
-        padding: 8px;
+        box-sizing: border-box;
+        height: 42px;
+        padding: 5px 8px;
         border-bottom: 1px solid var(--border);
+        vertical-align: middle;
+      }
+      thead th {
+        position: sticky;
+        z-index: 2;
+        top: 0;
+        background: var(--surface);
+      }
+      tbody tr:hover {
+        background: color-mix(in srgb, var(--control) 45%, transparent);
+      }
+      .totals-table th,
+      .totals-table td {
+        white-space: nowrap;
+      }
+      .totals-table th:first-child {
+        min-width: 180px;
+      }
+      .holdings-table th:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .pagination {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 8px;
+        min-height: 34px;
+        margin-top: 6px;
+        font-size: 0.9rem;
+      }
+      .pagination button {
+        padding: 4px 8px;
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
       }
       .muted {
         color: var(--muted);
       }
       .notice {
-        padding: 10px;
+        padding: 8px;
         border-left: 3px solid var(--accent);
         background: var(--control);
       }
       .notice.error {
         border-color: #df8d8d;
       }
-      .notice.success {
-        border-color: #8fc9a2;
+      @media (max-width: 700px) {
+        .add-controls {
+          grid-template-columns: 1fr;
+        }
+        .add-controls > button {
+          justify-self: start;
+        }
+        .holdings-scroll {
+          max-height: 42vh;
+        }
       }
     `,
   ],
@@ -367,49 +630,77 @@ export class InventoryPage {
   readonly context = inject(ApplicationContext);
   readonly dateTime = formatDateTime;
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly document = inject(DOCUMENT);
   private readonly api = inject(ApiService);
   private readonly drafts = inject(InventoryDrafts);
-  readonly items = signal<CatalogItem[]>([]);
   readonly inventory = signal<InventoryEntry[]>([]);
-  readonly totals = signal<
-    Array<{
-      itemId: number;
-      name: string;
-      itemSourceProvider?: string | null;
-      characterCount: number;
-      recordedTotal: number | null;
-      hasUnknown: boolean;
-      knownCharacterCount: number;
-      totalCharacterCount: number;
-      holdings: Array<{ characterId: string; quantity: number | null }>;
-    }>
-  >([]);
-  readonly itemsLoading = signal(true);
+  readonly totals = signal<InventoryTotal[]>([]);
+  readonly totalsTotalCount = signal(0);
+  readonly totalsLoading = signal(false);
   readonly inventoryLoading = signal(false);
   readonly bulkEditing = signal(false);
   readonly editingItemId = signal<number | null>(null);
-  readonly itemsError = signal('');
+  readonly catalogSearchTerm = signal('');
+  readonly catalogSuggestions = signal<CatalogItem[]>([]);
+  readonly catalogSearchLoading = signal(false);
+  readonly catalogSearchCompleted = signal(false);
+  readonly catalogSearchError = signal(false);
+  readonly catalogSearchDismissed = signal(false);
+  readonly activeSuggestionIndex = signal(-1);
+  readonly holdingsFilter = signal('');
+  readonly holdingsPage = signal(0);
+  readonly totalsPage = signal(0);
   readonly inventoryError = signal('');
   readonly totalsError = signal('');
   readonly saveError = signal('');
   readonly saveMessage = signal('');
-  readonly saveMessageItem = signal<CatalogItem | null>(null);
-  readonly saveErrorItem = signal<CatalogItem | null>(null);
-  readonly attributionForProvider = sourceAttribution;
-  readonly catalogAttribution = computed(() =>
-    sourceAttributionForSources(this.items().map((item) => ({ provider: item.sourceProvider }))),
-  );
-  selectedItem: CatalogItem | null = null;
+  selectedItem: InventoryItemRow | null = null;
   itemToAdd: CatalogItem | null = null;
   quantity: number | null = null;
+  private readonly catalogSearchRequests = new Subject<CatalogSearchRequest>();
+  private inlineEditOriginal: {
+    characterId: string;
+    itemId: number;
+    quantity: number | null;
+    draft: InventoryDraft | null;
+  } | null = null;
+  private catalogSearchRequest = 0;
   private characterRequest = 0;
   private totalsRequest = 0;
   private visibleCharacterId: string | null = null;
   private pendingFocusItemId: number | null = null;
 
   constructor() {
-    this.loadItems();
+    this.catalogSearchRequests
+      .pipe(
+        switchMap(({ query, request }) => {
+          if (query.length < 3) {
+            return of<CatalogSearchResult>({ request, items: [], error: false });
+          }
+          return timer(250).pipe(
+            switchMap(() =>
+              this.api.items(query, CATALOG_SUGGESTION_LIMIT, 0).pipe(
+                map((items): CatalogSearchResult => ({ request, items, error: false })),
+                catchError(() => of<CatalogSearchResult>({ request, items: [], error: true })),
+              ),
+            ),
+            finalize(() => {
+              if (request === this.catalogSearchRequest) this.catalogSearchLoading.set(false);
+            }),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((result) => {
+        if (result.request !== this.catalogSearchRequest) return;
+        this.catalogSuggestions.set(result.items);
+        this.catalogSearchError.set(result.error);
+        this.catalogSearchCompleted.set(true);
+        this.catalogSearchLoading.set(false);
+        this.activeSuggestionIndex.set(-1);
+      });
+
     effect(() => {
       const characterId = this.context.characterId();
       this.drafts.savedVersionFor(characterId);
@@ -418,38 +709,141 @@ export class InventoryPage {
     effect(() => {
       this.drafts.inventoryTotalsVersion();
       this.context.characters();
-      this.loadTotals();
+      untracked(() => this.loadTotals());
     });
   }
 
-  loadItems(): void {
-    this.itemsLoading.set(true);
-    this.itemsError.set('');
-    this.api.items().subscribe({
-      next: (value) => {
-        this.items.set(value);
-        this.selectedItem ??= value[0] ?? null;
-        this.itemsLoading.set(false);
-        this.syncSelectedQuantity();
-      },
-      error: () => {
-        this.itemsError.set('The item catalog could not be loaded.');
-        this.itemsLoading.set(false);
-      },
-    });
+  onCatalogSearchInput(event: Event): void {
+    const target = event.currentTarget;
+    if (!(target instanceof HTMLInputElement)) return;
+    const query = target.value.trim();
+    const request = ++this.catalogSearchRequest;
+    this.catalogSearchTerm.set(target.value);
+    this.itemToAdd = null;
+    this.catalogSearchDismissed.set(false);
+    this.catalogSearchCompleted.set(false);
+    this.catalogSearchError.set(false);
+    this.catalogSuggestions.set([]);
+    this.activeSuggestionIndex.set(-1);
+    this.catalogSearchLoading.set(query.length >= 3);
+    this.catalogSearchRequests.next({ query, request });
+  }
+
+  retryCatalogSearch(): void {
+    const query = this.catalogSearchTerm().trim();
+    if (query.length < 3) return;
+    const request = ++this.catalogSearchRequest;
+    this.catalogSearchError.set(false);
+    this.catalogSearchCompleted.set(false);
+    this.catalogSearchLoading.set(true);
+    this.catalogSearchRequests.next({ query, request });
+  }
+
+  showCatalogSearchPanel(): boolean {
+    return (
+      this.catalogSearchTerm().trim().length >= 3 &&
+      !this.catalogSearchDismissed() &&
+      (this.catalogSearchLoading() || this.catalogSearchError() || this.catalogSearchCompleted())
+    );
+  }
+
+  catalogSuggestionId(index: number): string {
+    return `inventory-catalog-option-${index}`;
+  }
+
+  activeSuggestionId(): string | null {
+    const index = this.activeSuggestionIndex();
+    return index >= 0 ? this.catalogSuggestionId(index) : null;
+  }
+
+  setActiveSuggestion(index: number): void {
+    const item = this.catalogSuggestions()[index];
+    if (item && !this.isItemRecorded(item.id)) this.activeSuggestionIndex.set(index);
+  }
+
+  onCatalogSearchKeydown(event: KeyboardEvent): void {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!this.showCatalogSearchPanel()) return;
+      event.preventDefault();
+      this.moveActiveSuggestion(event.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (event.key === 'Enter' && this.showCatalogSearchPanel()) {
+      const item = this.catalogSuggestions()[this.activeSuggestionIndex()];
+      if (!item || this.isItemRecorded(item.id)) return;
+      event.preventDefault();
+      this.selectCatalogItem(item);
+      return;
+    }
+    if (event.key === 'Escape' && this.showCatalogSearchPanel()) {
+      event.preventDefault();
+      this.catalogSearchDismissed.set(true);
+      this.activeSuggestionIndex.set(-1);
+    }
+  }
+
+  selectCatalogItem(item: CatalogItem): void {
+    if (this.isItemRecorded(item.id)) return;
+    this.itemToAdd = item;
+    this.catalogSearchTerm.set(item.name);
+    this.catalogSearchDismissed.set(true);
+    this.activeSuggestionIndex.set(-1);
+  }
+
+  setHoldingsFilter(value: string): void {
+    this.holdingsFilter.set(value);
+    this.holdingsPage.set(0);
+  }
+
+  previousHoldingsPage(): void {
+    this.holdingsPage.update((page) => Math.max(0, page - 1));
+  }
+
+  nextHoldingsPage(): void {
+    this.holdingsPage.update((page) => Math.min(this.holdingsPageCount() - 1, page + 1));
+  }
+
+  holdingsPageCount(): number {
+    return Math.max(1, Math.ceil(this.filteredHoldings().length / HOLDINGS_PAGE_SIZE));
+  }
+
+  previousTotalsPage(): void {
+    if (this.totalsPage() === 0 || this.totalsLoading()) return;
+    this.totalsPage.update((page) => page - 1);
+    this.loadTotals();
+  }
+
+  nextTotalsPage(): void {
+    if (this.totalsPage() + 1 >= this.totalsPageCount() || this.totalsLoading()) return;
+    this.totalsPage.update((page) => page + 1);
+    this.loadTotals();
+  }
+
+  totalsPageCount(): number {
+    return Math.max(1, Math.ceil(this.totalsTotalCount() / TOTALS_PAGE_SIZE));
   }
 
   loadTotals(): void {
     const request = ++this.totalsRequest;
     this.totalsError.set('');
-    this.api.inventoryTotals().subscribe({
-      next: (value) => {
-        if (request === this.totalsRequest) this.totals.set(value);
+    this.totalsLoading.set(true);
+    this.api.inventoryTotals(TOTALS_PAGE_SIZE, this.totalsPage() * TOTALS_PAGE_SIZE).subscribe({
+      next: (page) => {
+        if (request !== this.totalsRequest) return;
+        const pageCount = Math.max(1, Math.ceil(page.totalCount / TOTALS_PAGE_SIZE));
+        if (this.totalsPage() >= pageCount) {
+          this.totalsPage.set(pageCount - 1);
+          this.loadTotals();
+          return;
+        }
+        this.totals.set(page.items);
+        this.totalsTotalCount.set(page.totalCount);
+        this.totalsLoading.set(false);
       },
       error: () => {
-        if (request === this.totalsRequest) {
-          this.totalsError.set('Inventory totals could not be loaded.');
-        }
+        if (request !== this.totalsRequest) return;
+        this.totalsError.set('Inventory totals could not be loaded.');
+        this.totalsLoading.set(false);
       },
     });
   }
@@ -458,12 +852,21 @@ export class InventoryPage {
     this.loadCharacterInventory(this.context.characterId());
   }
 
-  selectItem(item: CatalogItem | null): void {
+  selectItem(item: InventoryItemRow | null): void {
     this.selectedItem = item;
     this.syncSelectedQuantity();
   }
 
-  startEditing(item: CatalogItem): void {
+  startEditing(item: InventoryItemRow): void {
+    const characterId = this.context.characterId();
+    this.inlineEditOriginal = characterId
+      ? {
+          characterId,
+          itemId: item.id,
+          quantity: this.quantityFor(item.id),
+          draft: this.drafts.get(characterId, item.id),
+        }
+      : null;
     this.selectItem(item);
     this.editingItemId.set(item.id);
   }
@@ -491,12 +894,13 @@ export class InventoryPage {
   addItem(): void {
     const characterId = this.context.characterId();
     if (!characterId || !this.itemToAdd || this.inventoryError()) return;
-    if (!this.hasDraft(this.itemToAdd.id) && !this.inventoryEntry(this.itemToAdd.id)) {
-      this.drafts.set(characterId, this.itemToAdd.id, null);
-    }
-    this.selectItem(this.itemToAdd);
+    if (this.isItemRecorded(this.itemToAdd.id)) return;
+    const item = this.itemToAdd;
+    this.drafts.set(characterId, item.id, null, item.name);
+    this.selectItem(item);
     this.bulkEditing.set(true);
     this.saveMessage.set('');
+    this.clearCatalogSearch();
   }
 
   save(): void {
@@ -504,7 +908,6 @@ export class InventoryPage {
     const item = this.selectedItem;
     const quantity = this.quantity;
     if (!characterId || !item || this.inventoryLoading() || this.inventoryError()) return;
-    this.saveErrorItem.set(null);
     if (!this.isValidQuantity(quantity)) {
       this.saveError.set('Enter a nonnegative whole quantity or leave it blank for unknown.');
       return;
@@ -526,17 +929,16 @@ export class InventoryPage {
           this.drafts.markSaved(characterId);
           if (this.context.characterId() === characterId && this.selectedItem?.id === item.id) {
             this.saveMessage.set(`${item.name} quantity saved.`);
-            this.saveMessageItem.set(item);
             if (!this.drafts.get(characterId, item.id)) {
               if (this.editingItemId() === item.id) this.pendingFocusItemId = item.id;
               this.editingItemId.set(null);
+              this.inlineEditOriginal = null;
             }
           }
         },
         error: () => {
           if (this.context.characterId() === characterId && this.selectedItem?.id === item.id) {
             this.saveError.set(`Could not save ${item.name}.`);
-            this.saveErrorItem.set(item);
           }
         },
       });
@@ -545,8 +947,6 @@ export class InventoryPage {
   saveBulk(): void {
     const characterId = this.context.characterId();
     if (!characterId || this.inventoryLoading() || this.inventoryError()) return;
-    this.saveErrorItem.set(null);
-    this.saveMessageItem.set(null);
     const submittedDrafts = this.drafts.forCharacter(characterId);
     if (submittedDrafts.length === 0) return;
     if (submittedDrafts.some((update) => !this.isValidQuantity(update.quantity))) {
@@ -586,7 +986,8 @@ export class InventoryPage {
   discardEdits(): void {
     const characterId = this.context.characterId();
     if (!characterId || this.drafts.hasPendingSave(characterId)) return;
-    if (this.drafts.forCharacter(characterId).length === 0) {
+    const pendingDrafts = this.drafts.forCharacter(characterId);
+    if (pendingDrafts.length === 0) {
       this.bulkEditing.set(false);
       this.editingItemId.set(null);
       return;
@@ -594,19 +995,40 @@ export class InventoryPage {
     if (!confirm('Discard unsaved inventory edits for this character?')) return;
     if (!this.drafts.clear(characterId)) return;
     this.bulkEditing.set(false);
+    this.inlineEditOriginal = null;
     this.saveError.set('');
     this.saveMessage.set('');
+    this.holdingsPage.update((page) => Math.min(page, this.holdingsPageCount() - 1));
     this.syncSelectedQuantity();
   }
 
-  visibleItems(): CatalogItem[] {
+  filteredHoldings(): InventoryItemRow[] {
     const characterId = this.context.characterId();
     if (!characterId) return [];
-    const itemIds = new Set([
-      ...this.inventory().map((entry) => entry.itemId),
-      ...this.drafts.forCharacter(characterId).map((draft) => draft.itemId),
-    ]);
-    return this.items().filter((item) => itemIds.has(item.id));
+    const itemsById = new Map<number, InventoryItemRow>();
+    for (const entry of this.inventory()) {
+      itemsById.set(entry.itemId, { id: entry.itemId, name: entry.name });
+    }
+    for (const draft of this.drafts.forCharacter(characterId)) {
+      if (itemsById.has(draft.itemId)) continue;
+      if (draft.itemName) {
+        itemsById.set(draft.itemId, { id: draft.itemId, name: draft.itemName });
+      }
+    }
+    const filter = this.holdingsFilter().trim().toLocaleLowerCase();
+    return Array.from(itemsById.values())
+      .filter((item) => item.name.toLocaleLowerCase().includes(filter))
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }
+
+  visibleItems(): InventoryItemRow[] {
+    const items = this.filteredHoldings();
+    const start = this.holdingsPage() * HOLDINGS_PAGE_SIZE;
+    return items.slice(start, start + HOLDINGS_PAGE_SIZE);
+  }
+
+  isItemRecorded(itemId: number): boolean {
+    return this.inventoryEntry(itemId) !== undefined || this.hasDraft(itemId);
   }
 
   quantityFor(itemId: number): number | null {
@@ -672,22 +1094,98 @@ export class InventoryPage {
     return quantity == null || (Number.isInteger(quantity) && quantity >= 0);
   }
 
+  onInlineQuantityKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      this.save();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      this.cancelInlineEdit();
+    }
+  }
+
+  cancelInlineEdit(): void {
+    const itemId = this.editingItemId();
+    if (itemId === null || this.hasPendingSave()) return;
+    const characterId = this.context.characterId();
+    const original = this.inlineEditOriginal;
+    if (characterId && original?.characterId === characterId && original.itemId === itemId) {
+      if (original.draft) {
+        this.drafts.set(characterId, itemId, original.draft.quantity, original.draft.itemName);
+      } else {
+        const draft = this.drafts.get(characterId, itemId);
+        if (draft) this.drafts.removeIfUnchanged(characterId, itemId, draft.revision);
+      }
+      this.quantity = original.quantity;
+    } else {
+      this.syncSelectedQuantity();
+    }
+    this.editingItemId.set(null);
+    this.inlineEditOriginal = null;
+    this.focusQuantityButton(itemId);
+  }
+
+  private moveActiveSuggestion(direction: 1 | -1): void {
+    const selectable = this.catalogSuggestions()
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => !this.isItemRecorded(item.id))
+      .map(({ index }) => index);
+    if (selectable.length === 0) return;
+    const current = selectable.indexOf(this.activeSuggestionIndex());
+    const next =
+      current === -1
+        ? direction === 1
+          ? 0
+          : selectable.length - 1
+        : (current + direction + selectable.length) % selectable.length;
+    this.activeSuggestionIndex.set(selectable[next]);
+  }
+
+  private clearCatalogSearch(): void {
+    const request = ++this.catalogSearchRequest;
+    this.catalogSearchRequests.next({ query: '', request });
+    this.catalogSearchTerm.set('');
+    this.itemToAdd = null;
+    this.catalogSuggestions.set([]);
+    this.catalogSearchLoading.set(false);
+    this.catalogSearchCompleted.set(false);
+    this.catalogSearchError.set(false);
+    this.catalogSearchDismissed.set(true);
+    this.activeSuggestionIndex.set(-1);
+  }
+
+  private focusQuantityButton(itemId: number): void {
+    afterNextRender(
+      () => {
+        this.quantityButtons
+          .find((button) => button.nativeElement.dataset['itemId'] === String(itemId))
+          ?.nativeElement.focus();
+      },
+      { injector: this.injector },
+    );
+  }
+
   private readonly characters = signal<Character[]>([]);
 
   private loadCharacterInventory(characterId: string | null): void {
     const request = ++this.characterRequest;
     const characterChanged = this.visibleCharacterId !== characterId;
     this.visibleCharacterId = characterId;
-    this.inventory.set([]);
-    this.quantity = null;
+    if (characterChanged) {
+      this.inventory.set([]);
+      this.quantity = null;
+    }
     this.inventoryError.set('');
     this.inventoryLoading.set(false);
     if (characterChanged) {
       this.bulkEditing.set(false);
       this.editingItemId.set(null);
       this.pendingFocusItemId = null;
+      this.inlineEditOriginal = null;
       this.saveError.set('');
       this.saveMessage.set('');
+      this.holdingsPage.set(0);
+      this.clearCatalogSearch();
     }
     if (!characterId) return;
 
@@ -700,6 +1198,12 @@ export class InventoryPage {
           character,
         ]);
         this.inventory.set(character.inventory ?? []);
+        if (this.selectedItem === null && character.inventory?.[0]) {
+          this.selectedItem = {
+            id: character.inventory[0].itemId,
+            name: character.inventory[0].name,
+          };
+        }
         this.inventoryLoading.set(false);
         this.syncSelectedQuantity();
         if (characterChanged) this.bulkEditing.set(this.draftCount() > 0);

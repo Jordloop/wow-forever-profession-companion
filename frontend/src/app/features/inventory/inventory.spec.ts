@@ -54,7 +54,7 @@ describe('InventoryPage', () => {
       character: vi.fn((id: string) =>
         of(id === firstCharacter.id ? firstCharacter : secondCharacter),
       ),
-      inventoryTotals: vi.fn(() => of([])),
+      inventoryTotals: vi.fn(() => of({ items: [], totalCount: 0 })),
       setInventory: vi.fn(() => of({})),
       setInventoryBulk: vi.fn(() => of({ updated: 0 })),
     };
@@ -63,6 +63,88 @@ describe('InventoryPage', () => {
       providers: [ApplicationContext, { provide: ApiService, useValue: api }],
     }).compileComponents();
     context = TestBed.inject(ApplicationContext);
+  });
+
+  it('debounces trimmed catalog searches and never requests fewer than three characters', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    vi.useFakeTimers();
+    try {
+      const input = fixture.nativeElement.querySelector('#catalog-item-search') as HTMLInputElement;
+      input.value = '  or ';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(api.items).not.toHaveBeenCalled();
+      expect(page.showCatalogSearchPanel()).toBe(false);
+
+      input.value = '  ore ';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(249);
+      expect(api.items).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      fixture.detectChanges();
+
+      expect(api.items).toHaveBeenCalledWith('ore', 10, 0);
+      expect(page.catalogSuggestions()).toEqual(catalog);
+      expect(page.showCatalogSearchPanel()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores stale catalog responses and prevents adding an already recorded draft twice', async () => {
+    const firstSearch = new Subject<CatalogItem[]>();
+    const secondSearch = new Subject<CatalogItem[]>();
+    api.items.mockImplementation((query: string) => (query === 'ore' ? firstSearch : secondSearch));
+    api.character.mockReturnValue(of({ ...firstCharacter, inventory: [] }));
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    vi.useFakeTimers();
+    try {
+      const input = fixture.nativeElement.querySelector('#catalog-item-search') as HTMLInputElement;
+      input.value = 'ore';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(250);
+      input.value = 'copper';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(250);
+      secondSearch.next([catalog[1]]);
+      firstSearch.next([catalog[0]]);
+      expect(page.catalogSuggestions()).toEqual([catalog[1]]);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    page.selectCatalogItem(catalog[1]);
+    page.addItem();
+    expect(page.draftCount()).toBe(1);
+    page.selectCatalogItem(catalog[1]);
+    page.addItem();
+    expect(page.draftCount()).toBe(1);
+    expect(page.visibleItems().map((item) => item.name)).toContain('Copper Bar');
+  });
+
+  it('paginates active holdings locally and preserves unknown versus known zero formatting', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const inventory = Array.from({ length: 27 }, (_, index) => ({
+      itemId: 3000 + index,
+      name: `Item ${String(index).padStart(2, '0')}`,
+      quantity: index === 0 ? 0 : null,
+      updatedAt: '2026-11-25T10:00:00Z',
+    }));
+    api.character.mockReturnValue(of({ ...firstCharacter, inventory }));
+    const page = await mount();
+
+    expect(page.visibleItems()).toHaveLength(25);
+    expect(page.holdingsPageCount()).toBe(2);
+    expect(page.displayQuantity(0)).toBe('0');
+    expect(page.displayQuantity(null)).toBe('--');
+
+    page.nextHoldingsPage();
+    expect(page.visibleItems()).toHaveLength(2);
+    page.setHoldingsFilter('item 26');
+    expect(page.holdingsPage()).toBe(0);
+    expect(page.visibleItems().map((item) => item.name)).toEqual(['Item 26']);
   });
 
   it('loads the selected character quantity and reloads the value for another item', async () => {
@@ -128,15 +210,17 @@ describe('InventoryPage', () => {
     context.selectCharacter(firstCharacter.id);
     const page = await mount();
     const refresh = new Subject<Character>();
+    const newItem = { ...catalog[1], id: 990000105, name: 'Tin Ore' };
     api.character.mockReturnValueOnce(refresh);
 
     page.editItem(2770, 20);
     page.saveBulk();
-    page.itemToAdd = catalog[1];
+    page.itemToAdd = newItem;
     page.addItem();
     fixture.detectChanges();
 
     expect(page.bulkEditing()).toBe(true);
+    expect(page.inventory()).toHaveLength(2);
     refresh.next(firstCharacter);
     refresh.complete();
     await fixture.whenStable();
@@ -199,6 +283,28 @@ describe('InventoryPage', () => {
     expect(api.setInventory).toHaveBeenNthCalledWith(2, firstCharacter.id, 2770, 30);
   });
 
+  it('cancels inline edits on Escape without losing a pre-existing draft', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+
+    page.startEditing({ id: 2770, name: 'Copper Ore' });
+    page.editSelectedQuantity(99);
+    page.cancelInlineEdit();
+    fixture.detectChanges();
+    expect(page.quantityFor(2770)).toBe(12);
+    expect(page.draftCount()).toBe(0);
+
+    page.editItem(2770, 25);
+    page.startEditing({ id: 2770, name: 'Copper Ore' });
+    page.editSelectedQuantity(35);
+    page.cancelInlineEdit();
+    fixture.detectChanges();
+
+    expect(page.quantityFor(2770)).toBe(25);
+    expect(page.draftCount()).toBe(1);
+    expect(context.hasUnsavedEdits()).toBe(true);
+  });
+
   it('keeps newer bulk edits and unsaved protection after a delayed response', async () => {
     context.selectCharacter(firstCharacter.id);
     const pendingSave = new Subject<object>();
@@ -254,21 +360,24 @@ describe('InventoryPage', () => {
     ]);
     context.selectCharacter(firstCharacter.id);
     api.inventoryTotals.mockReturnValue(
-      of([
-        {
-          itemId: 2770,
-          name: 'Copper Ore',
-          recordedTotal: 12,
-          characterCount: 2,
-          knownCharacterCount: 2,
-          totalCharacterCount: 3,
-          hasUnknown: true,
-          holdings: [
-            { characterId: firstCharacter.id, quantity: 12 },
-            { characterId: secondCharacter.id, quantity: 0 },
-          ],
-        },
-      ]),
+      of({
+        items: [
+          {
+            itemId: 2770,
+            name: 'Copper Ore',
+            recordedTotal: 12,
+            characterCount: 2,
+            knownCharacterCount: 2,
+            totalCharacterCount: 3,
+            hasUnknown: true,
+            holdings: [
+              { characterId: firstCharacter.id, quantity: 12 },
+              { characterId: secondCharacter.id, quantity: 0 },
+            ],
+          },
+        ],
+        totalCount: 1,
+      }),
     );
     await mount();
     const tables = fixture.nativeElement.querySelectorAll('table') as NodeListOf<HTMLTableElement>;
@@ -280,31 +389,31 @@ describe('InventoryPage', () => {
     expect(total?.textContent).toContain('Incomplete');
   });
 
-  it('credits catalog item names in holdings, totals and the add-item control', async () => {
+  it('does not repeat ordinary catalog attribution in holdings, totals or search controls', async () => {
     context.selectCharacter(firstCharacter.id);
     api.items.mockReturnValue(of([{ ...catalog[0], sourceProvider: 'FOREVERDB' }, catalog[1]]));
     api.inventoryTotals.mockReturnValue(
-      of([
-        {
-          itemId: 2770,
-          name: 'Copper Ore',
-          itemSourceProvider: 'FOREVERDB',
-          recordedTotal: 12,
-          characterCount: 1,
-          knownCharacterCount: 1,
-          totalCharacterCount: 1,
-          hasUnknown: false,
-          holdings: [{ characterId: firstCharacter.id, quantity: 12 }],
-        },
-      ]),
+      of({
+        items: [
+          {
+            itemId: 2770,
+            name: 'Copper Ore',
+            itemSourceProvider: 'FOREVERDB',
+            recordedTotal: 12,
+            characterCount: 1,
+            knownCharacterCount: 1,
+            totalCharacterCount: 1,
+            hasUnknown: false,
+            holdings: [{ characterId: firstCharacter.id, quantity: 12 }],
+          },
+        ],
+        totalCount: 1,
+      }),
     );
     await mount();
-    const link = 'app-source-attribution a[href="https://foreverdb.net"]';
-    const tables = fixture.nativeElement.querySelectorAll('table') as NodeListOf<HTMLTableElement>;
-    expect(tables[0].querySelector('tbody tr')?.querySelector(link)).not.toBeNull();
-    expect(tables[1].querySelector('tbody tr')?.querySelector(link)).not.toBeNull();
-    expect(fixture.nativeElement.querySelectorAll(link).length).toBeGreaterThanOrEqual(3);
-    expect(tables[0].querySelectorAll('tbody tr')[1].querySelector(link)).toBeNull();
+    expect(fixture.nativeElement.querySelectorAll('app-source-attribution')).toHaveLength(0);
+    expect(fixture.nativeElement.querySelector('#catalog-item-search')).not.toBeNull();
+    expect(api.items).not.toHaveBeenCalled();
   });
 
   it('clears unsaved protection only after confirmed discard', async () => {

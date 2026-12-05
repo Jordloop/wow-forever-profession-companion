@@ -5,6 +5,7 @@ export interface InventoryDraft {
   readonly itemId: number;
   readonly quantity: number | null;
   readonly revision: number;
+  readonly itemName?: string;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -25,9 +26,15 @@ export class InventoryDrafts {
     return Array.from(this.drafts.get(characterId)?.values() ?? []);
   }
 
-  set(characterId: string, itemId: number, quantity: number | null): void {
+  set(characterId: string, itemId: number, quantity: number | null, itemName?: string): void {
     const characterDrafts = this.drafts.get(characterId) ?? new Map<number, InventoryDraft>();
-    characterDrafts.set(itemId, { itemId, quantity, revision: ++this.revision });
+    const existing = characterDrafts.get(itemId);
+    characterDrafts.set(itemId, {
+      itemId,
+      quantity,
+      revision: ++this.revision,
+      itemName: itemName ?? existing?.itemName,
+    });
     this.drafts.set(characterId, characterDrafts);
     this.syncUnsavedState();
   }

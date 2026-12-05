@@ -82,7 +82,6 @@ test('shows observed market history on the full seven-day local-time domain', as
   }
   await expect(page.getByRole('button', { name: 'Median', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Lowest price', exact: true })).toBeVisible();
-  await expect(page.getByText(/missing intervals remain gaps/i)).toBeVisible();
 
   const geometry = await chart.evaluate((element) => {
     const points = Array.from(element.querySelectorAll('circle[data-series="minimum"]'));
@@ -111,6 +110,7 @@ test('shows observed market history on the full seven-day local-time domain', as
   expect(geometry.x).toHaveLength(4);
   expect(geometry.seriesPaths).toHaveLength(1);
   expect(geometry.seriesPaths[0]).toMatch(/^M .* L .* L /);
+  expect(geometry.seriesPaths[0].match(/L/g)).toHaveLength(2);
   expect(geometry.seriesPaths[0]).not.toMatch(/[CQ]/);
   expect(geometry.y.every((value) => value >= 20 && value <= 190)).toBe(true);
   expect(geometry.tooltip).toContain('2026-01-07T20:00:00Z');

@@ -14,14 +14,19 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
 
     await page.getByLabel('Character').selectOption({ label: firstName });
     await page.getByRole('link', { name: 'Inventory' }).click();
-    await page.getByLabel('Add inventory item').selectOption({ label: 'Copper Ore' });
-    await page.getByRole('button', { name: 'Add item', exact: true }).click();
+    await addInventoryItem(page, 'Copper Ore');
     await page.getByLabel('Copper Ore quantity', { exact: true }).fill('0');
     await page.getByRole('button', { name: 'Save all changes' }).click();
     await expect(page.getByRole('status').getByText('1 inventory item saved.')).toBeVisible();
 
-    await page.getByLabel('Add inventory item').selectOption({ label: 'Copper Bar' });
-    await page.getByRole('button', { name: 'Add item', exact: true }).click();
+    const catalogSearch = page.getByRole('combobox', { name: 'Add item' });
+    await catalogSearch.fill('Copper Ore');
+    const recordedSuggestion = page.getByRole('option', {
+      name: /Copper Ore.*Already recorded/,
+    });
+    await expect(recordedSuggestion).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Add item', exact: true })).toBeDisabled();
+    await addInventoryItem(page, 'Copper Bar');
     await page.getByLabel('Copper Ore quantity', { exact: true }).fill('5');
     await page.getByLabel('Copper Bar quantity', { exact: true }).fill('2');
     await page.getByRole('button', { name: 'Save all changes' }).click();
@@ -29,8 +34,7 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await expectTotal(page, 'Copper Ore', 5, 1, 'Incomplete: quantities missing or unknown');
 
     await selectCharacter(page, secondName);
-    await page.getByLabel('Add inventory item').selectOption({ label: 'Copper Ore' });
-    await page.getByRole('button', { name: 'Add item', exact: true }).click();
+    await addInventoryItem(page, 'Copper Ore');
     const secondQuantity = page.getByLabel('Copper Ore quantity', { exact: true });
     await expect(secondQuantity).toHaveValue('');
     await secondQuantity.fill('7');
@@ -54,6 +58,19 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
       `[BA-R006] character switch and inventory load: ${characterSwitchMs.toFixed(1)} ms`,
     );
     expect(characterSwitchMs).toBeLessThan(200);
+
+    const holdingsTable = page.getByRole('table').first();
+    const oreRow = page.getByRole('row', { name: /^Copper Ore / }).first();
+    const tableTopBefore = (await holdingsTable.boundingBox())?.y;
+    const rowTopBefore = (await oreRow.boundingBox())?.y;
+    const rowHeightBefore = (await oreRow.boundingBox())?.height;
+    const quantityWidthBefore = (await oreRow.getByRole('cell').first().boundingBox())?.width;
+    await page.getByRole('button', { name: 'Edit Copper Ore quantity' }).click();
+    const escapeQuantity = page.getByLabel('Copper Ore quantity (blank means unknown)');
+    await escapeQuantity.fill('9');
+    await escapeQuantity.press('Escape');
+    await expect(page.getByRole('button', { name: 'Edit Copper Ore quantity' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Edit Copper Ore quantity' })).toHaveText('7');
 
     const editStartedAt = await page.evaluate(() => performance.now());
     await page.getByRole('button', { name: 'Edit Copper Ore quantity' }).click();
@@ -85,6 +102,35 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     console.info(`[BA-R006] inventory save request: ${JSON.stringify(inventoryRequestTiming)}`);
     expect(inventoryEditMs).toBeLessThan(200);
 
+    expectStableMeasurement(tableTopBefore, (await holdingsTable.boundingBox())?.y);
+    expectStableMeasurement(rowTopBefore, (await oreRow.boundingBox())?.y);
+    expectStableMeasurement(rowHeightBefore, (await oreRow.boundingBox())?.height);
+    expectStableMeasurement(
+      quantityWidthBefore,
+      (await oreRow.getByRole('cell').first().boundingBox())?.width,
+    );
+
+    await page.getByRole('button', { name: 'Edit Copper Ore quantity' }).click();
+    const geometryQuantity = page.getByLabel('Copper Ore quantity (blank means unknown)');
+    await geometryQuantity.fill('9');
+    expectStableMeasurement(tableTopBefore, (await holdingsTable.boundingBox())?.y);
+    expectStableMeasurement(rowTopBefore, (await oreRow.boundingBox())?.y);
+    expectStableMeasurement(rowHeightBefore, (await oreRow.boundingBox())?.height);
+    expectStableMeasurement(
+      quantityWidthBefore,
+      (await oreRow.getByRole('cell').first().boundingBox())?.width,
+    );
+    await geometryQuantity.press('Escape');
+    await expect(page.getByRole('button', { name: 'Edit Copper Ore quantity' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Edit Copper Ore quantity' })).toHaveText('8');
+    expectStableMeasurement(tableTopBefore, (await holdingsTable.boundingBox())?.y);
+    expectStableMeasurement(rowTopBefore, (await oreRow.boundingBox())?.y);
+    expectStableMeasurement(rowHeightBefore, (await oreRow.boundingBox())?.height);
+    expectStableMeasurement(
+      quantityWidthBefore,
+      (await oreRow.getByRole('cell').first().boundingBox())?.width,
+    );
+
     await expect(page.getByRole('button', { name: 'Edit Copper Ore quantity' })).toBeFocused();
     await page.getByRole('button', { name: 'Edit Copper Ore quantity' }).click();
     const inlineQuantity = page.getByLabel('Copper Ore quantity (blank means unknown)');
@@ -92,8 +138,7 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await inlineQuantity.press('Tab');
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
 
-    await page.getByLabel('Add inventory item').selectOption({ label: 'Copper Bar' });
-    await page.getByRole('button', { name: 'Add item', exact: true }).click();
+    await addInventoryItem(page, 'Copper Bar');
     await page.getByRole('button', { name: 'Save all changes' }).click();
     await expect(page.getByRole('status').getByText('1 inventory item saved.')).toBeVisible();
     await expect(page.getByText('Incomplete: quantities missing or unknown').first()).toBeVisible();
@@ -114,8 +159,7 @@ test('blocks beforeunload while unsaved inventory edits are only in memory', asy
     await createCharacter(page, name);
     await selectCharacter(page, name);
     await page.getByRole('link', { name: 'Inventory' }).click();
-    await page.getByLabel('Add inventory item').selectOption({ label: 'Copper Ore' });
-    await page.getByRole('button', { name: 'Add item', exact: true }).click();
+    await addInventoryItem(page, 'Copper Ore');
     await page.getByLabel('Copper Ore quantity', { exact: true }).fill('6');
 
     const preventedBeforeDiscard = await page.evaluate(() => {
@@ -126,8 +170,8 @@ test('blocks beforeunload while unsaved inventory edits are only in memory', asy
     expect(preventedBeforeDiscard).toBe(true);
 
     page.once('dialog', (confirm) => confirm.accept());
-    await page.getByRole('button', { name: 'Discard edits', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Discard edits', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Discard', exact: true })).toHaveCount(0);
     const prevented = await page.evaluate(() => {
       const event = new Event('beforeunload', { cancelable: true });
       window.dispatchEvent(event);
@@ -150,17 +194,63 @@ async function expectTotal(
     .getByRole('table')
     .nth(1)
     .getByRole('row', { name: new RegExp(`^${item} `) });
-  const cells = row.getByRole('cell');
-  const count = await cells.count();
   await expect
-    .poll(async () => Number(await cells.nth(count - 3).textContent()))
+    .poll(async () => {
+      const cells = row.getByRole('cell');
+      const count = await cells.count();
+      return Number(await cells.nth(count - 3).textContent());
+    })
     .toBeGreaterThanOrEqual(minimumQuantity);
   await expect
     .poll(async () =>
-      Number((await cells.nth(count - 2).textContent())?.match(/\((\d+) recorded\)/)?.[1]),
+      Number(
+        (
+          await row
+            .getByRole('cell')
+            .nth((await row.getByRole('cell').count()) - 2)
+            .textContent()
+        )?.match(/\((\d+) recorded\)/)?.[1],
+      ),
     )
     .toBeGreaterThanOrEqual(minimumCharacters);
-  await expect(cells.nth(count - 1)).toHaveText(completeness);
+  const completenessCell = async () => {
+    const cells = row.getByRole('cell');
+    const count = await cells.count();
+    return (await cells.nth(count - 1).textContent())?.trim() ?? '';
+  };
+  if (completeness === 'Complete') {
+    await expect
+      .poll(async () => {
+        const cells = row.getByRole('cell');
+        const count = await cells.count();
+        const coverage =
+          (await cells.nth(count - 2).textContent())?.match(/(\d+)\s*\/\s*(\d+)\s*known/) ?? null;
+        const status = await completenessCell();
+        if (!coverage) return false;
+        return (
+          status ===
+          (Number(coverage[1]) === Number(coverage[2])
+            ? 'Complete'
+            : 'Incomplete: quantities missing or unknown')
+        );
+      })
+      .toBe(true);
+  } else {
+    await expect.poll(completenessCell).toBe(completeness);
+  }
+}
+
+function expectStableMeasurement(before: number | undefined, after: number | undefined): void {
+  expect(before).toBeDefined();
+  expect(after).toBeDefined();
+  expect(Math.abs((after ?? 0) - (before ?? 0))).toBeLessThanOrEqual(1);
+}
+
+async function addInventoryItem(page: Page, name: string): Promise<void> {
+  const search = page.getByRole('combobox', { name: 'Add item' });
+  await search.fill(name);
+  await page.getByRole('option', { name, exact: true }).click();
+  await page.getByRole('button', { name: 'Add item', exact: true }).click();
 }
 
 async function createCharacter(page: Page, name: string): Promise<void> {

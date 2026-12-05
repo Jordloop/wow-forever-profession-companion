@@ -172,10 +172,47 @@ public class JdbcCharacterRepository implements CharacterRepository {
     }
 
     @Override
+    public List<Map<String, Object>> inventoryTotals(int limit, int offset) {
+        return jdbc.queryForList("""
+            SELECT v.item_id AS "internalItemId",
+                   count(v.character_id) AS "characterCount",
+                   sum(v.quantity) AS "recordedTotal",
+                   count(v.quantity) < (SELECT count(*) FROM character_profile) AS "hasUnknown",
+                   count(v.quantity) AS "knownCharacterCount",
+                   (SELECT count(*) FROM character_profile) AS "totalCharacterCount"
+            FROM inventory_entry v
+            JOIN catalog_item item ON item.id = v.item_id
+            GROUP BY v.item_id, item.name, item.canonical_id
+            ORDER BY lower(item.name), item.name, item.canonical_id
+            LIMIT ? OFFSET ?
+            """, limit, offset);
+    }
+
+    @Override
+    public long inventoryTotalCount() {
+        Long count = jdbc.queryForObject(
+                "SELECT count(DISTINCT item_id) FROM inventory_entry", Long.class);
+        return count == null ? 0 : count;
+    }
+
+    @Override
     public List<Map<String, Object>> inventoryHoldings() {
         return jdbc.queryForList("""
             SELECT item_id AS "internalItemId", character_id AS "characterId", quantity
             FROM inventory_entry ORDER BY item_id, character_id
             """);
+    }
+
+    @Override
+    public List<Map<String, Object>> inventoryHoldings(List<Long> internalItemIds) {
+        if (internalItemIds.isEmpty()) return List.of();
+        String placeholders = String.join(",", java.util.Collections.nCopies(
+                internalItemIds.size(), "?"));
+        return jdbc.queryForList("""
+            SELECT item_id AS "internalItemId", character_id AS "characterId", quantity
+            FROM inventory_entry
+            WHERE item_id IN (%s)
+            ORDER BY item_id, character_id
+            """.formatted(placeholders), internalItemIds.toArray());
     }
 }

@@ -2390,6 +2390,21 @@ class DatabaseIntegrationTest {
         assertTrue(totals.body().contains(
                 "\"itemId\":2840,\"name\":\"Copper Bar\",\"characterCount\":2,"
                         + "\"recordedTotal\":7,\"hasUnknown\":false"));
+
+        HttpRequest pagedTotalsRead = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort
+                                + "/api/v1/inventory/totals?limit=1&offset=1"))
+                .GET().build();
+        HttpResponse<String> pagedTotals = httpClient.send(
+                pagedTotalsRead, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, pagedTotals.statusCode());
+        assertEquals("true", pagedTotals.headers()
+                .firstValue("X-Inventory-Totals-Paginated").orElse(""));
+        assertEquals("2", pagedTotals.headers()
+                .firstValue("X-Inventory-Totals-Count").orElse(""));
+        assertTrue(pagedTotals.body().contains(
+                "\"itemId\":2770,\"name\":\"Copper Ore\",\"characterCount\":2,"
+                        + "\"recordedTotal\":0,\"hasUnknown\":true"));
     }
 
     @Test
