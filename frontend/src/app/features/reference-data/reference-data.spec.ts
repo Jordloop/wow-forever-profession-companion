@@ -412,7 +412,7 @@ describe('ReferenceDataPage', () => {
     expect(gap).toBeDefined();
   });
 
-  it('renders the required linked ForeverDB attribution beside source values', async () => {
+  it('keeps linked ForeverDB provenance in details instead of repeating it in Browse tables', async () => {
     api.professionReference.mockReturnValue(
       of([
         {
@@ -564,8 +564,16 @@ describe('ReferenceDataPage', () => {
     const rankCap = Array.from(
       fixture.nativeElement.querySelectorAll('tr') as NodeListOf<HTMLTableRowElement>,
     ).find((row) => row.textContent?.includes('Rank cap'));
+    expect(rankCap?.textContent).toContain('Provider');
     expect(
-      rankCap?.querySelector('app-source-attribution a[href="https://foreverdb.net"]'),
+      fixture.nativeElement.querySelectorAll(
+        '.browse-layout table app-source-attribution a[href="https://foreverdb.net"]',
+      ).length,
+    ).toBe(0);
+    expect(
+      fixture.nativeElement.querySelector(
+        '.browse-layout .detail-panel details.data-details app-source-attribution a[href="https://foreverdb.net"]',
+      ),
     ).not.toBeNull();
     const minimumSkillRow = Array.from(
       fixture.nativeElement.querySelectorAll('tr') as NodeListOf<HTMLTableRowElement>,
@@ -626,7 +634,21 @@ describe('ReferenceDataPage', () => {
     fixture.detectChanges();
     expect(api.recipeMaterials).toHaveBeenCalledWith('MINING_RECIPE');
     expect(fixture.nativeElement.textContent).toContain('Copper Ore');
-    expect(fixture.nativeElement.textContent).toContain('ForeverDB.net');
+    const materialRow = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.materials-section table tbody tr',
+      ) as NodeListOf<HTMLTableRowElement>,
+    ).find((row) => row.textContent?.includes('Copper Ore'));
+    expect(materialRow?.textContent).toContain('Provider');
+    expect(
+      materialRow?.querySelector('app-source-attribution a[href="https://foreverdb.net"]'),
+    ).toBeNull();
+    const materialDetails = fixture.nativeElement.querySelector(
+      'details.compact-details',
+    ) as HTMLDetailsElement | null;
+    expect(
+      materialDetails?.querySelector('app-source-attribution a[href="https://foreverdb.net"]'),
+    ).not.toBeNull();
   });
 
   it('filters issues before pagination and distinguishes missing, unresolved and conflicting values', () => {
@@ -753,6 +775,60 @@ describe('ReferenceDataPage', () => {
     expect(fixture.componentInstance.fieldValue('minimumSkill', 0)).toBe('0');
     expect(fixture.componentInstance.fieldValue('minimumSkill', null)).toBe('--');
     expect(fixture.componentInstance.fieldValue('eligibilityStatus', 'UNKNOWN')).toBe('Unknown');
+  });
+
+  it('keeps provider links out of default tables while retaining detailed provenance', () => {
+    const source = {
+      value: 1,
+      provider: 'FOREVERDB',
+      provenance: 'ForeverDB',
+      sourceObservedAt: '2025-01-01T00:00:00Z',
+      retrievedAt: '2025-01-01T00:01:00Z',
+      verificationStatus: 'UNVERIFIED',
+      eligible: true,
+    };
+    const providerReference = {
+      ...reference('Mining', 'copper-ore'),
+      subjectType: 'gathering',
+      displayName: 'Copper Ore',
+      itemSourceProvider: 'FOREVERDB',
+      fields: {
+        minimumSkill: effectiveField(1, 1, { sources: [source] }),
+      },
+    } satisfies ProfessionReference;
+    fixture.componentInstance.referenceRows.set([providerReference]);
+    fixture.detectChanges();
+
+    const tableAttributions = () =>
+      fixture.nativeElement.querySelectorAll(
+        'table app-source-attribution a[href="https://foreverdb.net"]',
+      ).length;
+    expect(tableAttributions()).toBe(0);
+
+    fixture.componentInstance.view.set('browse');
+    fixture.componentInstance.setBrowseSearch('Copper Ore');
+    fixture.detectChanges();
+    expect(tableAttributions()).toBe(0);
+    expect(fixture.nativeElement.querySelector('.detail-panel table')?.textContent).toContain(
+      'Provider',
+    );
+    expect(
+      fixture.nativeElement.querySelector(
+        '.detail-panel details.data-details app-source-attribution a[href="https://foreverdb.net"]',
+      ),
+    ).not.toBeNull();
+
+    fixture.componentInstance.view.set('corrections');
+    fixture.detectChanges();
+    expect(tableAttributions()).toBe(0);
+
+    fixture.componentInstance.view.set('gathering');
+    fixture.detectChanges();
+    expect(tableAttributions()).toBe(0);
+    const referenceRow = Array.from(
+      fixture.nativeElement.querySelectorAll('table tbody tr') as NodeListOf<HTMLTableRowElement>,
+    ).find((row) => row.textContent?.includes('Copper Ore'));
+    expect(referenceRow?.textContent).toContain('Provider');
   });
 
   it('uses bounded debounced keyboard catalog search for gathering references', async () => {

@@ -415,12 +415,6 @@
                     <td>{{ fieldValue(field.name, field.value) }}</td>
                     <td>
                       {{ fieldSourceLabel(field.field, entry.record, field.name) }}
-                      @if (browseFieldAttribution(field.field, entry.record).length > 0) {
-                        <app-source-attribution
-                          [sources]="browseFieldAttribution(field.field, entry.record)"
-                          [providerSources]="providerSourcesForField(field.field)"
-                        />
-                      }
                     </td>
                     <td>
                       @if (canCorrect(entry.record, field.name)) {
@@ -544,12 +538,6 @@
                     <td>{{ fieldValue(field.name, field.value) }}</td>
                     <td>
                       {{ fieldSourceLabel(field.field, entry.record, field.name) }}
-                      @if (browseFieldAttribution(field.field, entry.record).length > 0) {
-                        <app-source-attribution
-                          [sources]="browseFieldAttribution(field.field, entry.record)"
-                          [providerSources]="providerSourcesForField(field.field)"
-                        />
-                      }
                     </td>
                     <td>
                       @if (canCorrect(entry.record, field.name)) {
@@ -631,12 +619,6 @@
                               'quantity'
                             )
                           }}
-                          @if (attributionForProvider(material.itemSourceProvider).length > 0) {
-                            <app-source-attribution
-                              [sources]="attributionForProvider(material.itemSourceProvider)"
-                              [providerSources]="material.sources ?? []"
-                            />
-                          }
                         </td>
                         <td>
                           @if (canCorrect(material, 'quantity')) {
@@ -684,6 +666,17 @@
                     <dt>Provenance</dt>
                     <dd>{{ formatMissing(material.provenance) }}</dd>
                   </dl>
+                  @if (
+                    attributionForProvider(material.itemSourceProvider, material.provenance)
+                      .length > 0
+                  ) {
+                    <app-source-attribution
+                      [sources]="
+                        attributionForProvider(material.itemSourceProvider, material.provenance)
+                      "
+                      [providerSources]="material.sources ?? []"
+                    />
+                  }
                   @for (field of browseFieldRows(material); track field.name) {
                     @if (field.field; as observation) {
                       <p>
@@ -834,12 +827,6 @@
                   <td>{{ fieldValue(field.name, field.value) }}</td>
                   <td>
                     {{ fieldSourceLabel(field.field, entry.record, field.name) }}
-                    @if (browseFieldAttribution(field.field, entry.record).length > 0) {
-                      <app-source-attribution
-                        [sources]="browseFieldAttribution(field.field, entry.record)"
-                        [providerSources]="providerSourcesForField(field.field)"
-                      />
-                    }
                   </td>
                 </tr>
               }
@@ -867,6 +854,17 @@
               <dt>Provenance</dt>
               <dd>{{ formatMissing(entry.record.provenance) }}</dd>
             </dl>
+            @if (
+              attributionForProvider(entry.record.itemSourceProvider, entry.record.provenance)
+                .length > 0
+            ) {
+              <app-source-attribution
+                [sources]="
+                  attributionForProvider(entry.record.itemSourceProvider, entry.record.provenance)
+                "
+                [providerSources]="entry.record.sources ?? []"
+              />
+            }
           </details>
         }
       } @else {
@@ -1327,26 +1325,6 @@
                       'minimumSkill'
                     )
                   }}
-                  @if (
-                    attributionForProvider(
-                      reference.fields['minimumSkill']?.sourceProvider ??
-                        reference.itemSourceProvider,
-                      reference.fields['minimumSkill']?.provenance ?? reference.provenance
-                    ).length > 0
-                  ) {
-                    <app-source-attribution
-                      [sources]="
-                        attributionForProvider(
-                          reference.fields['minimumSkill']?.sourceProvider ??
-                            reference.itemSourceProvider,
-                          reference.fields['minimumSkill']?.provenance ?? reference.provenance
-                        )
-                      "
-                      [providerSources]="
-                        providerSourcesForField(reference.fields['minimumSkill'] ?? null)
-                      "
-                    />
-                  }
                 </td>
               </tr>
             }

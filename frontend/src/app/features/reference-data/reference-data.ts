@@ -1460,25 +1460,6 @@ export class ReferenceDataPage {
       : 'Unresolved';
   }
 
-  browseFieldAttribution(
-    field: EffectiveReferenceField | null,
-    record: ProfessionReference | ProfessionRecipe | RecipeMaterial,
-  ): readonly DataSource[] {
-    if (field?.precedence === 'MANUAL') return [];
-    if (field?.sourceProvider || field?.provenance) {
-      return this.attributionForProvider(field.sourceProvider, field.provenance);
-    }
-    if (field?.sources.length) return this.attributionForSources(field.sources);
-    if ('subjectType' in record) {
-      if (field) return [];
-      return this.attributionForProvider(record.itemSourceProvider, record.provenance);
-    }
-    if ('outputQuantity' in record) {
-      return this.attributionForProvider(record.sourceProvider, record.provenance);
-    }
-    return this.attributionForProvider(record.itemSourceProvider, record.provenance);
-  }
-
   providerSourcesForField(field: EffectiveReferenceField | null) {
     return field ? this.providerSourcesForSources(field.sources) : [];
   }
