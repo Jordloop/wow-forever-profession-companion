@@ -352,7 +352,7 @@ describe('InventoryPage', () => {
     ]);
   });
 
-  it('shows all-character coverage and preserves zero and missing holdings', async () => {
+  it('shows partial totals with accessible context and preserves zero and missing holdings', async () => {
     context.setCharacters([
       { id: firstCharacter.id, name: firstCharacter.name },
       { id: secondCharacter.id, name: secondCharacter.name },
@@ -385,8 +385,29 @@ describe('InventoryPage', () => {
     expect(total?.textContent).toContain('12');
     expect(total?.textContent).toContain('0');
     expect(total?.textContent).toContain('--');
-    expect(total?.textContent).toContain('2 / 3 known');
-    expect(total?.textContent).toContain('Incomplete');
+    expect(total?.textContent).toContain('12*');
+    expect(total?.querySelector('[aria-label*="known subtotal"]')).not.toBeNull();
+    expect(tables[1].querySelectorAll('thead th')).toHaveLength(5);
+  });
+
+  it('resets totals paging and ignores responses from an obsolete filter', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    const oldRequest = new Subject<{ items: never[]; totalCount: number }>();
+    api.inventoryTotals.mockReturnValueOnce(oldRequest);
+    page.totalsPage.set(1);
+    page.loadTotals();
+    vi.useFakeTimers();
+    try {
+      page.setTotalsFilter('ore');
+      expect(page.totalsPage()).toBe(0);
+      oldRequest.next({ items: [], totalCount: 99 });
+      expect(page.totalsTotalCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(api.inventoryTotals).toHaveBeenLastCalledWith(25, 0, 'ore');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not repeat ordinary catalog attribution in holdings, totals or search controls', async () => {

@@ -172,7 +172,7 @@ public class JdbcCharacterRepository implements CharacterRepository {
     }
 
     @Override
-    public List<Map<String, Object>> inventoryTotals(int limit, int offset) {
+    public List<Map<String, Object>> inventoryTotals(int limit, int offset, String search) {
         return jdbc.queryForList("""
             SELECT v.item_id AS "internalItemId",
                    count(v.character_id) AS "characterCount",
@@ -182,16 +182,21 @@ public class JdbcCharacterRepository implements CharacterRepository {
                    (SELECT count(*) FROM character_profile) AS "totalCharacterCount"
             FROM inventory_entry v
             JOIN catalog_item item ON item.id = v.item_id
+            WHERE strpos(lower(item.name), lower(?)) > 0
             GROUP BY v.item_id, item.name, item.canonical_id
             ORDER BY lower(item.name), item.name, item.canonical_id
             LIMIT ? OFFSET ?
-            """, limit, offset);
+            """, search, limit, offset);
     }
 
     @Override
-    public long inventoryTotalCount() {
-        Long count = jdbc.queryForObject(
-                "SELECT count(DISTINCT item_id) FROM inventory_entry", Long.class);
+    public long inventoryTotalCount(String search) {
+        Long count = jdbc.queryForObject("""
+            SELECT count(DISTINCT v.item_id)
+            FROM inventory_entry v
+            JOIN catalog_item item ON item.id = v.item_id
+            WHERE strpos(lower(item.name), lower(?)) > 0
+            """, Long.class, search);
         return count == null ? 0 : count;
     }
 

@@ -12,9 +12,20 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await createCharacter(page, firstName);
     await createCharacter(page, secondName);
 
-    await page.getByLabel('Character').selectOption({ label: firstName });
+    await page.getByLabel('Character', { exact: true }).selectOption({ label: firstName });
     await page.getByRole('link', { name: 'Inventory' }).click();
-    await addInventoryItem(page, 'Copper Ore');
+    const addSearch = page.getByRole('combobox', { name: 'Add item' });
+    await addSearch.fill('copper o');
+    await expect(page.getByRole('option', { name: 'Copper Ore', exact: true })).toBeVisible();
+    await addSearch.press('ArrowDown');
+    await addSearch.press('Escape');
+    await expect(page.getByRole('listbox', { name: 'Catalog item suggestions' })).toHaveCount(0);
+    await addSearch.fill('copper or');
+    await expect(page.getByRole('option', { name: 'Copper Ore', exact: true })).toBeVisible();
+    await addSearch.press('ArrowDown');
+    await addSearch.press('Enter');
+    await page.getByRole('button', { name: 'Add item', exact: true }).click();
+    await expect(addSearch).toHaveValue('');
     await page.getByLabel('Copper Ore quantity', { exact: true }).fill('0');
     await page.getByRole('button', { name: 'Save all changes' }).click();
     await expect(page.getByRole('status').getByText('1 inventory item saved.')).toBeVisible();
@@ -31,7 +42,7 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await page.getByLabel('Copper Bar quantity', { exact: true }).fill('2');
     await page.getByRole('button', { name: 'Save all changes' }).click();
     await expect(page.getByRole('status').getByText('2 inventory items saved.')).toBeVisible();
-    await expectTotal(page, 'Copper Ore', 5, 1, 'Incomplete: quantities missing or unknown');
+    await expectTotal(page, 'Copper Ore', '5*');
 
     await selectCharacter(page, secondName);
     await addInventoryItem(page, 'Copper Ore');
@@ -44,11 +55,11 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await expect(page.getByLabel('Copper Ore quantity', { exact: true })).toHaveValue('7');
     await page.getByRole('button', { name: 'Save all changes' }).click();
     await expect(page.getByRole('status').getByText('1 inventory item saved.')).toBeVisible();
-    await expectTotal(page, 'Copper Ore', 12, 2, 'Complete');
+    await expectTotal(page, 'Copper Ore', '12');
 
-    await page.getByLabel('Character').selectOption({ label: firstName });
+    await page.getByLabel('Character', { exact: true }).selectOption({ label: firstName });
     const switchStartedAt = await page.evaluate(() => performance.now());
-    await page.getByLabel('Character').selectOption({ label: secondName });
+    await page.getByLabel('Character', { exact: true }).selectOption({ label: secondName });
     await expect(page.getByRole('button', { name: 'Edit Copper Ore quantity' })).toHaveText('7');
     const characterSwitchMs = await page.evaluate(
       (startedAt) => performance.now() - startedAt,
@@ -127,6 +138,7 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     console.info(`[BA-R006] inventory edit and save: ${inventoryEditMs.toFixed(1)} ms`);
     console.info(`[BA-R006] inventory save request: ${JSON.stringify(inventoryRequestTiming)}`);
     expect(inventoryEditMs).toBeLessThan(200);
+    await expectTotal(page, 'Copper Ore', '13');
 
     expectStableMeasurement(tableTopBefore, (await holdingsTable.boundingBox())?.y);
     expectStableMeasurement(rowTopBefore, (await oreRow.boundingBox())?.y);
@@ -167,7 +179,7 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await addInventoryItem(page, 'Copper Bar');
     await page.getByRole('button', { name: 'Save all changes' }).click();
     await expect(page.getByRole('status').getByText('1 inventory item saved.')).toBeVisible();
-    await expect(page.getByText('Incomplete: quantities missing or unknown').first()).toBeVisible();
+    await expectTotal(page, 'Copper Bar', '2*');
   } finally {
     if (!page.isClosed()) {
       await deleteCharacter(page, firstName);
@@ -209,60 +221,160 @@ test('blocks beforeunload while unsaved inventory edits are only in memory', asy
   }
 });
 
-async function expectTotal(
-  page: Page,
-  item: string,
-  minimumQuantity: number,
-  minimumCharacters: number,
-  completeness: string,
-): Promise<void> {
+test('scales filtered cross-character inventory with pinned columns', async ({ page }) => {
+  test.setTimeout(90_000);
+  let characterCount = 1;
+  const characters = Array.from({ length: 8 }, (_, index) => ({
+    id: `fixture-${index}`,
+    name: index === 0 ? 'A very long character name for layout inspection' : `Character ${index}`,
+  }));
+  const names = [
+    'Alpha complete',
+    'Beta partial',
+    'Gamma unknown',
+    ...Array.from({ length: 30 }, (_, index) => `Item ${String(index).padStart(2, '0')}`),
+  ];
+  await page.route('**/api/v1/characters', (route) =>
+    route.fulfill({ json: characters.slice(0, characterCount) }),
+  );
+  await page.route('**/api/v1/characters/fixture-*', (route) =>
+    route.fulfill({
+      json: {
+        ...characters[0],
+        inventory: names.map((name, itemId) => ({
+          itemId: itemId + 1,
+          name,
+          quantity: itemId === 0 ? 0 : null,
+          updatedAt: '2026-11-25T10:00:00Z',
+        })),
+      },
+    }),
+  );
+  await page.route('**/api/v1/inventory/totals?*', (route) => {
+    const url = new URL(route.request().url());
+    const filter = (url.searchParams.get('search') ?? '').toLowerCase();
+    const offset = Number(url.searchParams.get('offset'));
+    const limit = Number(url.searchParams.get('limit'));
+    const totals = names
+      .filter((name) => name.toLowerCase().includes(filter))
+      .map((name, itemId) => {
+        const holdings =
+          name === 'Gamma unknown'
+            ? [{ characterId: characters[0].id, quantity: null }]
+            : name === 'Beta partial'
+              ? [{ characterId: characters[0].id, quantity: 0 }]
+              : characters.slice(0, characterCount).map(({ id }, index) => ({
+                  characterId: id,
+                  quantity: index === 0 ? 0 : 2,
+                }));
+        const known = holdings.filter(({ quantity }) => quantity !== null);
+        return {
+          itemId,
+          name,
+          holdings,
+          recordedTotal: known.length
+            ? known.reduce((sum, item) => sum + (item.quantity ?? 0), 0)
+            : null,
+          hasUnknown: known.length < characterCount,
+          knownCharacterCount: known.length,
+          totalCharacterCount: characterCount,
+          characterCount: holdings.length,
+        };
+      });
+    return route.fulfill({
+      json: totals.slice(offset, offset + limit),
+      headers: {
+        'X-Inventory-Totals-Paginated': 'true',
+        'X-Inventory-Totals-Filtered': 'true',
+        'X-Inventory-Totals-Count': String(totals.length),
+      },
+    });
+  });
+
+  for (const count of [1, 2, 3, 5, 8]) {
+    characterCount = count;
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/inventory');
+    await page.getByLabel('Character', { exact: true }).selectOption({ label: characters[0].name });
+    const addWidth = await page.locator('.add-controls').evaluate((element) => element.clientWidth);
+    expect(addWidth).toBeGreaterThanOrEqual(300);
+    expect(addWidth).toBeLessThanOrEqual(400);
+    const region = page.getByRole('region', { name: 'Inventory across characters table' });
+    const table = region.getByRole('table');
+    await expect(table.getByRole('columnheader')).toHaveCount(count + 2);
+    await expect(table.getByRole('columnheader', { name: characters[0].name })).toHaveAttribute(
+      'title',
+      characters[0].name,
+    );
+    await expectTotal(page, 'Alpha complete', String((count - 1) * 2));
+    await expectTotal(page, 'Beta partial', count === 1 ? '0' : '0*');
+    await expectTotal(page, 'Gamma unknown', '--');
+    const beta = table.getByRole('row', { name: /^Beta partial / });
+    await expect(beta.getByRole('cell').first()).toHaveText('0');
+    if (count > 1) await expect(beta.getByRole('cell').nth(1)).toHaveText('--');
+
+    for (const viewport of [
+      { width: 1024, height: 768 },
+      { width: 1280, height: 800 },
+      { width: 1920, height: 1080 },
+    ]) {
+      await page.setViewportSize(viewport);
+      const itemHeader = table.getByRole('columnheader', { name: 'Item', exact: true });
+      const totalHeader = table.getByRole('columnheader', { name: 'Total', exact: true });
+      const before = [await itemHeader.boundingBox(), await totalHeader.boundingBox()];
+      const scrollable = await region.evaluate(
+        (element) => element.scrollWidth > element.clientWidth,
+      );
+      if (count === 8 && viewport.width <= 1280) expect(scrollable).toBe(true);
+      if (scrollable) {
+        await region.evaluate((element) => (element.scrollLeft = element.scrollWidth));
+        expectStableMeasurement(before[0]?.x, (await itemHeader.boundingBox())?.x);
+        expectStableMeasurement(before[1]?.x, (await totalHeader.boundingBox())?.x);
+        await region.evaluate((element) => (element.scrollLeft = 0));
+      }
+      const headerY = (await itemHeader.boundingBox())?.y;
+      await region.evaluate((element) => (element.scrollTop = element.scrollHeight));
+      expectStableMeasurement(headerY, (await itemHeader.boundingBox())?.y);
+      await region.evaluate((element) => (element.scrollTop = 0));
+    }
+  }
+
+  const holdingsFilter = page.getByLabel('Filter holdings');
+  const totalsFilter = page.getByLabel('Filter items', { exact: true });
+  const totalsNavigation = page.getByRole('navigation', { name: 'Recorded totals pagination' });
+  await totalsNavigation.getByRole('button', { name: 'Next' }).click();
+  await expect(totalsNavigation).toContainText('Page 2 of 2');
+  await holdingsFilter.fill('alpha');
+  await totalsFilter.fill('iTeM 29');
+  await expect(page.getByRole('row', { name: /^Item 29 / })).toBeVisible();
+  await expect(totalsNavigation).toContainText('Page 1 of 1');
+  await expect(totalsNavigation).toContainText('1 matching items');
+  await expect(holdingsFilter).toHaveValue('alpha');
+  await expect(page.getByRole('combobox', { name: 'Add item' })).toHaveValue('');
+  const region = page.getByRole('region', { name: 'Inventory across characters table' });
+  const smallHeight = await region.evaluate((element) => element.clientHeight);
+  expect(smallHeight).toBeLessThan(100);
+  await totalsFilter.fill('no matching fixture');
+  await expect(
+    page.getByText('No inventory items match this filter. 0 matching items.'),
+  ).toBeVisible();
+  await totalsFilter.clear();
+  await expect(totalsNavigation).toContainText('33 matching items');
+  const dimensions = await region.evaluate((element) => ({
+    height: element.clientHeight,
+    content: element.scrollHeight,
+  }));
+  expect(dimensions.content).toBeGreaterThan(dimensions.height);
+});
+
+async function expectTotal(page: Page, item: string, expected: string): Promise<void> {
   const row = page
     .getByRole('table')
     .nth(1)
     .getByRole('row', { name: new RegExp(`^${item} `) });
-  await expect
-    .poll(async () => {
-      const cells = row.getByRole('cell');
-      const count = await cells.count();
-      return Number(await cells.nth(count - 3).textContent());
-    })
-    .toBeGreaterThanOrEqual(minimumQuantity);
-  await expect
-    .poll(async () =>
-      Number(
-        (
-          await row
-            .getByRole('cell')
-            .nth((await row.getByRole('cell').count()) - 2)
-            .textContent()
-        )?.match(/\((\d+) recorded\)/)?.[1],
-      ),
-    )
-    .toBeGreaterThanOrEqual(minimumCharacters);
-  const completenessCell = async () => {
-    const cells = row.getByRole('cell');
-    const count = await cells.count();
-    return (await cells.nth(count - 1).textContent())?.trim() ?? '';
-  };
-  if (completeness === 'Complete') {
-    await expect
-      .poll(async () => {
-        const cells = row.getByRole('cell');
-        const count = await cells.count();
-        const coverage =
-          (await cells.nth(count - 2).textContent())?.match(/(\d+)\s*\/\s*(\d+)\s*known/) ?? null;
-        const status = await completenessCell();
-        if (!coverage) return false;
-        return (
-          status ===
-          (Number(coverage[1]) === Number(coverage[2])
-            ? 'Complete'
-            : 'Incomplete: quantities missing or unknown')
-        );
-      })
-      .toBe(true);
-  } else {
-    await expect.poll(completenessCell).toBe(completeness);
+  await expect(row.getByRole('cell').last()).toHaveText(expected);
+  if (expected.endsWith('*')) {
+    await expect(row.getByLabel(/known subtotal; some character quantities/)).toBeVisible();
   }
 }
 

@@ -177,13 +177,14 @@ public class CharacterService {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public InventoryTotalsPage inventoryTotals(int limit, int offset) {
+    public InventoryTotalsPage inventoryTotals(int limit, int offset, String search) {
         if (limit < 1 || limit > 100 || offset < 0) {
             throw new InvalidRequestException("INVENTORY_TOTALS_PAGE_INVALID",
                     "Inventory totals pages must use a limit from 1 to 100 and a non-negative offset.");
         }
-        List<Map<String, Object>> rows = repository.inventoryTotals(limit, offset);
-        long totalCount = repository.inventoryTotalCount();
+        String query = search == null ? "" : search.trim();
+        List<Map<String, Object>> rows = repository.inventoryTotals(limit, offset, query);
+        long totalCount = repository.inventoryTotalCount(query);
         List<Long> internalIds = rows.stream()
                 .map(row -> row.get("internalItemId"))
                 .filter(Number.class::isInstance)

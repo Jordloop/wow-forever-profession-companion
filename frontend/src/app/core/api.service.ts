@@ -453,14 +453,19 @@ export class ApiService {
     );
   }
 
-  inventoryTotals(limit: number, offset = 0) {
+  inventoryTotals(limit: number, offset = 0, search = '') {
+    const filter = search.trim();
+    const query = filter ? `&search=${encodeURIComponent(filter)}` : '';
     return this.http
-      .get<InventoryTotal[]>(`/api/v1/inventory/totals?limit=${limit}&offset=${offset}`, {
+      .get<InventoryTotal[]>(`/api/v1/inventory/totals?limit=${limit}&offset=${offset}${query}`, {
         observe: 'response',
       })
       .pipe(
         map((response) => {
           if (response.body == null) throw new Error('The inventory totals response is empty.');
+          if (filter && response.headers.get('X-Inventory-Totals-Filtered') !== 'true') {
+            throw new Error('The inventory totals server does not support filtering.');
+          }
           if (response.headers.get('X-Inventory-Totals-Paginated') !== 'true') {
             return {
               items: response.body.slice(offset, offset + limit),

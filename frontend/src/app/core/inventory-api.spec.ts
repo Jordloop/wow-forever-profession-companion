@@ -64,4 +64,32 @@ describe('Inventory totals paging', () => {
     expect(result[0]?.totalCount).toBe(30);
     requests.verify();
   });
+
+  it('encodes the filter and requires explicit server support', () => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting(), ApiService],
+    });
+    const api = TestBed.inject(ApiService);
+    const requests = TestBed.inject(HttpTestingController);
+    const result: InventoryTotalsPage[] = [];
+    api.inventoryTotals(25, 0, '  Ore & Bar  ').subscribe((page) => result.push(page));
+    requests
+      .expectOne('/api/v1/inventory/totals?limit=25&offset=0&search=Ore%20%26%20Bar')
+      .flush([], {
+        headers: {
+          'X-Inventory-Totals-Paginated': 'true',
+          'X-Inventory-Totals-Filtered': 'true',
+          'X-Inventory-Totals-Count': '0',
+        },
+      });
+    expect(result).toEqual([{ items: [], totalCount: 0 }]);
+
+    let failure: Error | undefined;
+    api.inventoryTotals(25, 0, 'ore').subscribe({ error: (error: Error) => (failure = error) });
+    requests.expectOne('/api/v1/inventory/totals?limit=25&offset=0&search=ore').flush([], {
+      headers: { 'X-Inventory-Totals-Paginated': 'true', 'X-Inventory-Totals-Count': '0' },
+    });
+    expect(failure?.message).toContain('does not support filtering');
+    requests.verify();
+  });
 });

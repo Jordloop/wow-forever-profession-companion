@@ -42,9 +42,9 @@ public interface CharacterRepository {
 
     List<Map<String, Object>> inventoryTotals();
 
-    List<Map<String, Object>> inventoryTotals(int limit, int offset);
+    List<Map<String, Object>> inventoryTotals(int limit, int offset, String search);
 
-    long inventoryTotalCount();
+    long inventoryTotalCount(String search);
 
     List<Map<String, Object>> inventoryHoldings();
 

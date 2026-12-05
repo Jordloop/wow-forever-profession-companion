@@ -15,12 +15,12 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Subject, catchError, finalize, map, of, switchMap, timer } from 'rxjs';
+import { Subject, catchError, debounceTime, finalize, map, of, switchMap, timer } from 'rxjs';
 import { ApiService, CatalogItem, Character, InventoryTotal } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { workspaces } from '../../core/workspaces';
 import { InventoryDraft, InventoryDrafts } from './inventory-drafts';
-import { formatDateTime, formatMissing } from '../../shared/formatting';
+import { formatCount, formatDateTime } from '../../shared/formatting';
 
 type InventoryEntry = NonNullable<Character['inventory']>[number];
 type InventoryItemRow = Pick<CatalogItem, 'id' | 'name'>;
@@ -48,9 +48,11 @@ interface CatalogSearchResult {
     @if (!context.characterId()) {
       <section class="panel">Select a character for inventory editing.</section>
     } @else {
-      <div class="inventory-status" role="status" aria-live="polite">
-        {{ inventoryLoading() ? 'Loading inventory for the selected character…' : ' ' }}
-      </div>
+      @if (inventoryLoading()) {
+        <div class="inventory-status" role="status">
+          Loading inventory for the selected character…
+        </div>
+      }
       @if (inventoryError()) {
         <section class="notice error" role="alert">
           <p>{{ inventoryError() }}</p>
@@ -63,10 +65,10 @@ interface CatalogSearchResult {
           <small>Your unsaved edits are retained. Correct the values or retry the save.</small>
         </section>
       }
-      <div class="save-status" role="status" aria-live="polite">{{ saveMessage() || ' ' }}</div>
       <section class="panel">
         <div class="line">
           <h2>{{ selectedCharacterName() }} holdings</h2>
+          <div class="save-status" role="status" aria-live="polite">{{ saveMessage() }}</div>
           @if (draftCount() > 0) {
             <span
               class="muted"
@@ -102,81 +104,84 @@ interface CatalogSearchResult {
             {{ bulkEditing() ? 'Stop editing' : 'Bulk edit' }}
           </button>
         </div>
-        <p class="muted">Edit a quantity and press Enter to save; blank means unknown.</p>
-        <div class="add-controls">
-          <div class="autocomplete">
-            <label for="catalog-item-search">Add item</label>
-            <input
-              id="catalog-item-search"
-              type="search"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-controls="catalog-item-suggestions"
-              [attr.aria-expanded]="showCatalogSearchPanel()"
-              [attr.aria-activedescendant]="activeSuggestionId()"
-              [value]="catalogSearchTerm()"
-              [disabled]="inventoryLoading() || inventoryError() !== ''"
-              (input)="onCatalogSearchInput($event)"
-              (keydown)="onCatalogSearchKeydown($event)"
-              autocomplete="off"
-            />
-            @if (showCatalogSearchPanel()) {
-              <div id="catalog-item-suggestions" class="suggestions">
-                @if (catalogSearchLoading()) {
-                  <p role="status">Searching catalog…</p>
-                } @else if (catalogSearchError()) {
-                  <p role="alert">
-                    Catalog search failed.
-                    <button type="button" (click)="retryCatalogSearch()">Try again</button>
-                  </p>
-                } @else if (catalogSuggestions().length === 0) {
-                  <p role="status">No matching items.</p>
-                } @else {
-                  <div role="listbox" aria-label="Catalog item suggestions">
-                    @for (item of catalogSuggestions(); track item.id; let index = $index) {
-                      <button
-                        type="button"
-                        role="option"
-                        [id]="catalogSuggestionId(index)"
-                        [attr.aria-selected]="activeSuggestionIndex() === index"
-                        [class.active]="activeSuggestionIndex() === index"
-                        [disabled]="isItemRecorded(item.id)"
-                        (mouseenter)="setActiveSuggestion(index)"
-                        (click)="selectCatalogItem(item)"
-                      >
-                        <span>{{ item.name }}</span>
-                        @if (isItemRecorded(item.id)) {
-                          <span class="muted">Already recorded</span>
-                        }
-                      </button>
-                    }
-                  </div>
-                }
-              </div>
-            }
-          </div>
-          <button
-            type="button"
-            [disabled]="
-              !itemToAdd ||
-              isItemRecorded(itemToAdd.id) ||
-              inventoryLoading() ||
-              inventoryError() !== ''
-            "
-            (click)="addItem()"
-          >
-            Add item
-          </button>
-        </div>
         <div class="holdings-toolbar">
-          <label for="holdings-filter">Filter holdings</label>
-          <input
-            id="holdings-filter"
-            type="search"
-            [ngModel]="holdingsFilter()"
-            (ngModelChange)="setHoldingsFilter($event)"
-          />
-          <span class="muted">{{ filteredHoldings().length }} recorded</span>
+          <div class="add-controls">
+            <div class="autocomplete">
+              <label for="catalog-item-search">Add item</label>
+              <input
+                id="catalog-item-search"
+                type="search"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-controls="catalog-item-suggestions"
+                [attr.aria-expanded]="showCatalogSearchPanel()"
+                [attr.aria-activedescendant]="activeSuggestionId()"
+                [value]="catalogSearchTerm()"
+                [disabled]="inventoryLoading() || inventoryError() !== ''"
+                (input)="onCatalogSearchInput($event)"
+                (keydown)="onCatalogSearchKeydown($event)"
+                autocomplete="off"
+                placeholder="Search items…"
+              />
+              @if (showCatalogSearchPanel()) {
+                <div id="catalog-item-suggestions" class="suggestions">
+                  @if (catalogSearchLoading()) {
+                    <p role="status">Searching catalog…</p>
+                  } @else if (catalogSearchError()) {
+                    <p role="alert">
+                      Catalog search failed.
+                      <button type="button" (click)="retryCatalogSearch()">Try again</button>
+                    </p>
+                  } @else if (catalogSuggestions().length === 0) {
+                    <p role="status">No matching items.</p>
+                  } @else {
+                    <div role="listbox" aria-label="Catalog item suggestions">
+                      @for (item of catalogSuggestions(); track item.id; let index = $index) {
+                        <button
+                          type="button"
+                          role="option"
+                          [id]="catalogSuggestionId(index)"
+                          [attr.aria-selected]="activeSuggestionIndex() === index"
+                          [class.active]="activeSuggestionIndex() === index"
+                          [disabled]="isItemRecorded(item.id)"
+                          (mouseenter)="setActiveSuggestion(index)"
+                          (click)="selectCatalogItem(item)"
+                        >
+                          <span>{{ item.name }}</span>
+                          @if (isItemRecorded(item.id)) {
+                            <span class="muted">Already recorded</span>
+                          }
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+            <button
+              type="button"
+              aria-label="Add item"
+              [disabled]="
+                !itemToAdd ||
+                isItemRecorded(itemToAdd.id) ||
+                inventoryLoading() ||
+                inventoryError() !== ''
+              "
+              (click)="addItem()"
+            >
+              Add
+            </button>
+          </div>
+          <div class="holdings-filter">
+            <label for="holdings-filter">Filter holdings</label>
+            <input
+              id="holdings-filter"
+              type="search"
+              [ngModel]="holdingsFilter()"
+              (ngModelChange)="setHoldingsFilter($event)"
+              placeholder="Filter items…"
+            />
+          </div>
         </div>
         @if (filteredHoldings().length === 0) {
           <p class="muted">
@@ -246,6 +251,7 @@ interface CatalogSearchResult {
                           #quantityButton
                           [attr.data-item-id]="item.id"
                           [attr.aria-label]="'Edit ' + item.name + ' quantity'"
+                          title="Edit quantity; press Enter to save or Escape to cancel. Blank means unknown."
                           (click)="startEditing(item)"
                           [disabled]="
                             inventoryLoading() || inventoryError() !== '' || hasPendingSave()
@@ -273,23 +279,26 @@ interface CatalogSearchResult {
             </table>
           </div>
           <nav class="pagination" aria-label="Holdings pagination">
-            <button
-              type="button"
-              [disabled]="holdingsPage() === 0"
-              (click)="previousHoldingsPage()"
-            >
-              Previous
-            </button>
-            <span aria-live="polite">
-              Page {{ holdingsPage() + 1 }} of {{ holdingsPageCount() }}
-            </span>
-            <button
-              type="button"
-              [disabled]="holdingsPage() + 1 >= holdingsPageCount()"
-              (click)="nextHoldingsPage()"
-            >
-              Next
-            </button>
+            <span class="muted">{{ filteredHoldings().length }} recorded items</span>
+            <div class="page-controls">
+              <button
+                type="button"
+                [disabled]="holdingsPage() === 0"
+                (click)="previousHoldingsPage()"
+              >
+                Previous
+              </button>
+              <span aria-live="polite">
+                Page {{ holdingsPage() + 1 }} of {{ holdingsPageCount() }}
+              </span>
+              <button
+                type="button"
+                [disabled]="holdingsPage() + 1 >= holdingsPageCount()"
+                (click)="nextHoldingsPage()"
+              >
+                Next
+              </button>
+            </div>
           </nav>
         }
         @if (bulkEditing()) {
@@ -312,44 +321,80 @@ interface CatalogSearchResult {
         }
       </section>
       <section class="panel">
-        <h2>Recorded totals across characters</h2>
+        <h2>Inventory across characters</h2>
+        <div class="totals-filter">
+          <label for="totals-filter">Filter items</label>
+          <input
+            id="totals-filter"
+            type="search"
+            [ngModel]="totalsFilter()"
+            (ngModelChange)="setTotalsFilter($event)"
+            placeholder="Filter items…"
+          />
+        </div>
         @if (totalsError()) {
           <p role="alert">{{ totalsError() }}</p>
           <button type="button" (click)="loadTotals()">Reload totals</button>
+        } @else if (totalsLoading()) {
+          <p class="muted" role="status">Loading inventory totals…</p>
         } @else if (totals().length === 0) {
-          <p class="muted">No recorded inventory totals.</p>
+          <p class="muted">
+            {{
+              totalsFilter().trim()
+                ? 'No inventory items match this filter. 0 matching items.'
+                : 'No recorded inventory totals.'
+            }}
+          </p>
         } @else {
-          <div class="table-scroll">
-            <table>
+          <div
+            class="table-scroll totals-scroll"
+            tabindex="0"
+            role="region"
+            aria-label="Inventory across characters table"
+          >
+            <table
+              class="totals-table"
+              [style.min-width.px]="320 + context.characters().length * 112"
+            >
+              <colgroup>
+                <col />
+                @for (character of context.characters(); track character.id) {
+                  <col class="character-column" />
+                }
+                <col class="total-column" />
+              </colgroup>
               <thead>
                 <tr>
                   <th scope="col">Item</th>
                   @for (character of context.characters(); track character.id) {
-                    <th scope="col">{{ character.name }}</th>
+                    <th scope="col" [title]="character.name">
+                      <span class="character-name">{{ character.name }}</span>
+                    </th>
                   }
-                  <th scope="col">Known quantity subtotal</th>
-                  <th scope="col">Characters recorded</th>
-                  <th scope="col">Completeness</th>
+                  <th scope="col">Total</th>
                 </tr>
               </thead>
               <tbody>
                 @for (total of totals(); track total.itemId) {
                   <tr>
-                    <th scope="row">{{ total.name }}</th>
+                    <th scope="row" [title]="total.name">{{ total.name }}</th>
                     @for (character of context.characters(); track character.id) {
                       <td>{{ displayQuantity(holdingFor(total, character.id)) }}</td>
                     }
-                    <td>{{ formatMissing(total.recordedTotal) }}</td>
                     <td>
-                      {{ total.knownCharacterCount }} / {{ total.totalCharacterCount }} known ({{
-                        total.characterCount
-                      }}
-                      recorded)
-                    </td>
-                    <td>
-                      {{
-                        total.hasUnknown ? 'Incomplete: quantities missing or unknown' : 'Complete'
-                      }}
+                      @if (total.recordedTotal !== null && total.hasUnknown) {
+                        <span
+                          tabindex="0"
+                          [attr.aria-label]="
+                            displayQuantity(total.recordedTotal) +
+                            ', known subtotal; some character quantities are missing or unknown'
+                          "
+                          title="Known subtotal; some character quantities are missing or unknown."
+                          >{{ displayQuantity(total.recordedTotal) }}*</span
+                        >
+                      } @else {
+                        {{ displayQuantity(total.recordedTotal) }}
+                      }
                     </td>
                   </tr>
                 }
@@ -357,24 +402,26 @@ interface CatalogSearchResult {
             </table>
           </div>
           <nav class="pagination" aria-label="Recorded totals pagination">
-            <button
-              type="button"
-              [disabled]="totalsLoading() || totalsPage() === 0"
-              (click)="previousTotalsPage()"
-            >
-              Previous
-            </button>
-            <span aria-live="polite">
-              Page {{ totalsPage() + 1 }} of {{ totalsPageCount() }} ·
-              {{ totalsTotalCount() }} recorded items
-            </span>
-            <button
-              type="button"
-              [disabled]="totalsLoading() || totalsPage() + 1 >= totalsPageCount()"
-              (click)="nextTotalsPage()"
-            >
-              Next
-            </button>
+            <span class="muted">{{ totalsTotalCount() }} matching items</span>
+            <div class="page-controls">
+              <button
+                type="button"
+                [disabled]="totalsLoading() || totalsPage() === 0"
+                (click)="previousTotalsPage()"
+              >
+                Previous
+              </button>
+              <span aria-live="polite">
+                Page {{ totalsPage() + 1 }} of {{ totalsPageCount() }}
+              </span>
+              <button
+                type="button"
+                [disabled]="totalsLoading() || totalsPage() + 1 >= totalsPageCount()"
+                (click)="nextTotalsPage()"
+              >
+                Next
+              </button>
+            </div>
           </nav>
         }
       </section>
@@ -407,37 +454,55 @@ interface CatalogSearchResult {
       h2 {
         margin: 0 0 8px;
       }
-      .inventory-status,
-      .save-status {
-        min-height: 1.5rem;
-        line-height: 1.5rem;
-        margin: 2px 0;
+      .inventory-status {
         color: var(--muted);
+      }
+      .save-status {
+        width: 180px;
+        color: var(--muted);
+        font-size: 12px;
+        text-align: right;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      .holdings-toolbar {
+        display: flex;
+        align-items: end;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 0 0 6px;
+      }
       .add-controls {
         display: grid;
-        grid-template-columns: minmax(240px, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto;
         align-items: end;
         gap: 8px;
-        margin: 8px 0;
+        width: min(360px, 100%);
       }
       .autocomplete {
         position: relative;
         min-width: 0;
       }
       .autocomplete label,
-      .holdings-toolbar label {
+      .holdings-filter label,
+      .totals-filter label {
         display: block;
-        margin-bottom: 4px;
+        margin-bottom: 3px;
+        font-size: 12px;
       }
       .autocomplete input,
-      .holdings-toolbar input {
-        box-sizing: border-box;
+      .holdings-filter input,
+      .totals-filter input {
         width: 100%;
         margin: 0;
+      }
+      .holdings-filter,
+      .totals-filter {
+        width: min(220px, 100%);
+      }
+      .totals-filter {
+        margin: 0 0 6px;
       }
       .suggestions {
         position: absolute;
@@ -475,21 +540,9 @@ interface CatalogSearchResult {
       .suggestions button:disabled {
         opacity: 0.7;
       }
-      .holdings-toolbar {
-        display: grid;
-        grid-template-columns: minmax(180px, 320px) auto;
-        align-items: end;
-        gap: 8px;
-        margin: 10px 0 6px;
-      }
-      .holdings-toolbar label {
-        grid-column: 1 / -1;
-        margin: 0;
-      }
       input[type='number'] {
-        box-sizing: border-box;
         width: 84px;
-        height: 30px;
+        height: 25px;
         margin: 0;
       }
       .quantity {
@@ -498,8 +551,8 @@ interface CatalogSearchResult {
         border: 1px solid transparent;
         border-radius: 3px;
         min-width: 42px;
-        min-height: 30px;
-        padding: 3px 7px;
+        min-height: 25px;
+        padding: 1px 3px;
         text-align: left;
         cursor: pointer;
       }
@@ -510,11 +563,12 @@ interface CatalogSearchResult {
         display: flex;
         align-items: center;
         gap: 4px;
-        min-height: 32px;
+        min-height: 25px;
       }
       .inline-editor button {
         min-width: 48px;
-        min-height: 30px;
+        min-height: 25px;
+        padding: 2px 6px;
       }
       .table-scroll {
         max-height: min(38vh, 340px);
@@ -529,14 +583,14 @@ interface CatalogSearchResult {
         border-collapse: separate;
         border-spacing: 0;
         text-align: left;
+        font-size: 12px;
       }
       .holdings-table {
         table-layout: fixed;
         min-width: 700px;
       }
       .totals-table {
-        width: max-content;
-        min-width: 100%;
+        table-layout: fixed;
       }
       .item-column {
         width: 320px;
@@ -544,16 +598,22 @@ interface CatalogSearchResult {
       .quantity-column {
         width: 180px;
       }
-      .updated-column {
-        width: auto;
+      .character-column {
+        width: 112px;
+      }
+      .total-column {
+        width: 100px;
       }
       th,
       td {
-        box-sizing: border-box;
-        height: 42px;
-        padding: 5px 8px;
+        height: 31px;
+        padding: 3px 5px;
         border-bottom: 1px solid var(--border);
+        text-align: left;
         vertical-align: middle;
+      }
+      tbody th {
+        font-weight: normal;
       }
       thead th {
         position: sticky;
@@ -561,15 +621,45 @@ interface CatalogSearchResult {
         top: 0;
         background: var(--surface);
       }
-      tbody tr:hover {
-        background: color-mix(in srgb, var(--control) 45%, transparent);
+      tbody tr:hover,
+      tbody tr:focus-within {
+        background: var(--control);
       }
       .totals-table th,
       .totals-table td {
         white-space: nowrap;
       }
+      .character-name {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .totals-table th:first-child,
+      .totals-table td:last-child,
+      .totals-table thead th:last-child {
+        position: sticky;
+        background: var(--surface);
+        z-index: 1;
+      }
       .totals-table th:first-child {
-        min-width: 180px;
+        left: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .totals-table td:last-child,
+      .totals-table thead th:last-child {
+        right: 0;
+      }
+      .totals-table thead th:first-child,
+      .totals-table thead th:last-child {
+        z-index: 3;
+      }
+      .totals-table tbody tr:hover th:first-child,
+      .totals-table tbody tr:hover td:last-child,
+      .totals-table tbody tr:focus-within th:first-child,
+      .totals-table tbody tr:focus-within td:last-child {
+        background: var(--control);
       }
       .holdings-table th:first-child {
         overflow: hidden;
@@ -578,15 +668,20 @@ interface CatalogSearchResult {
       }
       .pagination {
         display: flex;
-        justify-content: flex-end;
+        justify-content: space-between;
         align-items: center;
         gap: 8px;
-        min-height: 34px;
         margin-top: 6px;
-        font-size: 0.9rem;
+        font-size: 12px;
+      }
+      .page-controls {
+        display: flex;
+        align-items: center;
+        gap: 6px;
       }
       .pagination button {
-        padding: 4px 8px;
+        min-width: 28px;
+        padding: 2px 6px;
       }
       button:focus-visible,
       input:focus-visible {
@@ -605,12 +700,6 @@ interface CatalogSearchResult {
         border-color: #df8d8d;
       }
       @media (max-width: 700px) {
-        .add-controls {
-          grid-template-columns: 1fr;
-        }
-        .add-controls > button {
-          justify-self: start;
-        }
         .holdings-scroll {
           max-height: 42vh;
         }
@@ -650,6 +739,7 @@ export class InventoryPage {
   readonly catalogSearchDismissed = signal(false);
   readonly activeSuggestionIndex = signal(-1);
   readonly holdingsFilter = signal('');
+  readonly totalsFilter = signal('');
   readonly holdingsPage = signal(0);
   readonly totalsPage = signal(0);
   readonly inventoryError = signal('');
@@ -660,6 +750,7 @@ export class InventoryPage {
   itemToAdd: CatalogItem | null = null;
   quantity: number | null = null;
   private readonly catalogSearchRequests = new Subject<CatalogSearchRequest>();
+  private readonly totalsFilterChanges = new Subject<void>();
   private inlineEditOriginal: {
     characterId: string;
     itemId: number;
@@ -673,6 +764,9 @@ export class InventoryPage {
   private pendingFocusItemId: number | null = null;
 
   constructor() {
+    this.totalsFilterChanges
+      .pipe(debounceTime(250), takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.loadTotals());
     this.catalogSearchRequests
       .pipe(
         switchMap(({ query, request }) => {
@@ -808,6 +902,17 @@ export class InventoryPage {
     return Math.max(1, Math.ceil(this.filteredHoldings().length / HOLDINGS_PAGE_SIZE));
   }
 
+  setTotalsFilter(value: string): void {
+    this.totalsFilter.set(value);
+    this.totalsPage.set(0);
+    this.totalsRequest++;
+    this.totals.set([]);
+    this.totalsTotalCount.set(0);
+    this.totalsError.set('');
+    this.totalsLoading.set(true);
+    this.totalsFilterChanges.next();
+  }
+
   previousTotalsPage(): void {
     if (this.totalsPage() === 0 || this.totalsLoading()) return;
     this.totalsPage.update((page) => page - 1);
@@ -828,25 +933,27 @@ export class InventoryPage {
     const request = ++this.totalsRequest;
     this.totalsError.set('');
     this.totalsLoading.set(true);
-    this.api.inventoryTotals(TOTALS_PAGE_SIZE, this.totalsPage() * TOTALS_PAGE_SIZE).subscribe({
-      next: (page) => {
-        if (request !== this.totalsRequest) return;
-        const pageCount = Math.max(1, Math.ceil(page.totalCount / TOTALS_PAGE_SIZE));
-        if (this.totalsPage() >= pageCount) {
-          this.totalsPage.set(pageCount - 1);
-          this.loadTotals();
-          return;
-        }
-        this.totals.set(page.items);
-        this.totalsTotalCount.set(page.totalCount);
-        this.totalsLoading.set(false);
-      },
-      error: () => {
-        if (request !== this.totalsRequest) return;
-        this.totalsError.set('Inventory totals could not be loaded.');
-        this.totalsLoading.set(false);
-      },
-    });
+    this.api
+      .inventoryTotals(TOTALS_PAGE_SIZE, this.totalsPage() * TOTALS_PAGE_SIZE, this.totalsFilter())
+      .subscribe({
+        next: (page) => {
+          if (request !== this.totalsRequest) return;
+          const pageCount = Math.max(1, Math.ceil(page.totalCount / TOTALS_PAGE_SIZE));
+          if (this.totalsPage() >= pageCount) {
+            this.totalsPage.set(pageCount - 1);
+            this.loadTotals();
+            return;
+          }
+          this.totals.set(page.items);
+          this.totalsTotalCount.set(page.totalCount);
+          this.totalsLoading.set(false);
+        },
+        error: () => {
+          if (request !== this.totalsRequest) return;
+          this.totalsError.set('Inventory totals could not be loaded.');
+          this.totalsLoading.set(false);
+        },
+      });
   }
 
   reloadInventory(): void {
@@ -1079,10 +1186,8 @@ export class InventoryPage {
   }
 
   displayQuantity(quantity: number | null): string {
-    return formatMissing(quantity);
+    return formatCount(quantity);
   }
-
-  readonly formatMissing = formatMissing;
 
   holdingFor(
     total: { holdings: Array<{ characterId: string; quantity: number | null }> },

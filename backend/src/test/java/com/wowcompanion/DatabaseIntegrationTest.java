@@ -2405,6 +2405,27 @@ class DatabaseIntegrationTest {
         assertTrue(pagedTotals.body().contains(
                 "\"itemId\":2770,\"name\":\"Copper Ore\",\"characterCount\":2,"
                         + "\"recordedTotal\":0,\"hasUnknown\":true"));
+
+        HttpRequest filteredRead = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort
+                                + "/api/v1/inventory/totals?limit=1&offset=1&search=CoP"))
+                .GET().build();
+        HttpResponse<String> filtered = httpClient.send(filteredRead, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, filtered.statusCode());
+        assertEquals("true", filtered.headers().firstValue("X-Inventory-Totals-Filtered").orElse(""));
+        assertEquals("2", filtered.headers().firstValue("X-Inventory-Totals-Count").orElse(""));
+        assertTrue(filtered.body().contains(
+                "\"itemId\":2770,\"name\":\"Copper Ore\",\"characterCount\":2,"
+                        + "\"recordedTotal\":0,\"hasUnknown\":true"));
+        assertFalse(filtered.body().contains("\"itemId\":2840"));
+
+        HttpRequest literalSearch = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + serverPort
+                                + "/api/v1/inventory/totals?limit=1&search=%25"))
+                .GET().build();
+        HttpResponse<String> noMatch = httpClient.send(literalSearch, HttpResponse.BodyHandlers.ofString());
+        assertEquals("0", noMatch.headers().firstValue("X-Inventory-Totals-Count").orElse(""));
+        assertEquals("[]", noMatch.body());
     }
 
     @Test

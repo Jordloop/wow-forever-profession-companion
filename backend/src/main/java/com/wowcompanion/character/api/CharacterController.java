@@ -70,12 +70,14 @@ public class CharacterController {
     public List<Map<String, Object>> inventoryTotals(
             @RequestParam(required = false) Integer limit,
             @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(required = false) String search,
             HttpServletResponse response) {
-        if (limit == null && offset == 0) return service.inventoryTotals();
+        if (limit == null && offset == 0 && search == null) return service.inventoryTotals();
         CharacterService.InventoryTotalsPage page =
-                service.inventoryTotals(limit == null ? 25 : limit, offset);
+                service.inventoryTotals(limit == null ? 25 : limit, offset, search);
         response.setHeader("X-Inventory-Totals-Paginated", "true");
         response.setHeader("X-Inventory-Totals-Count", Long.toString(page.totalCount()));
+        if (search != null) response.setHeader("X-Inventory-Totals-Filtered", "true");
         return page.items();
     }
 
