@@ -37,7 +37,7 @@ class TkCurrentMarketProviderTest {
     private final CatalogLookup catalog = mock(CatalogLookup.class);
     private final TkIdentityDiagnostics diagnostics = mock(TkIdentityDiagnostics.class);
     private final TkCurrentMarketProvider provider = new TkCurrentMarketProvider(
-            true, false, client, new TkCurrentMarketNormalizer(new TkIdentityResolver(catalog), false), diagnostics);
+            true, true, false, client, new TkCurrentMarketNormalizer(new TkIdentityResolver(catalog), false), diagnostics);
     private final UUID executionId = UUID.randomUUID();
     private final SyncRequest request =
             new SyncRequest("US|Normal|Alliance", "US|Normal|Alliance",
@@ -84,14 +84,27 @@ class TkCurrentMarketProviderTest {
                 com.wowcompanion.synchronization.domain.FailureClassification.TRANSIENT,
                 "TK_TRANSPORT_FAILED", null));
         var single = new TkCurrentMarketProvider(
-                true, true, client, new TkCurrentMarketNormalizer(new TkIdentityResolver(catalog), false),
+                true, true, true, client, new TkCurrentMarketNormalizer(new TkIdentityResolver(catalog), false),
                 diagnostics);
         assertThrows(SyncProviderException.class, () -> single.fetch(request, (a, b, c) -> {}));
         var spent = assertThrows(SyncProviderException.class, () -> single.fetch(request, (a, b, c) -> {}));
         assertEquals("TK_REQUEST_AUTHORIZATION_SPENT", spent.code());
-        assertEquals(com.wowcompanion.synchronization.domain.ProviderAvailability.NOT_CONFIGURED,
+        assertEquals(com.wowcompanion.synchronization.domain.ProviderAvailability.UNAVAILABLE,
                 single.availability());
         verify(client).overview();
+    }
+
+    @Test
+    void currentMarketCanBeDisabledWhileTkHistoryRemainsEnabled() {
+        var disabled = new TkCurrentMarketProvider(
+                true, false, false, client,
+                new TkCurrentMarketNormalizer(new TkIdentityResolver(catalog), false), diagnostics);
+        assertEquals(com.wowcompanion.synchronization.domain.ProviderAvailability.UNAVAILABLE,
+                disabled.availability());
+        var failure = assertThrows(SyncProviderException.class,
+                () -> disabled.fetch(request, (a, b, c) -> {}));
+        assertEquals("TK_CURRENT_DISABLED", failure.code());
+        verify(client, never()).overview();
     }
 
     private void response() {

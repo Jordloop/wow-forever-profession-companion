@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 @Component
 public final class TkCurrentMarketProvider implements SyncProvider {
     private final boolean enabled;
+    private final boolean currentEnabled;
     private final boolean singleRequest;
     private final AtomicBoolean requestAttempted = new AtomicBoolean();
     private final TkApiClient client;
@@ -24,11 +25,13 @@ public final class TkCurrentMarketProvider implements SyncProvider {
 
     public TkCurrentMarketProvider(
             @Value("${app.providers.tk.enabled:false}") boolean enabled,
+            @Value("${app.providers.tk.current-enabled:true}") boolean currentEnabled,
             @Value("${app.providers.tk.single-request:false}") boolean singleRequest,
             TkApiClient client,
             TkCurrentMarketNormalizer normalizer,
             TkIdentityDiagnostics diagnostics) {
         this.enabled = enabled;
+        this.currentEnabled = currentEnabled;
         this.singleRequest = singleRequest;
         this.client = client;
         this.normalizer = normalizer;
@@ -47,14 +50,20 @@ public final class TkCurrentMarketProvider implements SyncProvider {
 
     @Override
     public ProviderAvailability availability() {
-        return enabled && (!singleRequest || !requestAttempted.get())
-                ? ProviderAvailability.READY : ProviderAvailability.NOT_CONFIGURED;
+        if (!enabled) {
+            return ProviderAvailability.NOT_CONFIGURED;
+        }
+        return currentEnabled && (!singleRequest || !requestAttempted.get())
+                ? ProviderAvailability.READY : ProviderAvailability.UNAVAILABLE;
     }
 
     @Override
     public NormalizedBatch fetch(SyncRequest request, SyncProgress progress) {
         if (!enabled) {
             throw failure("TK_NOT_CONFIGURED", FailureClassification.UNAVAILABLE);
+        }
+        if (!currentEnabled) {
+            throw failure("TK_CURRENT_DISABLED", FailureClassification.UNAVAILABLE);
         }
         if (!"US|Normal|Alliance".equals(request.datasetKey())) {
             throw failure("TK_MARKET_SCOPE_UNSUPPORTED", FailureClassification.INVALID_DATA);

@@ -1,11 +1,13 @@
 import { ErrorHandler, Injectable, inject, signal } from '@angular/core';
-import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
+import { HttpContextToken, HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
 import { catchError, throwError } from 'rxjs';
 
 export interface ErrorNotice {
   readonly message: string;
   readonly diagnosticId: string;
 }
+
+export const EXPECT_MARKET_UNAVAILABLE = new HttpContextToken(() => false);
 
 @Injectable({ providedIn: 'root' })
 export class ErrorNoticeService {
@@ -35,11 +37,16 @@ export class ErrorNoticeService {
   }
 }
 
-export const apiErrorInterceptor: HttpInterceptorFn = (_request, next) => {
+export const apiErrorInterceptor: HttpInterceptorFn = (request, next) => {
   const notices = inject(ErrorNoticeService);
-  return next(_request).pipe(
+  return next(request).pipe(
     catchError((error: unknown) => {
-      if (error instanceof HttpErrorResponse) {
+      if (
+        error instanceof HttpErrorResponse &&
+        !(request.context.get(EXPECT_MARKET_UNAVAILABLE) &&
+          error.status === 404 &&
+          error.error?.title === 'MARKET_UNAVAILABLE')
+      ) {
         notices.reportHttpFailure(error);
       }
       return throwError(() => error);

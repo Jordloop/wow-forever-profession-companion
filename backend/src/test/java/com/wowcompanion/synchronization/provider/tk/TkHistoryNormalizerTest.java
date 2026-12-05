@@ -20,7 +20,7 @@ class TkHistoryNormalizerTest {
               "series":{"t":[1000,3601000],"ask":[10,null],"median":[20,null],
                 "listed":[5,null],"listings":[2,null],"hi":[999,999]}}
             """;
-    private final TkHistoryNormalizer normalizer = new TkHistoryNormalizer();
+    private final TkHistoryNormalizer normalizer = new TkHistoryNormalizer(false);
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Test

@@ -82,6 +82,22 @@ function apiStub() {
 }
 
 describe('Frontend foundation', () => {
+  it('describes a disabled current-market refresh without claiming the provider is unconfigured', async () => {
+    const api = apiStub();
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [provideRouter(routes), { provide: ApiService, useValue: api }],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(App);
+    TestBed.inject(SynchronizationCoordinator).workflows.set([
+      { ...currentMarketStatus, provider: 'TK', availability: 'UNAVAILABLE', status: 'SUCCEEDED' },
+    ]);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Current-market refresh is unavailable.');
+    expect(fixture.nativeElement.textContent).not.toContain('No current-market provider is configured.');
+    expect((fixture.nativeElement.querySelector('header button') as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('renders the shell and all workspace links', async () => {
     const api = apiStub();
     await TestBed.configureTestingModule({

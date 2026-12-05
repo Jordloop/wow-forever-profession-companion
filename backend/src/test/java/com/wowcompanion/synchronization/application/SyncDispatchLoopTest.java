@@ -105,6 +105,28 @@ class SyncDispatchLoopTest {
     }
 
     @Test
+    void automaticSchedulingRequiresExplicitEnablement() {
+        SyncRepository repository = mock(SyncRepository.class);
+        SyncExecutionWorker worker = mock(SyncExecutionWorker.class);
+        SyncService service = mock(SyncService.class);
+        MarketCurrentPublicationPort market = mock(MarketCurrentPublicationPort.class);
+        ProfessionReferencePublication reference = mock(ProfessionReferencePublication.class);
+        var scope = new com.wowcompanion.market.application.MarketScope("US", "Normal", "Alliance");
+        when(service.defaultMarket()).thenReturn(java.util.Optional.of(scope));
+        var disabled = new SyncDispatchLoop(
+                repository, worker, service, Runnable::run, market, reference, CLOCK, 1, false);
+        disabled.tick();
+        verifyNoInteractions(service);
+        var enabled = new SyncDispatchLoop(
+                repository, worker, service, Runnable::run, market, reference, CLOCK, 1, true);
+        enabled.tick();
+        verify(service).schedule(SyncWorkflow.CURRENT_MARKET, scope);
+        verify(service).schedule(SyncWorkflow.HISTORICAL_MARKET, scope);
+        verify(service).schedule(SyncWorkflow.CATALOG, null);
+        verify(service).schedule(SyncWorkflow.PROFESSION_REFERENCE, null);
+    }
+
+    @Test
     void recoversWorkerAfterFinalizationOutageAndRetriesFailedStagingCleanup() {
         SyncRepository repository = mock(SyncRepository.class);
         SyncExecutionWorker worker = mock(SyncExecutionWorker.class);

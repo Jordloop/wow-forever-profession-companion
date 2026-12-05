@@ -158,6 +158,11 @@ logs source totals and up to three mapped numeric samples; it is disabled by
 default and does not retain response bodies.
 `app.providers.tk.single-request` can restrict an enabled adapter to one
 overview attempt per process; it defaults to false and resets on restart.
+For a bounded history acceptance run, `app.providers.tk.current-enabled=false`
+disables overview requests, while `app.providers.tk.history-single-request=true`
+limits history to one attempt per process. Set `app.providers.tk.history-allowed-item-id`
+to the permitted canonical item ID to restrict which item can consume that attempt.
+These process-scoped safeguards reset on restart.
 
 Check service health with `docker compose ps` and follow structured application
 logs with `docker compose logs -f app`. The database data is stored in the

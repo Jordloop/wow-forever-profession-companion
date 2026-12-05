@@ -1,6 +1,7 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpContext } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { map } from 'rxjs';
+import { EXPECT_MARKET_UNAVAILABLE } from './error-handling';
 
 export interface ProviderSource {
   key: string;
@@ -303,7 +304,9 @@ export class ApiService {
   }
 
   market(itemId: number) {
-    return this.http.get<MarketItem>(`/api/v1/markets/${itemId}`);
+    return this.http.get<MarketItem>(`/api/v1/markets/${itemId}`, {
+      context: new HttpContext().set(EXPECT_MARKET_UNAVAILABLE, true),
+    });
   }
 
   marketCoverage() {

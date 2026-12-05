@@ -10,6 +10,9 @@ import java.util.Set;
 import com.wowcompanion.synchronization.domain.FailureClassification;
 import com.wowcompanion.synchronization.domain.NormalizedBatch;
 import com.wowcompanion.synchronization.domain.SyncProviderException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
@@ -17,6 +20,12 @@ import tools.jackson.databind.JsonNode;
 public final class TkHistoryNormalizer {
     private static final Duration WINDOW = Duration.ofDays(7);
     private static final int MAX_POINTS = 10000;
+    private static final Logger LOGGER = LoggerFactory.getLogger(TkHistoryNormalizer.class);
+    private final boolean acceptanceSamples;
+
+    public TkHistoryNormalizer(@Value("${app.providers.tk.acceptance-samples:false}") boolean acceptanceSamples) {
+        this.acceptanceSamples = acceptanceSamples;
+    }
 
     public List<NormalizedBatch.HistoricalObservation> normalize(
             JsonNode response, long providerItemId, long canonicalItemId, Instant retrievedAt) {
@@ -89,6 +98,14 @@ public final class TkHistoryNormalizer {
                         listings, supply, supply != null, "TK_UNIT_WEIGHTED_MEDIAN",
                         "Auction House TK"));
             }
+        }
+        if (acceptanceSamples) {
+            LOGGER.info("TK history source providerItemId={} receivedPoints={} retainedPoints={} retrievedAt={}",
+                    providerItemId, times.size(), observations.size(), retrievedAt);
+            observations.stream().limit(3).forEach(point ->
+                    LOGGER.info("TK history sample observedAt={} ask={} median={} listings={} units={}",
+                            point.observedAt(), point.minimumUnitPriceCopper(),
+                            point.quantityWeightedMedianCopper(), point.listingCount(), point.totalSupply()));
         }
         return List.copyOf(observations);
     }

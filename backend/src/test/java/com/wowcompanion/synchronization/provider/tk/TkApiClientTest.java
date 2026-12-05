@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpServer;
 import com.wowcompanion.synchronization.domain.SyncProviderException;
+import com.wowcompanion.synchronization.domain.FailureClassification;
 import com.wowcompanion.synchronization.persistence.TkMarketPollLimiter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,8 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 
 class TkApiClientTest {
@@ -68,6 +71,17 @@ class TkApiClientTest {
         assertEquals(NOW, client.overview().retrievedAt());
         assertEquals(1, requests.get());
         verify(limiter).reserve("us-2-111");
+    }
+
+    @Test
+    void hourlyReservationDenialPreventsAnotherOverviewRequest() {
+        doNothing().doThrow(new SyncProviderException(
+                FailureClassification.RATE_LIMITED, "TK_MARKET_POLL_LIMIT", NOW.plusSeconds(3600)))
+                .when(limiter).reserve("us-2-111");
+        client.overview();
+        var exception = assertThrows(SyncProviderException.class, client::overview);
+        assertEquals("TK_MARKET_POLL_LIMIT", exception.code());
+        assertEquals(1, requests.get());
     }
 
     @Test

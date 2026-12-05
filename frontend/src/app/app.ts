@@ -107,7 +107,7 @@ export class App {
         (
           {
             NOT_CONFIGURED: 'No current-market provider is configured.',
-            UNAVAILABLE: 'The current-market provider is unavailable.',
+            UNAVAILABLE: 'Current-market refresh is unavailable.',
             UNAUTHORIZED: 'Current-market provider authorization is required.',
           } as Record<string, string>
         )[status.availability] ?? 'Current-market provider is not ready.'

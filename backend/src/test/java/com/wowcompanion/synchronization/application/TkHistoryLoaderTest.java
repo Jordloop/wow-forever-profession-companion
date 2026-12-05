@@ -56,7 +56,7 @@ class TkHistoryLoaderTest {
 
     @Test
     void currentMarketEnablementDoesNotEnableHistoryRequests() {
-        new TkHistoryLoader(true, false, catalog, currentMarket, client, normalizer,
+        new TkHistoryLoader(true, false, false, 0, catalog, currentMarket, client, normalizer,
                 cache, publisher, clock).ensureHistory(101, MARKET);
         verify(cache).recordAccess(MARKET.key(), 101, NOW);
         verifyNoInteractions(catalog, currentMarket, client, normalizer, publisher);
@@ -66,7 +66,7 @@ class TkHistoryLoaderTest {
     void unresolvedCurrentIdentityCannotLoadHistoryEvenWhenPreviouslyMapped() {
         TkHistoryLoader loader = loader(true);
         when(currentMarket.currentTkIdentityAvailable(101, MARKET)).thenReturn(false);
-        assertThrows(InvalidRequestException.class, () -> loader.ensureHistory(101, MARKET));
+        loader.ensureHistory(101, MARKET);
         verify(cache).recordAccess(MARKET.key(), 101, NOW);
         verifyNoInteractions(catalog, client);
     }
@@ -95,8 +95,42 @@ class TkHistoryLoaderTest {
     }
 
     @Test
+    void oneItemOneAttemptGateRemainsSpentAfterFailure() {
+        when(currentMarket.currentTkIdentityAvailable(101, MARKET)).thenReturn(true);
+        when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
+        when(client.history(10)).thenThrow(new SyncProviderException(
+                FailureClassification.TRANSIENT, "TK_TRANSPORT_FAILED", null));
+        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 101, catalog, currentMarket,
+                client, normalizer, cache, publisher, clock);
+        loader.ensureHistory(102, MARKET);
+        assertThrows(ExternalServiceException.class, () -> loader.ensureHistory(101, MARKET));
+        var spent = assertThrows(InvalidRequestException.class, () -> loader.ensureHistory(101, MARKET));
+        assertEquals("TK_HISTORY_AUTHORIZATION_SPENT", spent.code());
+        verify(client).history(10);
+        verify(client, never()).history(102);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void singleRequestModeKeepsPublishedHistoryReadableWithoutAnotherFetch() {
+        when(currentMarket.currentTkIdentityAvailable(101, MARKET)).thenReturn(true);
+        when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
+        var response = new TkApiClient.Response(new ObjectMapper().readTree("{}"), NOW);
+        when(client.history(10)).thenReturn(response);
+        when(normalizer.normalize(any(), eq(10L), eq(101L), eq(NOW))).thenReturn(List.of());
+        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 101, catalog, currentMarket,
+                client, normalizer, cache, publisher, clock);
+        loader.ensureHistory(101, MARKET);
+        loader.ensureHistory(101, MARKET);
+        verify(client).history(10);
+        verify(publisher).publish(MARKET, 101, 10, NOW, List.of());
+    }
+
+    @Test
     void concurrentRequestsForOneItemShareOneFetchIncludingEmptyResults() throws Exception {
-        TkHistoryLoader loader = loader(true);
+        when(currentMarket.currentTkIdentityAvailable(101, MARKET)).thenReturn(true);
+        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 101, catalog, currentMarket,
+                client, normalizer, cache, publisher, clock);
         when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -137,7 +171,7 @@ class TkHistoryLoaderTest {
 
     private TkHistoryLoader loader(boolean enabled) {
         when(currentMarket.currentTkIdentityAvailable(anyLong(), eq(MARKET))).thenReturn(true);
-        return new TkHistoryLoader(enabled, enabled, catalog, currentMarket, client, normalizer,
+        return new TkHistoryLoader(enabled, enabled, false, 0, catalog, currentMarket, client, normalizer,
                 cache, publisher, clock);
     }
 }

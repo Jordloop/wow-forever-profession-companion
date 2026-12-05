@@ -9,6 +9,7 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApplicationErrorHandler, apiErrorInterceptor, ErrorNoticeService } from './error-handling';
 import { ErrorNoticeComponent } from '../shared/error-notice';
+import { ApiService } from './api.service';
 
 describe('Application error handling', () => {
   afterEach(() => {
@@ -68,6 +69,37 @@ describe('Application error handling', () => {
     expect(notices.notice()?.diagnosticId).not.toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     );
+  });
+
+  it('suppresses only expected missing market snapshots while preserving other HTTP alerts', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withInterceptors([apiErrorInterceptor])),
+        provideHttpClientTesting(),
+      ],
+    });
+    const api = TestBed.inject(ApiService);
+    const requests = TestBed.inject(HttpTestingController);
+    const notices = TestBed.inject(ErrorNoticeService);
+    api.market(123).subscribe({ error: () => undefined });
+    requests.expectOne('/api/v1/markets/123').flush(
+      { title: 'MARKET_UNAVAILABLE' }, { status: 404, statusText: 'Not Found' },
+    );
+    expect(notices.notice()).toBeNull();
+
+    api.market(124).subscribe({ error: () => undefined });
+    requests.expectOne('/api/v1/markets/124').flush(
+      { title: 'OTHER_ERROR' }, { status: 404, statusText: 'Not Found' },
+    );
+    expect(notices.notice()?.message).toContain('not found');
+    notices.dismiss();
+
+    api.market(125).subscribe({ error: () => undefined });
+    requests.expectOne('/api/v1/markets/125').flush(
+      { title: 'MARKET_UNAVAILABLE' }, { status: 500, statusText: 'Server Error' },
+    );
+    expect(notices.notice()?.message).toContain('server error');
+    requests.verify();
   });
 
   it('does not log or display uncaught exception details', () => {
