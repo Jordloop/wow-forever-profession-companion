@@ -4,6 +4,8 @@ import com.wowcompanion.character.application.CharacterService;
 import com.wowcompanion.character.application.CharacterService.CreateCharacterCommand;
 import com.wowcompanion.character.application.CharacterService.InventoryUpdate;
 import com.wowcompanion.character.application.CharacterService.ProfessionCommand;
+import com.wowcompanion.character.application.CharacterService.ProfileProfession;
+import com.wowcompanion.character.application.CharacterService.ProfileUpdate;
 import com.wowcompanion.market.application.TkHistoryCleanup;
 import com.wowcompanion.shared.application.ApplicationException;
 import com.wowcompanion.synchronization.application.SyncDispatchLoop;
@@ -81,12 +83,60 @@ class CharacterServiceIntegrityTest {
     void characterMutationsRetainServiceTransactionBoundaries() throws NoSuchMethodException {
         assertTransactional("createCharacter", CreateCharacterCommand.class);
         assertTransactional("updateCharacter", UUID.class, String.class);
+        assertTransactional("updateProfile", UUID.class, ProfileUpdate.class);
         assertTransactional("deleteCharacter", UUID.class);
         assertTransactional("inventory", UUID.class, long.class, Integer.class);
         assertTransactional("inventoryBulk", UUID.class, List.class);
         assertTransactional("profession", UUID.class, String.class, Integer.class, Integer.class);
         assertTransactional("removeProfession", UUID.class, String.class);
         assertTransactional("goal", UUID.class, String.class, Integer.class, String.class);
+    }
+
+    @Test
+    void profileUpdateIsAtomicAndCharacterScoped() {
+        UUID first = createCharacter("CP03 Test profile first");
+        UUID second = createCharacter("CP03 Test profile second");
+        service.goal(first, "Mining", 50, "Balanced");
+        service.goal(second, "Mining", 60, "Speed");
+        service.inventory(first, 2770, 9);
+        createTrigger("cp03_fail_goal_delete", "character_goal",
+                "cp03_fail_on_goal_delete", "RAISE EXCEPTION 'synthetic goal failure';");
+        ProfileUpdate update = new ProfileUpdate("CP03 Test profile changed", List.of(
+                new ProfileProfession("Herbalism", 20, null, null, null, false, false),
+                new ProfileProfession("Mining", null, null, null, null, true, false)));
+
+        assertThrows(DataAccessException.class, () -> service.updateProfile(first, update));
+        assertEquals("CP03 Test profile first", jdbc.queryForObject(
+                "SELECT name FROM character_profile WHERE id = ?", String.class, first));
+        assertEquals(1, count("SELECT COUNT(*) FROM character_profession WHERE character_id = ?", first));
+        assertEquals(1, count("SELECT COUNT(*) FROM character_goal WHERE character_id = ?", first));
+        dropTrigger("cp03_fail_goal_delete", "character_goal");
+
+        service.updateProfile(first, update);
+        assertEquals("CP03 Test profile changed", jdbc.queryForObject(
+                "SELECT name FROM character_profile WHERE id = ?", String.class, first));
+        assertEquals(1, count("SELECT COUNT(*) FROM character_profession WHERE character_id = ? AND profession = 'Herbalism'", first));
+        assertEquals(0, count("SELECT COUNT(*) FROM character_goal WHERE character_id = ?", first));
+        assertEquals(1, count("SELECT COUNT(*) FROM character_goal WHERE character_id = ? AND target_skill = 60", second));
+        assertEquals(9, jdbc.queryForObject("SELECT quantity FROM inventory_entry WHERE character_id = ?",
+                Integer.class, first));
+    }
+
+    @Test
+    void profileUpdatePreservesUnknownGoalsAndCanExplicitlyClearExistingGoal() {
+        UUID id = createCharacter("CP03 Test profile goals");
+        service.goal(id, "Mining", 50, "Balanced");
+        service.updateProfile(id, new ProfileUpdate("CP03 Test profile goals", List.of(
+                new ProfileProfession("Mining", 25, 75, null, null, false, false))));
+        assertEquals(1, count("SELECT COUNT(*) FROM character_goal WHERE character_id = ?", id));
+        service.updateProfile(id, new ProfileUpdate("CP03 Test profile goals", List.of(
+                new ProfileProfession("Mining", 25, 75, null, null, false, true))));
+        assertEquals(0, count("SELECT COUNT(*) FROM character_goal WHERE character_id = ?", id));
+        assertThrows(ApplicationException.class, () -> service.updateProfile(id,
+                new ProfileUpdate("CP03 Test profile invalid", List.of(
+                        new ProfileProfession("Mining", 76, 75, null, null, false, false)))));
+        assertEquals("CP03 Test profile goals", jdbc.queryForObject(
+                "SELECT name FROM character_profile WHERE id = ?", String.class, id));
     }
 
     @Test
@@ -346,8 +396,8 @@ class CharacterServiceIntegrityTest {
         jdbc.execute("DROP TRIGGER IF EXISTS " + triggerName + " ON " + tableName);
     }
 
-    private int count(String sql, String name) {
-        return jdbc.queryForObject(sql, Integer.class, name);
+    private int count(String sql, Object value) {
+        return jdbc.queryForObject(sql, Integer.class, value);
     }
 
     private static Object quantityFor(List<?> entries, long itemId) {

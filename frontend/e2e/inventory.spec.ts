@@ -447,16 +447,18 @@ async function addInventoryItem(page: Page, name: string): Promise<void> {
 async function createCharacter(page: Page, name: string): Promise<void> {
   await page.goto('/characters');
   await page.getByRole('button', { name: 'Create character' }).click();
-  await page.getByLabel('Name').fill(name);
-  await page.getByLabel('Include Mining').check();
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByLabel('Character name').fill(name);
+  await page.getByRole('combobox', { name: 'Profession', exact: true }).selectOption('Mining');
+  await page.getByRole('button', { name: 'Add profession' }).click();
+  await page.locator('.details').getByRole('button', { name: 'Create character' }).click();
   await expect(page.getByRole('row').filter({ hasText: name })).toBeVisible();
 }
 
 async function selectCharacter(page: Page, name: string): Promise<void> {
   await page.getByRole('link', { name: 'Characters' }).click();
-  const row = page.getByRole('row').filter({ hasText: name });
-  await row.getByRole('button', { name: `Select ${name}` }).click();
+  await page
+    .getByRole('combobox', { name: 'Character', exact: true })
+    .selectOption({ label: name });
   await page.getByRole('link', { name: 'Inventory' }).click();
 }
 
@@ -464,7 +466,9 @@ async function deleteCharacter(page: Page, name: string): Promise<void> {
   await page.goto('/characters');
   const row = page.getByRole('row').filter({ hasText: name });
   if ((await row.count()) === 0) return;
+  await row.getByRole('button', { name: `View ${name}`, exact: true }).click();
+  await page.locator('.action-menu summary').click();
   page.once('dialog', (dialog) => dialog.accept());
-  await row.getByRole('button', { name: `Delete ${name}` }).click();
+  await page.getByRole('button', { name: 'Delete character' }).click();
   await expect(row).toHaveCount(0);
 }

@@ -28,6 +28,10 @@ public class CharacterController {
     public record ProfessionUpdateRequest(Integer skillLevel, Integer rankCap) {}
     public record GoalRequest(Integer targetSkill, String strategy) {}
     public record InventoryUpdate(Long itemId, Integer quantity, Boolean remove) {}
+    public record ProfileProfessionRequest(String profession, Integer skillLevel, Integer rankCap,
+                                           Integer targetSkill, String strategy, Boolean remove,
+                                           Boolean clearGoal) {}
+    public record ProfileUpdateRequest(String name, List<ProfileProfessionRequest> professions) {}
 
     private final CharacterService service;
 
@@ -64,6 +68,21 @@ public class CharacterController {
     public Map<String, Object> updateCharacter(@PathVariable UUID characterId,
                                                @RequestBody CharacterNameRequest request) {
         return service.updateCharacter(characterId, request == null ? null : request.name());
+    }
+
+    @PutMapping("/characters/{characterId}/profile")
+    public Map<String, Object> updateProfile(@PathVariable UUID characterId,
+                                             @RequestBody ProfileUpdateRequest request) {
+        List<CharacterService.ProfileProfession> professions = null;
+        if (request != null && request.professions() != null) {
+            professions = request.professions().stream().map(value -> value == null ? null
+                    : new CharacterService.ProfileProfession(value.profession(), value.skillLevel(),
+                            value.rankCap(), value.targetSkill(), value.strategy(), value.remove(),
+                            value.clearGoal()))
+                    .toList();
+        }
+        return service.updateProfile(characterId,
+                request == null ? null : new CharacterService.ProfileUpdate(request.name(), professions));
     }
 
     @GetMapping("/inventory/totals")

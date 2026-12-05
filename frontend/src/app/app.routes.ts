@@ -27,6 +27,7 @@ export const routes: Routes = [
   {
     path: 'characters',
     loadComponent: () => import('./features/characters/characters').then((m) => m.CharactersPage),
+    canDeactivate: [(component: { canLeave(): boolean }) => component.canLeave()],
   },
   {
     path: 'reference-data',

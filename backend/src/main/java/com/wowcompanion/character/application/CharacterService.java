@@ -24,6 +24,10 @@ public class CharacterService {
 
     public record CreateCharacterCommand(String name, List<ProfessionCommand> professions) {}
     public record ProfessionCommand(String profession, Integer skillLevel, Integer rankCap) {}
+    public record ProfileProfession(String profession, Integer skillLevel, Integer rankCap,
+                                    Integer targetSkill, String strategy, Boolean remove,
+                                    Boolean clearGoal) {}
+    public record ProfileUpdate(String name, List<ProfileProfession> professions) {}
     public record InventoryUpdate(Long itemId, Integer quantity, Boolean remove) {
         public InventoryUpdate(Long itemId, Integer quantity) {
             this(itemId, quantity, false);
@@ -125,9 +129,64 @@ public class CharacterService {
             throw new ResourceNotFoundException("CHARACTER_NOT_FOUND",
                     "The character could not be found.");
         }
+
         String trimmed = name.trim();
         repository.updateCharacter(characterId, trimmed);
         return Map.of("id", characterId, "name", trimmed);
+    }
+
+    @Transactional
+    public Map<String, Object> updateProfile(UUID characterId, ProfileUpdate update) {
+        if (update == null) {
+            throw new InvalidRequestException("INVALID_PROFILE", "A profile update is required.");
+        }
+        validateName(update.name());
+        if (update.professions() == null) {
+            throw new InvalidRequestException("INVALID_PROFILE", "Profession updates are required.");
+        }
+        requireCharacter(characterId);
+        Set<String> seen = new LinkedHashSet<>();
+        for (ProfileProfession profession : update.professions()) {
+            if (profession == null || profession.profession() == null) {
+                throw new InvalidRequestException("INVALID_PROFESSION", "A profession is required.");
+            }
+            validateProfession(profession.profession());
+            if (!seen.add(profession.profession())) {
+                throw new InvalidRequestException("DUPLICATE_PROFESSION",
+                        "A profession may only be selected once for a character.");
+            }
+            if (Boolean.TRUE.equals(profession.remove())) continue;
+            if (profession.skillLevel() == null || profession.skillLevel() < 1
+                    || profession.skillLevel() > 330) {
+                throw new InvalidRequestException("INVALID_SKILL",
+                        "A skill level from 1 to 330 is required.");
+            }
+            validateRankCap(profession.skillLevel(), profession.rankCap());
+            if ((profession.targetSkill() == null) != (profession.strategy() == null)
+                    || (Boolean.TRUE.equals(profession.clearGoal()) && profession.targetSkill() != null)
+                    || (profession.targetSkill() != null
+                    && (profession.targetSkill() < 1 || profession.targetSkill() > 330
+                    || !GOAL_STRATEGIES.contains(profession.strategy())))) {
+                throw new InvalidRequestException("INVALID_GOAL",
+                        "A goal requires a target skill from 1 to 330 and a valid strategy.");
+            }
+        }
+        repository.updateCharacter(characterId, update.name().trim());
+        for (ProfileProfession profession : update.professions()) {
+            if (Boolean.TRUE.equals(profession.remove())) {
+                repository.removeProfession(characterId, profession.profession());
+            } else {
+                repository.upsertProfession(characterId, profession.profession(),
+                        profession.skillLevel(), profession.rankCap());
+                if (profession.targetSkill() != null) {
+                    repository.upsertGoal(characterId, profession.profession(),
+                            profession.targetSkill(), profession.strategy());
+                } else if (Boolean.TRUE.equals(profession.clearGoal())) {
+                    repository.removeGoal(characterId, profession.profession());
+                }
+            }
+        }
+        return Map.of("id", characterId, "name", update.name().trim());
     }
 
     @Transactional

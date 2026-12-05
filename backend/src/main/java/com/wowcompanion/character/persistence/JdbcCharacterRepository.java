@@ -133,7 +133,7 @@ public class JdbcCharacterRepository implements CharacterRepository {
         jdbc.update("DELETE FROM character_profession WHERE character_id = ? AND profession = ?",
                 characterId, profession);
         jdbc.update("DELETE FROM character_goal WHERE character_id = ? AND profession = ?",
-                characterId, profession);
+                    characterId, profession);
     }
 
     @Override
@@ -144,6 +144,12 @@ public class JdbcCharacterRepository implements CharacterRepository {
             ON CONFLICT (character_id, profession) DO UPDATE
               SET target_skill = EXCLUDED.target_skill, strategy = EXCLUDED.strategy, updated_at = NOW()
             """, characterId, profession, target, strategy);
+    }
+
+    @Override
+    public void removeGoal(UUID characterId, String profession) {
+        jdbc.update("DELETE FROM character_goal WHERE character_id = ? AND profession = ?",
+            characterId, profession);
     }
 
     @Override

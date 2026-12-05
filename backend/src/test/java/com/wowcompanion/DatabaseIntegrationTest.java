@@ -523,6 +523,31 @@ class DatabaseIntegrationTest {
     @Sql(scripts = "/fixtures/cleanup-synthetic-data.sql",
             executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
     @Test
+    void characterProfileEndpointSavesMixedChangesAtomically() throws IOException, InterruptedException {
+        String origin = allowedOrigin();
+        CsrfCredentials csrf = getCsrfCredentials(origin);
+        String id = createTestCharacter("Fixture Character", origin, csrf);
+        HttpRequest request = authorizedJsonRequest("/api/v1/characters/" + id + "/profile", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    {"name":"Bulk Rollback Character","professions":[
+                      {"profession":"Mining","remove":true},
+                      {"profession":"Herbalism","skillLevel":20,"rankCap":null,
+                       "targetSkill":50,"strategy":"Economy","remove":false,"clearGoal":false}
+                    ]}
+                    """)).build();
+        HttpResponse<String> saved = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, saved.statusCode());
+        HttpResponse<String> detail = get("/api/v1/characters/" + id);
+        assertTrue(detail.body().contains("\"name\":\"Bulk Rollback Character\""));
+        assertTrue(detail.body().contains("\"profession\":\"Herbalism\""));
+        assertTrue(detail.body().contains("\"targetSkill\":50"));
+        assertFalse(detail.body().contains("\"profession\":\"Mining\""));
+    }
+
+    @Sql(scripts = {"/fixtures/cleanup-synthetic-data.sql", "/fixtures/synthetic-data.sql"})
+    @Sql(scripts = "/fixtures/cleanup-synthetic-data.sql",
+            executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+    @Test
     void servesCatalogMarketAndSyncApis() throws IOException, InterruptedException {
         jdbcTemplate.update("UPDATE catalog_item SET source_provider = 'FOREVERDB' WHERE canonical_id = 2770");
         HttpRequest itemsRequest = HttpRequest.newBuilder(URI.create(

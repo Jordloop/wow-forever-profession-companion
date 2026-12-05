@@ -38,6 +38,8 @@ public interface CharacterRepository {
 
     void upsertGoal(UUID characterId, String profession, int target, String strategy);
 
+    void removeGoal(UUID characterId, String profession);
+
     void upsertInventory(UUID characterId, long internalItemId, Integer quantity);
 
     void removeInventory(UUID characterId, long internalItemId);

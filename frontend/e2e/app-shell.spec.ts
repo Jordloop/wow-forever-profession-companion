@@ -97,16 +97,17 @@ test('creates a selected profession, edits its goal, and confirms destructive re
 
   await page.goto('/characters');
   await page.getByRole('button', { name: 'Create character' }).click();
-  await page.getByLabel('Name').fill(fixtureName);
-  await page.getByLabel('Include Mining').check();
+  await page.getByLabel('Character name').fill(fixtureName);
+  await page.getByRole('combobox', { name: 'Profession', exact: true }).selectOption('Mining');
+  await page.getByRole('button', { name: 'Add profession' }).click();
   await page.getByLabel('Mining skill').fill('45');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.locator('.details').getByRole('button', { name: 'Create character' }).click();
 
   const characterRow = page.getByRole('row').filter({ hasText: fixtureName });
   await expect(characterRow).toBeVisible();
 
   try {
-    await characterRow.getByRole('button', { name: `Select ${fixtureName}` }).click();
+    await page.getByRole('combobox', { name: 'Character' }).selectOption({ label: fixtureName });
     await expect(
       page.getByRole('combobox', { name: 'Character' }).locator('option:checked'),
     ).toHaveText(fixtureName);
@@ -149,34 +150,31 @@ test('creates a selected profession, edits its goal, and confirms destructive re
     await expect(miningTab).toHaveAttribute('aria-pressed', 'false');
     await expect(herbalismTab).toHaveAttribute('aria-pressed', 'true');
     await expect(herbalismTab).toHaveCSS('background-color', 'rgb(213, 180, 123)');
-    await expect(page.getByText('Herbalism synthetic recipe')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Gathering', exact: true })).toBeVisible();
     await herbalismTab.click();
-    await expect(page.getByText('Herbalism synthetic recipe')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Gathering', exact: true })).toBeVisible();
     await page.getByRole('link', { name: 'Characters', exact: true }).click();
 
-    await characterRow.getByRole('button', { name: `Open ${fixtureName}` }).click();
-    const characterCard = page.locator('section.panel').filter({
-      has: page.getByRole('heading', { name: fixtureName, exact: true }),
-    });
-    await expect(characterCard.getByText('Mining · skill 45 · rank cap --')).toBeVisible();
-    await characterCard.getByLabel('Target skill').fill('75');
-    await characterCard.getByRole('button', { name: 'Save Mining goal' }).click();
-    await expect(characterCard.getByRole('status')).toContainText('Mining goal saved.');
-
-    page.once('dialog', async (dialog) => {
-      expect(dialog.message()).toContain("deletes this character's Mining goal");
-      await dialog.dismiss();
-    });
+    await characterRow.getByRole('button', { name: `View ${fixtureName}`, exact: true }).click();
+    const characterCard = page.locator('.details');
+    await characterCard.getByRole('button', { name: 'Edit', exact: true }).click();
+    await characterCard.getByLabel('Mining target').fill('75');
+    await characterCard.getByLabel('Mining strategy').selectOption('Balanced');
+    await characterCard.getByRole('button', { name: 'Save changes' }).click();
+    await expect(characterCard.getByRole('status')).toContainText('Changes saved.');
+    await characterCard.getByRole('button', { name: 'Edit', exact: true }).click();
     await characterCard.getByRole('button', { name: 'Remove Mining' }).click();
-    await expect(characterCard.getByRole('heading', { name: 'Mining goal' })).toBeVisible();
-
-    page.once('dialog', (dialog) => dialog.accept());
+    await expect(characterCard.getByText(/Existing goals for removed professions/)).toBeVisible();
+    await characterCard.getByRole('button', { name: 'Undo removal of Mining' }).click();
     await characterCard.getByRole('button', { name: 'Remove Mining' }).click();
-    await expect(characterCard.getByRole('button', { name: 'Add Mining' })).toBeVisible();
-    await expect(characterCard.getByRole('heading', { name: 'Mining goal' })).toHaveCount(0);
+    await characterCard.getByRole('button', { name: 'Save changes' }).click();
+    await expect(characterCard.getByText('No professions recorded.')).toBeVisible();
   } finally {
+    await page.goto('/characters');
+    await characterRow.getByRole('button', { name: `View ${fixtureName}`, exact: true }).click();
+    await page.locator('.action-menu summary').click();
     page.once('dialog', (dialog) => dialog.accept());
-    await characterRow.getByRole('button', { name: `Delete ${fixtureName}` }).click();
+    await page.getByRole('button', { name: 'Delete character' }).click();
     await expect(characterRow).toHaveCount(0);
   }
 });

@@ -423,6 +423,25 @@ export class ApiService {
     return this.http.put<{ id: string; name: string }>(`/api/v1/characters/${id}`, { name });
   }
 
+  updateCharacterProfile(
+    id: string,
+    name: string,
+    professions: Array<{
+      profession: string;
+      skillLevel: number | null;
+      rankCap: number | null;
+      targetSkill: number | null;
+      strategy: string | null;
+      remove: boolean;
+      clearGoal: boolean;
+    }>,
+  ) {
+    return this.http.put<{ id: string; name: string }>(`/api/v1/characters/${id}/profile`, {
+      name,
+      professions,
+    });
+  }
+
   setProfession(
     characterId: string,
     profession: string,
