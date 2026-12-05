@@ -220,6 +220,7 @@ interface CatalogSearchResult {
                 <col class="quantity-column" />
                 <col class="updated-column" />
                 <col class="remove-column" />
+                <col />
               </colgroup>
               <thead>
                 <tr>
@@ -227,6 +228,7 @@ interface CatalogSearchResult {
                   <th scope="col">Quantity</th>
                   <th scope="col">Updated</th>
                   <th scope="col">{{ bulkEditing() ? 'Remove' : '' }}</th>
+                  <th aria-hidden="true"></th>
                 </tr>
               </thead>
               <tbody>
@@ -321,6 +323,7 @@ interface CatalogSearchResult {
                         </button>
                       }
                     </td>
+                    <td aria-hidden="true"></td>
                   </tr>
                 }
               </tbody>
@@ -627,6 +630,9 @@ interface CatalogSearchResult {
       }
       .quantity-column {
         width: 180px;
+      }
+      .updated-column {
+        width: 200px;
       }
       .remove-column {
         width: 68px;

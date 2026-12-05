@@ -250,6 +250,12 @@ test('marks, undoes and atomically saves removals with quantity edits', async ({
   const table = page.locator('.holdings-table');
   const before = await table.boundingBox();
   await page.getByRole('button', { name: 'Edit inventory' }).click();
+  const updatedHeader = await table.getByRole('columnheader', { name: 'Updated' }).boundingBox();
+  const removeHeader = await table.getByRole('columnheader', { name: 'Remove' }).boundingBox();
+  expect(updatedHeader).not.toBeNull();
+  expect(removeHeader).not.toBeNull();
+  if (!updatedHeader || !removeHeader) throw new Error('Holdings headers are not visible');
+  expect(removeHeader.x - updatedHeader.x).toBeLessThanOrEqual(201);
   await page.getByRole('button', { name: 'Remove Fixture Ore' }).click();
   await expect(page.getByText('1 pending removal')).toBeVisible();
   await page.getByRole('button', { name: 'Undo removal of Fixture Ore' }).click();
