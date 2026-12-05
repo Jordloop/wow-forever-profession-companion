@@ -40,6 +40,8 @@ public interface CharacterRepository {
 
     void upsertInventory(UUID characterId, long internalItemId, Integer quantity);
 
+    void removeInventory(UUID characterId, long internalItemId);
+
     List<Map<String, Object>> inventoryTotals();
 
     List<Map<String, Object>> inventoryTotals(int limit, int offset, String search);

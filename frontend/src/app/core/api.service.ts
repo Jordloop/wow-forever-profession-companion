@@ -445,10 +445,11 @@ export class ApiService {
 
   setInventoryBulk(
     characterId: string,
-    updates: Array<{ itemId: number; quantity: number | null }>,
+    updates: Array<{ itemId: number; quantity: number | null } | { itemId: number; remove: true }>,
   ) {
+    const endpoint = updates.some((update) => 'remove' in update) ? '/changes' : '';
     return this.http.put<{ updated: number }>(
-      `/api/v1/characters/${characterId}/inventory`,
+      `/api/v1/characters/${characterId}/inventory${endpoint}`,
       updates,
     );
   }

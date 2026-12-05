@@ -24,7 +24,11 @@ public class CharacterService {
 
     public record CreateCharacterCommand(String name, List<ProfessionCommand> professions) {}
     public record ProfessionCommand(String profession, Integer skillLevel, Integer rankCap) {}
-    public record InventoryUpdate(Long itemId, Integer quantity) {}
+    public record InventoryUpdate(Long itemId, Integer quantity, Boolean remove) {
+        public InventoryUpdate(Long itemId, Integer quantity) {
+            this(itemId, quantity, false);
+        }
+    }
 
     private static final Set<String> SUPPORTED_PROFESSIONS = Set.of("Mining", "Herbalism");
     private static final Set<String> GOAL_STRATEGIES = Set.of("Speed", "Economy", "Balanced");
@@ -264,6 +268,10 @@ public class CharacterService {
                 throw new InvalidRequestException("INVALID_QUANTITY",
                         "Inventory quantity cannot be negative.");
             }
+            if (Boolean.TRUE.equals(update.remove()) && update.quantity() != null) {
+                throw new InvalidRequestException("INVALID_INVENTORY_REMOVAL",
+                        "A removal cannot also specify a quantity.");
+            }
             if (!canonicalIds.add(update.itemId())) {
                 throw new InvalidRequestException("DUPLICATE_INVENTORY_ITEM",
                         "Each catalog item may appear only once in a bulk update.");
@@ -279,8 +287,11 @@ public class CharacterService {
         }
         for (InventoryUpdate update : updates) {
             CatalogLookup.Item item = items.get(update.itemId());
-            repository.upsertInventory(characterId, item.internalId(),
-                    update.quantity());
+            if (Boolean.TRUE.equals(update.remove())) {
+                repository.removeInventory(characterId, item.internalId());
+            } else {
+                repository.upsertInventory(characterId, item.internalId(), update.quantity());
+            }
         }
         return Map.of("updated", updates.size());
     }

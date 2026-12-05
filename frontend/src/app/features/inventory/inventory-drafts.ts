@@ -6,6 +6,8 @@ export interface InventoryDraft {
   readonly quantity: number | null;
   readonly revision: number;
   readonly itemName?: string;
+  readonly removal?: true;
+  readonly beforeRemoval?: InventoryDraft | null;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -37,6 +39,32 @@ export class InventoryDrafts {
     });
     this.drafts.set(characterId, characterDrafts);
     this.syncUnsavedState();
+  }
+
+  markRemoval(characterId: string, itemId: number, quantity: number | null): void {
+    const previous = this.get(characterId, itemId);
+    if (previous?.removal) return;
+    const characterDrafts = this.drafts.get(characterId) ?? new Map<number, InventoryDraft>();
+    characterDrafts.set(itemId, {
+      itemId,
+      quantity,
+      revision: ++this.revision,
+      itemName: previous?.itemName,
+      removal: true,
+      beforeRemoval: previous,
+    });
+    this.drafts.set(characterId, characterDrafts);
+    this.syncUnsavedState();
+  }
+
+  undoRemoval(characterId: string, itemId: number): void {
+    const draft = this.get(characterId, itemId);
+    if (!draft?.removal) return;
+    if (draft.beforeRemoval) {
+      this.set(characterId, itemId, draft.beforeRemoval.quantity, draft.beforeRemoval.itemName);
+    } else {
+      this.removeIfUnchanged(characterId, itemId, draft.revision);
+    }
   }
 
   removeIfUnchanged(characterId: string, itemId: number, revision: number): boolean {

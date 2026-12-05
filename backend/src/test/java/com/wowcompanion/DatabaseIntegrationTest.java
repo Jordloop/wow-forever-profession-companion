@@ -2426,6 +2426,43 @@ class DatabaseIntegrationTest {
         HttpResponse<String> noMatch = httpClient.send(literalSearch, HttpResponse.BodyHandlers.ofString());
         assertEquals("0", noMatch.headers().firstValue("X-Inventory-Totals-Count").orElse(""));
         assertEquals("[]", noMatch.body());
+
+        jdbcTemplate.execute("ALTER TABLE inventory_entry ADD CONSTRAINT ux031_test_failure CHECK (quantity <> 999)");
+        try {
+            HttpRequest failingChange = authorizedJsonRequest(
+                    "/api/v1/characters/" + firstCharacterId + "/inventory/changes", origin, csrf)
+                    .PUT(HttpRequest.BodyPublishers.ofString("""
+                        [{"itemId":2770,"remove":true},{"itemId":2840,"quantity":999}]
+                        """)).build();
+            assertEquals(500, httpClient.send(failingChange, HttpResponse.BodyHandlers.ofString()).statusCode());
+            String afterFailure = httpClient.send(firstRead, HttpResponse.BodyHandlers.ofString()).body();
+            assertTrue(afterFailure.contains("\"itemId\":2770,\"name\":\"Copper Ore\",\"quantity\":null"));
+            assertTrue(afterFailure.contains("\"itemId\":2840,\"name\":\"Copper Bar\",\"quantity\":0"));
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE inventory_entry DROP CONSTRAINT ux031_test_failure");
+        }
+
+        HttpRequest change = authorizedJsonRequest(
+                "/api/v1/characters/" + firstCharacterId + "/inventory/changes", origin, csrf)
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                    [{"itemId":2770,"remove":true},{"itemId":2840,"quantity":3}]
+                    """)).build();
+        assertEquals(200, httpClient.send(change, HttpResponse.BodyHandlers.ofString()).statusCode());
+        String after = httpClient.send(firstRead, HttpResponse.BodyHandlers.ofString()).body();
+        assertFalse(after.contains("\"itemId\":2770"));
+        assertTrue(after.contains("\"itemId\":2840,\"name\":\"Copper Bar\",\"quantity\":3"));
+        String afterTotals = httpClient.send(totalsRead, HttpResponse.BodyHandlers.ofString()).body();
+        assertTrue(afterTotals.contains("\"itemId\":2770,\"name\":\"Copper Ore\",\"characterCount\":1,"
+                + "\"recordedTotal\":0,\"hasUnknown\":true"));
+        assertTrue(afterTotals.contains("\"itemId\":2840,\"name\":\"Copper Bar\",\"characterCount\":2,"
+                + "\"recordedTotal\":10,\"hasUnknown\":false"));
+        HttpRequest secondRead = HttpRequest.newBuilder(URI.create(
+                "http://127.0.0.1:" + serverPort + "/api/v1/characters/" + secondCharacterId))
+                .GET().build();
+        assertTrue(httpClient.send(secondRead, HttpResponse.BodyHandlers.ofString()).body().contains(
+                "\"itemId\":2770,\"name\":\"Copper Ore\",\"quantity\":0"));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM catalog_item WHERE canonical_id = 2770", Long.class));
     }
 
     @Test

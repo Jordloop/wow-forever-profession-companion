@@ -27,7 +27,7 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await page.getByRole('button', { name: 'Add item', exact: true }).click();
     await expect(addSearch).toHaveValue('');
     await page.getByLabel('Copper Ore quantity', { exact: true }).fill('0');
-    await page.getByRole('button', { name: 'Save all changes' }).click();
+    await page.getByRole('button', { name: 'Save changes' }).click();
     await expect(page.getByRole('status').getByText('1 inventory item saved.')).toBeVisible();
 
     const catalogSearch = page.getByRole('combobox', { name: 'Add item' });
@@ -40,7 +40,7 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await addInventoryItem(page, 'Copper Bar');
     await page.getByLabel('Copper Ore quantity', { exact: true }).fill('5');
     await page.getByLabel('Copper Bar quantity', { exact: true }).fill('2');
-    await page.getByRole('button', { name: 'Save all changes' }).click();
+    await page.getByRole('button', { name: 'Save changes' }).click();
     await expect(page.getByRole('status').getByText('2 inventory items saved.')).toBeVisible();
     await expectTotal(page, 'Copper Ore', '5*');
 
@@ -53,7 +53,7 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await page.getByRole('link', { name: 'Market' }).click();
     await page.getByRole('link', { name: 'Inventory' }).click();
     await expect(page.getByLabel('Copper Ore quantity', { exact: true })).toHaveValue('7');
-    await page.getByRole('button', { name: 'Save all changes' }).click();
+    await page.getByRole('button', { name: 'Save changes' }).click();
     await expect(page.getByRole('status').getByText('1 inventory item saved.')).toBeVisible();
     await expectTotal(page, 'Copper Ore', '12');
 
@@ -177,7 +177,7 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
 
     await addInventoryItem(page, 'Copper Bar');
-    await page.getByRole('button', { name: 'Save all changes' }).click();
+    await page.getByRole('button', { name: 'Save changes' }).click();
     await expect(page.getByRole('status').getByText('1 inventory item saved.')).toBeVisible();
     await expectTotal(page, 'Copper Bar', '2*');
   } finally {
@@ -208,8 +208,8 @@ test('blocks beforeunload while unsaved inventory edits are only in memory', asy
     expect(preventedBeforeDiscard).toBe(true);
 
     page.once('dialog', (confirm) => confirm.accept());
-    await page.getByRole('button', { name: 'Discard', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Discard', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
     const prevented = await page.evaluate(() => {
       const event = new Event('beforeunload', { cancelable: true });
       window.dispatchEvent(event);
@@ -219,6 +219,53 @@ test('blocks beforeunload while unsaved inventory edits are only in memory', asy
   } finally {
     if (!page.isClosed()) await deleteCharacter(page, name);
   }
+});
+
+test('marks, undoes and atomically saves removals with quantity edits', async ({ page }) => {
+  const character = { id: 'fixture-ux031', name: 'Fixture UX031' };
+  let holdings = [
+    { itemId: 2770, name: 'Fixture Ore', quantity: 12, updatedAt: '2026-01-01T00:00:00Z' },
+    { itemId: 2840, name: 'Fixture Bar', quantity: 0, updatedAt: '2026-01-01T00:00:00Z' },
+  ];
+  let submitted: unknown;
+  await page.route('**/api/v1/characters', (route) => route.fulfill({ json: [character] }));
+  await page.route('**/api/v1/characters/fixture-ux031/inventory/changes', (route) => {
+    submitted = route.request().postDataJSON();
+    holdings = holdings
+      .filter((item) => item.itemId !== 2770)
+      .map((item) => ({ ...item, quantity: 3 }));
+    return route.fulfill({ json: { updated: 2 } });
+  });
+  await page.route('**/api/v1/characters/fixture-ux031', (route) =>
+    route.fulfill({ json: { ...character, inventory: holdings, professions: [] } }),
+  );
+  await page.route('**/api/v1/inventory/totals?*', (route) =>
+    route.fulfill({
+      json: [],
+      headers: { 'X-Inventory-Totals-Paginated': 'true', 'X-Inventory-Totals-Count': '0' },
+    }),
+  );
+  await page.goto('/inventory');
+  await page.getByLabel('Character', { exact: true }).selectOption({ label: character.name });
+  const table = page.locator('.holdings-table');
+  const before = await table.boundingBox();
+  await page.getByRole('button', { name: 'Edit inventory' }).click();
+  await page.getByRole('button', { name: 'Remove Fixture Ore' }).click();
+  await expect(page.getByText('1 pending removal')).toBeVisible();
+  await page.getByRole('button', { name: 'Undo removal of Fixture Ore' }).click();
+  await expect(page.getByText('1 pending removal')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Remove Fixture Ore' }).click();
+  await page.getByLabel('Fixture Bar quantity').fill('3');
+  const during = await table.boundingBox();
+  expect(during?.width).toBe(before?.width);
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('button', { name: 'Edit inventory' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit Fixture Ore quantity' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Edit Fixture Bar quantity' })).toHaveText('3');
+  expect(submitted).toEqual([
+    { itemId: 2770, remove: true },
+    { itemId: 2840, quantity: 3 },
+  ]);
 });
 
 test('scales filtered cross-character inventory with pinned columns', async ({ page }) => {

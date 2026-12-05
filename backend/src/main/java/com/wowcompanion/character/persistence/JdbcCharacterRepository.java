@@ -157,6 +157,12 @@ public class JdbcCharacterRepository implements CharacterRepository {
     }
 
     @Override
+    public void removeInventory(UUID characterId, long internalItemId) {
+        jdbc.update("DELETE FROM inventory_entry WHERE character_id = ? AND item_id = ?",
+                characterId, internalItemId);
+    }
+
+    @Override
     public List<Map<String, Object>> inventoryTotals() {
         return jdbc.queryForList("""
             SELECT v.item_id AS "internalItemId",

@@ -75,6 +75,27 @@ class CharacterServiceTest {
     }
 
     @Test
+    void bulkInventorySeparatesRemovalFromUnknownAndZero() {
+        when(catalog.findByCanonicalIds(Set.of(2770L, 2840L))).thenReturn(Map.of(
+                2770L, new CatalogLookup.Item(1, 2770, "Copper Ore"),
+                2840L, new CatalogLookup.Item(2, 2840, "Copper Bar")));
+        service.inventoryBulk(characterId, List.of(
+                new CharacterService.InventoryUpdate(2770L, null, true),
+                new CharacterService.InventoryUpdate(2840L, 0, false)));
+        verify(repository).removeInventory(characterId, 1);
+        verify(repository).upsertInventory(characterId, 2, 0);
+        verify(repository, never()).upsertInventory(characterId, 1, null);
+    }
+
+    @Test
+    void bulkInventoryRejectsRemovalWithQuantityBeforeWriting() {
+        assertThrows(InvalidRequestException.class, () -> service.inventoryBulk(characterId, List.of(
+                new CharacterService.InventoryUpdate(2770L, 0, true))));
+        verifyNoInteractions(catalog);
+        verify(repository, never()).removeInventory(characterId, 1);
+    }
+
+    @Test
     void bulkInventoryRejectsInvalidRequestBeforeCatalogLookupOrWrites() {
         assertThrows(InvalidRequestException.class, () -> service.inventoryBulk(characterId, List.of(
                 new CharacterService.InventoryUpdate(2770L, 10),

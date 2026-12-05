@@ -7,6 +7,25 @@ import { ApiService, InventoryTotal, InventoryTotalsPage } from './api.service';
 describe('Inventory totals paging', () => {
   afterEach(() => TestBed.resetTestingModule());
 
+  it('uses the removal-capable endpoint only when a batch includes a removal', () => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting(), ApiService],
+    });
+    const api = TestBed.inject(ApiService);
+    const requests = TestBed.inject(HttpTestingController);
+    const updates = [
+      { itemId: 2770, remove: true as const },
+      { itemId: 2840, quantity: 0 },
+    ];
+    api.setInventoryBulk('character-one', updates).subscribe();
+    const removal = requests.expectOne('/api/v1/characters/character-one/inventory/changes');
+    expect(removal.request.body).toEqual(updates);
+    removal.flush({ updated: 2 });
+    api.setInventoryBulk('character-one', [{ itemId: 2770, quantity: null }]).subscribe();
+    requests.expectOne('/api/v1/characters/character-one/inventory').flush({ updated: 1 });
+    requests.verify();
+  });
+
   it('returns a bounded server page with the full aggregate count', () => {
     TestBed.configureTestingModule({
       providers: [provideHttpClient(), provideHttpClientTesting(), ApiService],

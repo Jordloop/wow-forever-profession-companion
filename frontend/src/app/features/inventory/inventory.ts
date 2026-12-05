@@ -69,7 +69,14 @@ interface CatalogSearchResult {
         <div class="line">
           <h2>{{ selectedCharacterName() }} holdings</h2>
           <div class="save-status" role="status" aria-live="polite">{{ saveMessage() }}</div>
-          @if (draftCount() > 0) {
+          @if (pendingRemovalCount() > 0) {
+            <span class="removal-count" role="status"
+              >{{ pendingRemovalCount() }} pending removal{{
+                pendingRemovalCount() === 1 ? '' : 's'
+              }}</span
+            >
+          }
+          @if (draftCount() > 0 && !bulkEditing()) {
             <span
               class="muted"
               role="status"
@@ -96,13 +103,27 @@ interface CatalogSearchResult {
               Discard
             </button>
           }
-          <button
-            type="button"
-            [disabled]="isBulkSaving() || inventoryLoading() || inventoryError() !== ''"
-            (click)="bulkEditing.set(!bulkEditing())"
-          >
-            {{ bulkEditing() ? 'Stop editing' : 'Bulk edit' }}
-          </button>
+          @if (bulkEditing()) {
+            <button type="button" [disabled]="hasPendingSave()" (click)="discardEdits()">
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="primary"
+              [disabled]="hasPendingSave() || inventoryError() !== '' || draftCount() === 0"
+              (click)="saveBulk()"
+            >
+              {{ isBulkSaving() ? 'Saving…' : 'Save changes' }}
+            </button>
+          } @else {
+            <button
+              type="button"
+              [disabled]="hasPendingSave() || inventoryLoading() || inventoryError() !== ''"
+              (click)="bulkEditing.set(true)"
+            >
+              Edit inventory
+            </button>
+          }
         </div>
         <div class="holdings-toolbar">
           <div class="add-controls">
@@ -198,17 +219,19 @@ interface CatalogSearchResult {
                 <col class="item-column" />
                 <col class="quantity-column" />
                 <col class="updated-column" />
+                <col class="remove-column" />
               </colgroup>
               <thead>
                 <tr>
                   <th scope="col">Item</th>
                   <th scope="col">Quantity</th>
                   <th scope="col">Updated</th>
+                  <th scope="col">{{ bulkEditing() ? 'Remove' : '' }}</th>
                 </tr>
               </thead>
               <tbody>
                 @for (item of visibleItems(); track item.id) {
-                  <tr>
+                  <tr [class.pending-removal]="isPendingRemoval(item.id)">
                     <th scope="row" [title]="item.name">{{ item.name }}</th>
                     <td class="quantity-cell">
                       @if (bulkEditing()) {
@@ -220,7 +243,7 @@ interface CatalogSearchResult {
                           placeholder="--"
                           [ngModel]="quantityFor(item.id)"
                           (ngModelChange)="editItem(item.id, $event)"
-                          [disabled]="isBulkSaving()"
+                          [disabled]="isBulkSaving() || isPendingRemoval(item.id)"
                         />
                       } @else if (editingItemId() === item.id) {
                         <div class="inline-editor">
@@ -273,6 +296,31 @@ interface CatalogSearchResult {
                         <span class="muted">Not saved</span>
                       }
                     </td>
+                    <td class="remove-cell">
+                      @if (bulkEditing()) {
+                        <button
+                          type="button"
+                          class="remove-control"
+                          [class.undo-control]="isPendingRemoval(item.id)"
+                          [attr.aria-label]="
+                            (isPendingRemoval(item.id) ? 'Undo removal of ' : 'Remove ') + item.name
+                          "
+                          [title]="isPendingRemoval(item.id) ? 'Undo removal' : 'Mark for removal'"
+                          [disabled]="hasPendingSave()"
+                          (click)="toggleRemoval(item.id)"
+                        >
+                          @if (isPendingRemoval(item.id)) {
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M9 7 5 11l4 4M5 11h9a5 5 0 0 1 0 10" />
+                            </svg>
+                          } @else {
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7" />
+                            </svg>
+                          }
+                        </button>
+                      }
+                    </td>
                   </tr>
                 }
               </tbody>
@@ -300,24 +348,6 @@ interface CatalogSearchResult {
               </button>
             </div>
           </nav>
-        }
-        @if (bulkEditing()) {
-          <div class="actions">
-            <button
-              type="button"
-              [disabled]="hasPendingSave() || inventoryError() !== '' || draftCount() === 0"
-              (click)="saveBulk()"
-            >
-              {{ isBulkSaving() ? 'Saving…' : 'Save all changes' }}
-            </button>
-            <button
-              type="button"
-              [disabled]="hasPendingSave() || inventoryError() !== ''"
-              (click)="discardEdits()"
-            >
-              Cancel edits
-            </button>
-          </div>
         }
       </section>
       <section class="panel">
@@ -597,6 +627,43 @@ interface CatalogSearchResult {
       }
       .quantity-column {
         width: 180px;
+      }
+      .remove-column {
+        width: 68px;
+      }
+      .pending-removal th {
+        color: var(--muted);
+        text-decoration: line-through;
+      }
+      .removal-count,
+      .remove-control {
+        color: #cc8b85;
+      }
+      .removal-count {
+        font-size: 12px;
+      }
+      .remove-control {
+        width: 28px;
+        height: 25px;
+        padding: 4px;
+        border: 0;
+        background: transparent;
+        cursor: pointer;
+      }
+      .remove-control:hover {
+        background: var(--control);
+      }
+      .remove-control svg {
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.5;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .undo-control {
+        color: var(--muted);
       }
       .character-column {
         width: 112px;
@@ -999,6 +1066,30 @@ export class InventoryPage {
     }
   }
 
+  toggleRemoval(itemId: number): void {
+    const characterId = this.context.characterId();
+    if (!characterId || this.hasPendingSave()) return;
+    if (this.isPendingRemoval(itemId)) {
+      this.drafts.undoRemoval(characterId, itemId);
+    } else {
+      this.drafts.markRemoval(characterId, itemId, this.quantityFor(itemId));
+    }
+    this.saveError.set('');
+    this.saveMessage.set('');
+  }
+
+  isPendingRemoval(itemId: number): boolean {
+    const characterId = this.context.characterId();
+    return !!characterId && this.drafts.get(characterId, itemId)?.removal === true;
+  }
+
+  pendingRemovalCount(): number {
+    const characterId = this.context.characterId();
+    return characterId
+      ? this.drafts.forCharacter(characterId).filter((draft) => draft.removal).length
+      : 0;
+  }
+
   addItem(): void {
     const characterId = this.context.characterId();
     if (!characterId || !this.itemToAdd || this.inventoryError()) return;
@@ -1057,7 +1148,9 @@ export class InventoryPage {
     if (!characterId || this.inventoryLoading() || this.inventoryError()) return;
     const submittedDrafts = this.drafts.forCharacter(characterId);
     if (submittedDrafts.length === 0) return;
-    if (submittedDrafts.some((update) => !this.isValidQuantity(update.quantity))) {
+    if (
+      submittedDrafts.some((update) => !update.removal && !this.isValidQuantity(update.quantity))
+    ) {
       this.saveError.set('Enter nonnegative whole quantities or leave them blank for unknown.');
       return;
     }
@@ -1065,30 +1158,36 @@ export class InventoryPage {
 
     this.saveError.set('');
     this.saveMessage.set('');
-    const updates = submittedDrafts.map(({ itemId, quantity }) => ({ itemId, quantity }));
-    this.api
-      .setInventoryBulk(characterId, updates)
-      .pipe(finalize(() => this.drafts.endBulkSave(characterId)))
-      .subscribe({
-        next: () => {
-          submittedDrafts.forEach((update) =>
-            this.drafts.removeIfUnchanged(characterId, update.itemId, update.revision),
+    const updates = submittedDrafts
+      .filter((draft) => !draft.removal || this.inventoryEntry(draft.itemId) !== undefined)
+      .map((draft) =>
+        draft.removal
+          ? { itemId: draft.itemId, remove: true as const }
+          : { itemId: draft.itemId, quantity: draft.quantity },
+      );
+    const request = updates.length
+      ? this.api.setInventoryBulk(characterId, updates)
+      : of({ updated: 0 });
+    request.pipe(finalize(() => this.drafts.endBulkSave(characterId))).subscribe({
+      next: () => {
+        submittedDrafts.forEach((update) =>
+          this.drafts.removeIfUnchanged(characterId, update.itemId, update.revision),
+        );
+        this.drafts.markSaved(characterId);
+        if (this.context.characterId() === characterId) {
+          this.bulkEditing.set(this.draftCount() > 0);
+          this.saveMessage.set(
+            `${submittedDrafts.length} inventory item${submittedDrafts.length === 1 ? '' : 's'} saved.`,
           );
-          this.drafts.markSaved(characterId);
-          if (this.context.characterId() === characterId) {
-            this.bulkEditing.set(this.draftCount() > 0);
-            this.saveMessage.set(
-              `${submittedDrafts.length} inventory item${submittedDrafts.length === 1 ? '' : 's'} saved.`,
-            );
-            this.syncSelectedQuantity();
-          }
-        },
-        error: () => {
-          if (this.context.characterId() === characterId) {
-            this.saveError.set('Could not save the inventory changes.');
-          }
-        },
-      });
+          this.syncSelectedQuantity();
+        }
+      },
+      error: () => {
+        if (this.context.characterId() === characterId) {
+          this.saveError.set('Could not save the inventory changes.');
+        }
+      },
+    });
   }
 
   discardEdits(): void {
@@ -1103,6 +1202,7 @@ export class InventoryPage {
     if (!confirm('Discard unsaved inventory edits for this character?')) return;
     if (!this.drafts.clear(characterId)) return;
     this.bulkEditing.set(false);
+    this.editingItemId.set(null);
     this.inlineEditOriginal = null;
     this.saveError.set('');
     this.saveMessage.set('');

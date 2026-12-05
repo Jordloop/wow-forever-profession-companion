@@ -27,7 +27,7 @@ public class CharacterController {
     public record CharacterNameRequest(String name) {}
     public record ProfessionUpdateRequest(Integer skillLevel, Integer rankCap) {}
     public record GoalRequest(Integer targetSkill, String strategy) {}
-    public record InventoryUpdate(Long itemId, Integer quantity) {}
+    public record InventoryUpdate(Long itemId, Integer quantity, Boolean remove) {}
 
     private final CharacterService service;
 
@@ -89,7 +89,7 @@ public class CharacterController {
                 request == null ? null : request.get("quantity"));
     }
 
-    @PutMapping("/characters/{characterId}/inventory")
+    @PutMapping({"/characters/{characterId}/inventory", "/characters/{characterId}/inventory/changes"})
     public Map<String, Object> inventoryBulk(@PathVariable UUID characterId,
                                               @RequestBody List<InventoryUpdate> updates) {
         List<CharacterService.InventoryUpdate> commands = null;
@@ -97,7 +97,8 @@ public class CharacterController {
             commands = new ArrayList<>(updates.size());
             for (InventoryUpdate update : updates) {
                 commands.add(update == null ? null
-                        : new CharacterService.InventoryUpdate(update.itemId(), update.quantity()));
+                        : new CharacterService.InventoryUpdate(update.itemId(), update.quantity(),
+                                update.remove()));
             }
         }
         return service.inventoryBulk(characterId, commands);

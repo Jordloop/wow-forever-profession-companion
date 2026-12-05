@@ -352,6 +352,115 @@ describe('InventoryPage', () => {
     ]);
   });
 
+  it('marks and undoes removal while preserving an earlier quantity draft', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    page.bulkEditing.set(true);
+    page.editItem(2770, 17);
+    fixture.detectChanges();
+    const remove = fixture.nativeElement.querySelector(
+      'button[aria-label="Remove Copper Ore"]',
+    ) as HTMLButtonElement;
+    remove.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(page.pendingRemovalCount()).toBe(1);
+    expect(fixture.nativeElement.querySelector('.pending-removal')?.textContent).toContain(
+      'Copper Ore',
+    );
+    expect(
+      (
+        fixture.nativeElement.querySelector(
+          'input[aria-label="Copper Ore quantity"]',
+        ) as HTMLInputElement
+      ).disabled,
+    ).toBe(true);
+    (
+      fixture.nativeElement.querySelector(
+        'button[aria-label="Undo removal of Copper Ore"]',
+      ) as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+    expect(page.pendingRemovalCount()).toBe(0);
+    expect(page.quantityFor(2770)).toBe(17);
+    expect(page.draftCount()).toBe(1);
+  });
+
+  it('saves edits and removals together, retaining both after failure', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    api.setInventoryBulk.mockReturnValueOnce(throwError(() => new Error('failed')));
+    page.toggleRemoval(2770);
+    page.editItem(2840, 0);
+    page.saveBulk();
+    expect(api.setInventoryBulk).toHaveBeenLastCalledWith(firstCharacter.id, [
+      { itemId: 2770, remove: true },
+      { itemId: 2840, quantity: 0 },
+    ]);
+    expect(page.saveError()).toBe('Could not save the inventory changes.');
+    expect(page.pendingRemovalCount()).toBe(1);
+    expect(page.draftCount()).toBe(2);
+    page.saveBulk();
+    expect(page.draftCount()).toBe(0);
+  });
+
+  it('keeps removals isolated across characters, filters and discard', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    page.toggleRemoval(2770);
+    page.setHoldingsFilter('bar');
+    expect(page.pendingRemovalCount()).toBe(1);
+    context.selectCharacter(secondCharacter.id);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(page.pendingRemovalCount()).toBe(0);
+    expect(page.quantityFor(2770)).toBe(0);
+    context.selectCharacter(firstCharacter.id);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(page.isPendingRemoval(2770)).toBe(true);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    page.discardEdits();
+    expect(page.pendingRemovalCount()).toBe(0);
+    expect(page.quantityFor(2770)).toBe(12);
+    expect(api.setInventoryBulk).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it('discards a newly added row marked for removal without creating a record', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    page.itemToAdd = { ...catalog[0], id: 10001, name: 'New material' };
+    page.addItem();
+    page.toggleRemoval(10001);
+    page.saveBulk();
+    expect(api.setInventoryBulk).not.toHaveBeenCalled();
+    expect(page.draftCount()).toBe(0);
+  });
+
+  it('retains pending removals across holdings pages', async () => {
+    const inventory = Array.from({ length: 26 }, (_, index) => ({
+      itemId: index + 1,
+      name: `Material ${String(index + 1).padStart(2, '0')}`,
+      quantity: index,
+      updatedAt: '',
+    }));
+    api.character.mockReturnValue(of({ ...firstCharacter, inventory }));
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    page.bulkEditing.set(true);
+    page.toggleRemoval(1);
+    page.nextHoldingsPage();
+    expect(page.visibleItems().map((item) => item.id)).toEqual([26]);
+    page.toggleRemoval(26);
+    page.previousHoldingsPage();
+    expect(page.isPendingRemoval(1)).toBe(true);
+    expect(page.pendingRemovalCount()).toBe(2);
+  });
+
   it('shows partial totals with accessible context and preserves zero and missing holdings', async () => {
     context.setCharacters([
       { id: firstCharacter.id, name: firstCharacter.name },
@@ -448,6 +557,19 @@ describe('InventoryPage', () => {
     expect(confirm).toHaveBeenCalledWith('Discard unsaved inventory edits for this character?');
     expect(page.draftCount()).toBe(0);
     expect(context.hasUnsavedEdits()).toBe(false);
+    confirm.mockRestore();
+  });
+
+  it('closes an inline editor when all edit-mode changes are cancelled', async () => {
+    context.selectCharacter(firstCharacter.id);
+    const page = await mount();
+    page.startEditing({ id: 2770, name: 'Copper Ore' });
+    page.editSelectedQuantity(25);
+    page.bulkEditing.set(true);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    page.discardEdits();
+    expect(page.editingItemId()).toBeNull();
+    expect(page.quantityFor(2770)).toBe(12);
     confirm.mockRestore();
   });
 
