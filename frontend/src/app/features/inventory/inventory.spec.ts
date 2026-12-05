@@ -275,7 +275,7 @@ describe('InventoryPage', () => {
     const total = tables[1].querySelector('tbody tr');
     expect(total?.textContent).toContain('12');
     expect(total?.textContent).toContain('0');
-    expect(total?.textContent).toContain('Unknown');
+    expect(total?.textContent).toContain('--');
     expect(total?.textContent).toContain('2 / 3 known');
     expect(total?.textContent).toContain('Incomplete');
   });

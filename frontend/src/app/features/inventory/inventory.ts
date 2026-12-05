@@ -23,6 +23,7 @@ import {
   sourceAttributionForSources,
 } from '../../shared/source-attribution';
 import { InventoryDrafts } from './inventory-drafts';
+import { formatMissing } from '../../shared/formatting';
 
 type InventoryEntry = NonNullable<Character['inventory']>[number];
 
@@ -153,7 +154,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
                           type="number"
                           min="0"
                           step="1"
-                          placeholder="Unknown"
+                          placeholder="--"
                           [ngModel]="quantityFor(item.id)"
                           (ngModelChange)="editItem(item.id, $event)"
                           [disabled]="isBulkSaving()"
@@ -164,7 +165,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
                           type="number"
                           min="0"
                           step="1"
-                          placeholder="Unknown"
+                          placeholder="--"
                           #inlineQuantity
                           [ngModel]="quantity"
                           (ngModelChange)="editSelectedQuantity($event)"
@@ -263,7 +264,7 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
                     @for (character of context.characters(); track character.id) {
                       <td>{{ displayQuantity(holdingFor(total, character.id)) }}</td>
                     }
-                    <td>{{ total.recordedTotal == null ? 'Unknown' : total.recordedTotal }}</td>
+                    <td>{{ formatMissing(total.recordedTotal) }}</td>
                     <td>
                       {{ total.knownCharacterCount }} / {{ total.totalCharacterCount }} known ({{
                         total.characterCount
@@ -652,8 +653,10 @@ export class InventoryPage {
   }
 
   displayQuantity(quantity: number | null): string {
-    return quantity == null ? 'Unknown' : String(quantity);
+    return formatMissing(quantity);
   }
+
+  readonly formatMissing = formatMissing;
 
   holdingFor(
     total: { holdings: Array<{ characterId: string; quantity: number | null }> },

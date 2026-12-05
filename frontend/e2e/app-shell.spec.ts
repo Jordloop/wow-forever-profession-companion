@@ -66,9 +66,9 @@ test('keeps the shell navigable at a narrow viewport', async ({ page }) => {
 test('shows catalog items without inventing market or synchronization data', async ({ page }) => {
   await page.goto('/market');
   await expect(page.getByRole('heading', { name: 'Watchlist', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Copper Ore' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Copper Ore', exact: true })).toBeVisible();
   await expect(page.getByText('No watched items.')).toBeVisible();
-  await page.getByRole('button', { name: 'Copper Ore' }).click();
+  await page.getByRole('button', { name: 'Copper Ore', exact: true }).click();
   await expect(page.getByText('No market snapshot is available for this item.')).toBeVisible();
   await expect(page.getByText(/Synthetic fixture/i)).toHaveCount(0);
 
@@ -158,7 +158,7 @@ test('creates a selected profession, edits its goal, and confirms destructive re
     const characterCard = page.locator('section.panel').filter({
       has: page.getByRole('heading', { name: fixtureName, exact: true }),
     });
-    await expect(characterCard.getByText('Mining · skill 45 · rank cap Unknown')).toBeVisible();
+    await expect(characterCard.getByText('Mining · skill 45 · rank cap --')).toBeVisible();
     await characterCard.getByLabel('Target skill').fill('75');
     await characterCard.getByRole('button', { name: 'Save Mining goal' }).click();
     await expect(characterCard.getByRole('status')).toContainText('Mining goal saved.');

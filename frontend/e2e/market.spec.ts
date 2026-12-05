@@ -2,9 +2,10 @@ import { expect, test } from '@playwright/test';
 
 const weekEnd = '2026-01-08T00:00:00Z';
 const history = [
-  observation('2026-01-07T12:00:00Z', 50, 300, 1200),
-  observation('2026-01-02T12:00:00Z', 30, 200, 1000),
-  observation('2026-01-01T12:00:00Z', 10, 100, 900),
+  observation('2026-01-08T00:00:00Z', 60, 350, 1300),
+  observation('2026-01-07T22:00:00Z', 40, 250, 1100),
+  observation('2026-01-07T21:00:00Z', 30, 200, 1000),
+  observation('2026-01-07T20:00:00Z', 50, 300, 1200),
 ];
 
 interface SearchTiming {
@@ -59,10 +60,9 @@ test('shows observed market history on the full seven-day UTC domain', async ({ 
 
   const chart = page.getByRole('img', { name: /seven-day market history/i });
   await expect(chart).toBeVisible();
-  await expect(
-    page.getByRole('button', { name: 'Listing-record median', exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText(/blank time spans are unobserved, not zero/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Median', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Lowest price', exact: true })).toBeVisible();
+  await expect(page.getByText(/missing observations remain gaps/i)).toBeVisible();
 
   const geometry = await chart.evaluate((element) => {
     const points = Array.from(element.querySelectorAll('circle[data-series="minimum"]'));
@@ -79,24 +79,60 @@ test('shows observed market history on the full seven-day UTC domain', async ({ 
           .filter((line) => line.getAttribute('y1') === line.getAttribute('y2'))
           .map((line) => Number(line.getAttribute('x2'))),
       ),
-      hasInterpolatedLine: element.querySelectorAll('polyline, path').length > 0,
+      seriesPaths: Array.from(element.querySelectorAll('path[data-series="minimum"]')).map((path) =>
+        path.getAttribute('d'),
+      ),
+      tooltip: element.querySelector('circle[data-series="minimum"] title')?.textContent,
     };
   });
   expect(geometry.x).toEqual([...geometry.x].sort((left, right) => left - right));
   expect(geometry.x[0]).toBeGreaterThan(geometry.horizontalGridStart);
-  expect(geometry.x[geometry.x.length - 1]).toBeLessThan(geometry.horizontalGridEnd);
-  expect(geometry.x[2] - geometry.x[1]).toBeGreaterThan(geometry.x[1] - geometry.x[0]);
+  expect(geometry.x[geometry.x.length - 1]).toBeLessThanOrEqual(geometry.horizontalGridEnd);
+  expect(geometry.x).toHaveLength(4);
+  expect(geometry.seriesPaths).toHaveLength(1);
+  expect(geometry.seriesPaths[0]).toMatch(/^M .* L .* L /);
+  expect(geometry.seriesPaths[0]).not.toMatch(/[CQ]/);
   expect(geometry.y.every((value) => value >= 20 && value <= 190)).toBe(true);
-  expect(geometry.hasInterpolatedLine).toBe(false);
+  expect(geometry.tooltip).toContain('2026-01-07T20:00:00Z');
+  expect(geometry.tooltip).toContain('Available supply: --');
 
-  await page.getByRole('button', { name: 'Minimum', exact: true }).click();
+  await page.getByRole('button', { name: 'Lowest price', exact: true }).click();
   await expect(chart.locator('circle[data-series="median"]')).toHaveCount(0);
-  await expect(chart.locator('circle[data-series="minimum"]')).toHaveCount(3);
+  await expect(chart.locator('circle[data-series="minimum"]')).toHaveCount(4);
 
   const hasPageOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   );
   expect(hasPageOverflow).toBe(false);
+});
+
+test('persists watchlist stars without changing selection and shares watchlist selection', async ({
+  page,
+}) => {
+  await page.goto('/market');
+  await page.getByRole('textbox', { name: 'Search item catalog' }).fill('Copper Ore');
+  await expect(page.getByRole('button', { name: 'Copper Ore', exact: true })).toBeVisible();
+  const addStar = page.getByRole('button', { name: 'Add Copper Ore to watchlist' });
+  await addStar.focus();
+  await addStar.press('Enter');
+  await expect(page.locator('.watchlist-table .row-select')).toHaveText('Copper Ore');
+  await expect(page.locator('.watchlist-table .star-control')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('.selected-row')).toHaveCount(0);
+
+  await page.reload();
+  const watchlistRow = page.locator('.watchlist-table .row-select');
+  await expect(watchlistRow).toHaveText('Copper Ore');
+  await watchlistRow.click();
+  await expect(page.getByRole('heading', { name: 'Copper Ore', exact: true })).toBeVisible();
+
+  const removeStar = page.getByRole('button', { name: 'Remove Copper Ore from watchlist' }).last();
+  await removeStar.focus();
+  await removeStar.press('Space');
+  await expect(page.locator('.watchlist-table')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Copper Ore', exact: true })).toBeVisible();
 });
 
 test('debounces catalog search and records the three BA-R006 latency components', async ({
@@ -151,9 +187,9 @@ test('debounces catalog search and records the three BA-R006 latency components'
         return null;
       }
 
-      const list = input.closest('label')?.parentElement?.querySelector('.list');
+      const list = input.closest('label')?.parentElement?.querySelector('.catalog-scroll');
       if (!list || list.querySelector('[role="status"], [role="alert"]')) return null;
-      const names = Array.from(list.querySelectorAll('button'))
+      const names = Array.from(list.querySelectorAll('.catalog-table tbody .row-select'))
         .map((button) => button.textContent?.trim() ?? '')
         .sort();
       if (

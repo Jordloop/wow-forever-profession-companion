@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { ApiService, type Character } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { workspaces } from '../../core/workspaces';
+import { formatMissing } from '../../shared/formatting';
 
 type ProfessionName = 'Mining' | 'Herbalism';
 
@@ -18,6 +19,9 @@ type ProfessionName = 'Mining' | 'Herbalism';
     }
     @if (notice()) {
       <section class="panel notice" role="status">{{ notice() }}</section>
+    }
+    @if (context.defaultCharacterError()) {
+      <section class="panel error" role="alert">{{ context.defaultCharacterError() }}</section>
     }
     @if (!loaded() && loading()) {
       <section class="panel" role="status">Loading characters…</section>
@@ -50,6 +54,7 @@ type ProfessionName = 'Mining' | 'Herbalism';
                 <th scope="col">Name</th>
                 <th scope="col">Mining</th>
                 <th scope="col">Herbalism</th>
+                <th scope="col">Default</th>
                 <th scope="col">Actions</th>
               </tr>
             </thead>
@@ -59,6 +64,24 @@ type ProfessionName = 'Mining' | 'Herbalism';
                   <th scope="row">{{ character.name }}</th>
                   <td>{{ skillFor(character, 'Mining') }}</td>
                   <td>{{ skillFor(character, 'Herbalism') }}</td>
+                  <td>
+                    <button
+                      type="button"
+                      [attr.aria-label]="
+                        context.defaultCharacterId() === character.id
+                          ? 'Clear default character'
+                          : 'Set ' + character.name + ' as default'
+                      "
+                      [attr.aria-pressed]="context.defaultCharacterId() === character.id"
+                      (click)="setDefault(character)"
+                    >
+                      {{
+                        context.defaultCharacterId() === character.id
+                          ? '★ Default'
+                          : '☆ Set default'
+                      }}
+                    </button>
+                  </td>
                   <td>
                     <button
                       (click)="select(character)"
@@ -162,7 +185,7 @@ type ProfessionName = 'Mining' | 'Herbalism';
                   <div class="line">
                     <span>
                       {{ profession.profession }} · skill {{ profession.skillLevel }} · rank cap
-                      {{ profession.rankCap ?? 'Unknown' }}
+                      {{ formatMissing(profession.rankCap) }}
                     </span>
                     <button (click)="removeProfession(character, profession.profession)">
                       Remove {{ profession.profession }}
@@ -293,13 +316,17 @@ type ProfessionName = 'Mining' | 'Herbalism';
       .error {
         color: var(--danger, #f88);
       }
+      button[aria-pressed='true'] {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
     `,
   ],
 })
 export class CharactersPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'characters')!;
   private readonly api = inject(ApiService);
-  private readonly context = inject(ApplicationContext);
+  readonly context = inject(ApplicationContext);
   readonly characters = signal<Character[]>([]);
   readonly expandedId = signal<string | null>(null);
   readonly loading = signal(false);
@@ -342,6 +369,8 @@ export class CharactersPage {
     });
     this.load();
   }
+
+  readonly formatMissing = formatMissing;
 
   load(): void {
     const request = ++this.listRequest;
@@ -471,6 +500,17 @@ export class CharactersPage {
     this.context.selectCharacter(character.id);
   }
 
+  setDefault(character: Character): void {
+    const nextDefault = this.context.defaultCharacterId() === character.id ? null : character.id;
+    if (this.context.setDefaultCharacter(nextDefault)) {
+      this.notice.set(
+        nextDefault === null
+          ? 'Default character cleared.'
+          : `${character.name} will be selected at startup.`,
+      );
+    }
+  }
+
   closeDetails(): void {
     this.expandedId.set(null);
     this.detailLoadedId.set(null);
@@ -593,7 +633,7 @@ export class CharactersPage {
 
   skillFor(character: Character, profession: string): string {
     const skill = character.professions?.find((item) => item.profession === profession)?.skillLevel;
-    return skill == null ? 'Unknown' : String(skill);
+    return skill == null ? '--' : String(skill);
   }
 
   goalKey(characterId: string, profession: string): string {

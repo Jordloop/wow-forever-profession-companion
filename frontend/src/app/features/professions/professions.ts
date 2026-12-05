@@ -17,6 +17,7 @@ import {
   sourceAttributionForSources,
   sourceAttributionForValue,
 } from '../../shared/source-attribution';
+import { formatMissing } from '../../shared/formatting';
 
 @Component({
   selector: 'app-professions-page',
@@ -73,10 +74,10 @@ import {
         }
         @for (recipe of recipes(); track recipe.id) {
           <div class="reference">
-            <strong>{{ recipe.name || 'Unknown recipe' }}</strong>
+            <strong>{{ formatMissing(recipe.name) }}</strong>
             <p>
-              Learned skill: {{ recipe.learnedSkill ?? 'Unknown' }} · Output:
-              {{ recipe.outputQuantity ?? 'Unknown' }} {{ recipe.outputItemName ?? 'Unknown item' }}
+              Learned skill: {{ formatMissing(recipe.learnedSkill) }} · Output:
+              {{ formatMissing(recipe.outputQuantity) }} {{ formatMissing(recipe.outputItemName) }}
             </p>
             <app-source-attribution
               [sources]="attributionForProvider(recipe.outputItemSourceProvider)"
@@ -88,20 +89,25 @@ import {
             <details>
               <summary>Recipe provenance and fields</summary>
               <small>
-                Source classification {{ recipe.sourceClassification || 'unknown' }} · Skill
-                thresholds {{ recipe.skillOrange ?? 'unknown' }} /
-                {{ recipe.skillYellow ?? 'unknown' }} / {{ recipe.skillGreen ?? 'unknown' }} /
-                {{ recipe.skillGrey ?? 'unknown' }} · Output quantity range
-                {{ recipe.outputQuantityMin ?? 'unknown' }}–{{ recipe.outputQuantityMax ?? 'unknown' }}
-                · Training                 {{ recipe.trainingRequirements?.length
-                  ? recipe.trainingRequirements.join(', ')
-                  : 'unknown' }}
+                Source classification {{ formatMissing(recipe.sourceClassification) }} · Skill
+                thresholds {{ formatMissing(recipe.skillOrange) }} /
+                {{ formatMissing(recipe.skillYellow) }} / {{ formatMissing(recipe.skillGreen) }} /
+                {{ formatMissing(recipe.skillGrey) }} · Output quantity range
+                {{ formatMissing(recipe.outputQuantityMin) }}–{{
+                  formatMissing(recipe.outputQuantityMax)
+                }}
+                · Training
+                {{
+                  recipe.trainingRequirements?.length
+                    ? recipe.trainingRequirements.join(', ')
+                    : '--'
+                }}
               </small>
               <app-source-attribution [sources]="[]" [providerSources]="recipe.sources ?? []" />
               <small>
-                Item source {{ recipe.outputItemSourceProvider || 'unknown' }} · Observed
-                {{ recipe.outputItemSourceObservedAt || 'unknown' }} · Retrieved
-                {{ recipe.outputItemRetrievedAt || 'unknown' }}
+                Item source {{ formatMissing(recipe.outputItemSourceProvider) }} · Observed
+                {{ formatMissing(recipe.outputItemSourceObservedAt) }} · Retrieved
+                {{ formatMissing(recipe.outputItemRetrievedAt) }}
               </small>
               @for (field of fieldEntries(recipe.effectiveFields); track field.name) {
                 <div class="field-detail">
@@ -138,15 +144,15 @@ import {
             @if (selectedRecipe() === recipe.id) {
               @for (material of materials(); track material.itemId) {
                 <div>
-                  {{ material.quantity ?? 'Unknown' }} × {{ material.name }}
+                  {{ formatMissing(material.quantity) }} × {{ material.name }}
                   <app-source-attribution
                     [sources]="attributionForProvider(material.itemSourceProvider)"
                     [providerSources]="material.sources ?? []"
                   />
                   <small>
-                    Item source {{ material.itemSourceProvider || 'unknown' }} · Observed
-                    {{ material.itemSourceObservedAt || 'unknown' }} · Retrieved
-                    {{ material.itemRetrievedAt || 'unknown' }}
+                    Item source {{ formatMissing(material.itemSourceProvider) }} · Observed
+                    {{ formatMissing(material.itemSourceObservedAt) }} · Retrieved
+                    {{ formatMissing(material.itemRetrievedAt) }}
                   </small>
                   @if (material.effectiveFields['quantity']; as quantityField) {
                     @if (quantityField.sourceValue != null) {
@@ -194,9 +200,9 @@ import {
               reference.displayName || reference.sourceDisplayName || reference.subjectKey
             }}</strong>
             <p>
-              Minimum skill: {{ reference.minimumSkill ?? 'Unknown' }}
+              Minimum skill: {{ formatMissing(reference.minimumSkill) }}
               @if (reference.subjectType === 'training') {
-                · Rank cap: {{ reference.rankCap ?? 'Unknown' }}
+                · Rank cap: {{ formatMissing(reference.rankCap) }}
               }
               @if (reference.subjectType === 'gathering') {
                 · Eligibility: {{ reference.eligibilityStatus }}
@@ -221,9 +227,9 @@ import {
                       reference.sourceDisplayName
                     )
                   "
-                  [providerSources]="providerSourcesForSources(
-                    reference.fields['displayName']?.sources ?? []
-                  )"
+                  [providerSources]="
+                    providerSourcesForSources(reference.fields['displayName']?.sources ?? [])
+                  "
                 />
               }
             }
@@ -350,8 +356,8 @@ export class ProfessionsPage {
 
   characterSkill(character: Character): string {
     const skill = character.professions?.find((item) => item.profession === this.profession());
-    if (!skill) return character.professions ? 'Not assigned' : 'Unknown';
-    return `${skill.skillLevel} / ${skill.rankCap ?? 'Unknown'}`;
+    if (!skill) return character.professions ? 'Not assigned' : '--';
+    return `${skill.skillLevel} / ${formatMissing(skill.rankCap)}`;
   }
 
   choose(profession: string) {
@@ -473,9 +479,7 @@ export class ProfessionsPage {
   }
 
   providerSourcesForFields(fields: Record<string, EffectiveReferenceField>) {
-    return this.providerSourcesForSources(
-      Object.values(fields).flatMap((field) => field.sources),
-    );
+    return this.providerSourcesForSources(Object.values(fields).flatMap((field) => field.sources));
   }
 
   providerSourcesForSources(sources: EffectiveReferenceField['sources']) {
@@ -489,8 +493,10 @@ export class ProfessionsPage {
   }
 
   displayValue(value: unknown) {
-    return value === null || value === undefined || value === '' ? 'Unknown' : String(value);
+    return formatMissing(value);
   }
+
+  readonly formatMissing = formatMissing;
 
   private clearData() {
     this.loadRequest += 1;

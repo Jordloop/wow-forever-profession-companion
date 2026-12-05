@@ -19,6 +19,7 @@ import {
   sourceAttributionForValue,
   type DataSource,
 } from '../../shared/source-attribution';
+import { formatMissing } from '../../shared/formatting';
 
 type GatheringAssertion = {
   id: number;
@@ -158,11 +159,11 @@ type ReferenceGap = {
             <summary>Source observations and evidence</summary>
             @for (source of field.sources; track sourceKey(source)) {
               <div class="source-observation">
-                {{ displayValue(source.value) }} · {{ source.provider || 'Unknown provider' }} ·
+                {{ displayValue(source.value) }} · {{ formatMissing(source.provider) }} ·
                 {{ source.eligible ? 'Eligible' : 'Not eligible' }} ·
-                {{ source.verificationStatus || 'Unknown verification' }} · Observed
-                {{ source.sourceObservedAt || 'unknown' }} · Retrieved
-                {{ source.retrievedAt || 'unknown' }}
+                {{ formatMissing(source.verificationStatus) }} · Observed
+                {{ formatMissing(source.sourceObservedAt) }} · Retrieved
+                {{ formatMissing(source.retrievedAt) }}
                 @if (source.provenance) {
                   · {{ source.provenance }}
                 }
@@ -440,16 +441,16 @@ type ReferenceGap = {
                     reference.sourceDisplayName
                   )
                 "
-                [providerSources]="providerSourcesForSources(
-                  reference.fields['displayName']?.sources ?? []
-                )"
+                [providerSources]="
+                  providerSourcesForSources(reference.fields['displayName']?.sources ?? [])
+                "
               />
             }
             <p>Source label is retained as evidence and is not selected as an effective value.</p>
           }
           <p>
-            Minimum skill: {{ reference.minimumSkill ?? 'Unknown' }} · Rank cap:
-            {{ reference.rankCap ?? 'Unknown' }} · Gathering eligibility:
+            Minimum skill: {{ formatMissing(reference.minimumSkill) }} · Rank cap:
+            {{ formatMissing(reference.rankCap) }} · Gathering eligibility:
             {{ reference.eligibilityStatus }}
           </p>
           @for (field of fieldEntries(reference.fields); track field.name) {
@@ -474,10 +475,10 @@ type ReferenceGap = {
               @for (source of field.value.sources; track sourceKey(source)) {
                 <div class="source-observation">
                   Source observation: {{ displayValue(source.value) }} ·
-                  {{ source.provider || 'Unknown provider' }} ·
+                  {{ formatMissing(source.provider) }} ·
                   {{ source.eligible ? 'Eligible' : 'Not eligible' }}
-                  · Observed {{ source.sourceObservedAt || 'unknown' }} · Retrieved
-                  {{ source.retrievedAt || 'unknown' }}
+                  · Observed {{ formatMissing(source.sourceObservedAt) }} · Retrieved
+                  {{ formatMissing(source.retrievedAt) }}
                   @if (source.provenance) {
                     · {{ source.provenance }}
                   }
@@ -541,16 +542,20 @@ type ReferenceGap = {
       }
       @for (recipe of recipes(); track recipe.id) {
         <section class="panel">
-          <strong>{{ recipe.name || 'Unknown recipe name' }}</strong>
+          <strong>{{ formatMissing(recipe.name) }}</strong>
           <small>{{ recipe.profession }} · Recipe {{ recipe.id }}</small>
           <small>
-            Source classification {{ recipe.sourceClassification || 'unknown' }} · Skill
-            thresholds {{ recipe.skillOrange ?? 'unknown' }} / {{ recipe.skillYellow ?? 'unknown' }} /
-            {{ recipe.skillGreen ?? 'unknown' }} / {{ recipe.skillGrey ?? 'unknown' }} · Output
-            {{ recipe.outputQuantityMin ?? 'unknown' }}–{{ recipe.outputQuantityMax ?? 'unknown' }} ·
-            Training             {{ recipe.trainingRequirements?.length
-              ? recipe.trainingRequirements.join(', ')
-              : 'unknown' }}
+            Source classification {{ formatMissing(recipe.sourceClassification) }} · Skill
+            thresholds {{ formatMissing(recipe.skillOrange) }} /
+            {{ formatMissing(recipe.skillYellow) }} / {{ formatMissing(recipe.skillGreen) }} /
+            {{ formatMissing(recipe.skillGrey) }} · Output
+            {{ formatMissing(recipe.outputQuantityMin) }}–{{
+              formatMissing(recipe.outputQuantityMax)
+            }}
+            · Training
+            {{
+              recipe.trainingRequirements?.length ? recipe.trainingRequirements.join(', ') : '--'
+            }}
           </small>
           <app-source-attribution
             [sources]="attributionForProvider(recipe.sourceProvider, recipe.provenance)"
@@ -565,9 +570,9 @@ type ReferenceGap = {
               />
             </div>
             <small>
-              Item source {{ recipe.outputItemSourceProvider || 'unknown' }} · Observed
-              {{ recipe.outputItemSourceObservedAt || 'unknown' }} · Retrieved
-              {{ recipe.outputItemRetrievedAt || 'unknown' }}
+              Item source {{ formatMissing(recipe.outputItemSourceProvider) }} · Observed
+              {{ formatMissing(recipe.outputItemSourceObservedAt) }} · Retrieved
+              {{ formatMissing(recipe.outputItemRetrievedAt) }}
             </small>
           }
           @for (field of fieldEntries(recipe.effectiveFields); track field.name) {
@@ -592,10 +597,10 @@ type ReferenceGap = {
               @for (source of field.value.sources; track sourceKey(source)) {
                 <div class="source-observation">
                   Source observation: {{ displayValue(source.value) }} ·
-                  {{ source.provider || 'Unknown provider' }} ·
+                  {{ formatMissing(source.provider) }} ·
                   {{ source.eligible ? 'Eligible' : 'Not eligible' }}
-                  · Observed {{ source.sourceObservedAt || 'unknown' }} · Retrieved
-                  {{ source.retrievedAt || 'unknown' }}
+                  · Observed {{ formatMissing(source.sourceObservedAt) }} · Retrieved
+                  {{ formatMissing(source.retrievedAt) }}
                   @if (source.provenance) {
                     · {{ source.provenance }}
                   }
@@ -659,9 +664,9 @@ type ReferenceGap = {
               [providerSources]="material.sources ?? []"
             />
             <small>
-              Item source {{ material.itemSourceProvider || 'unknown' }} · Observed
-              {{ material.itemSourceObservedAt || 'unknown' }} · Retrieved
-              {{ material.itemRetrievedAt || 'unknown' }}
+              Item source {{ formatMissing(material.itemSourceProvider) }} · Observed
+              {{ formatMissing(material.itemSourceObservedAt) }} · Retrieved
+              {{ formatMissing(material.itemRetrievedAt) }}
             </small>
             @for (field of fieldEntries(material.effectiveFields); track field.name) {
               <div class="field-detail">
@@ -685,10 +690,10 @@ type ReferenceGap = {
                 @for (source of field.value.sources; track sourceKey(source)) {
                   <div class="source-observation">
                     Source observation: {{ displayValue(source.value) }} ·
-                    {{ source.provider || 'Unknown provider' }} ·
+                    {{ formatMissing(source.provider) }} ·
                     {{ source.eligible ? 'Eligible' : 'Not eligible' }}
-                    · Observed {{ source.sourceObservedAt || 'unknown' }} · Retrieved
-                    {{ source.retrievedAt || 'unknown' }}
+                    · Observed {{ formatMissing(source.sourceObservedAt) }} · Retrieved
+                    {{ formatMissing(source.retrievedAt) }}
                     @if (source.provenance) {
                       · {{ source.provenance }}
                     }
@@ -805,7 +810,7 @@ type ReferenceGap = {
           />
           <p>
             Eligibility: {{ assertion.eligibilityStatus }} · Minimum skill:
-            {{ assertion.minimumSkill ?? 'Unknown' }}
+            {{ formatMissing(assertion.minimumSkill) }}
           </p>
           <small>{{ assertion.verificationStatus }} · Gap-filling reference</small>
           <small>
@@ -1343,8 +1348,10 @@ export class ReferenceDataPage {
   }
 
   displayValue(value: unknown) {
-    return value === null || value === undefined || value === '' ? 'Unknown' : String(value);
+    return formatMissing(value);
   }
+
+  readonly formatMissing = formatMissing;
 
   beginAssertionCorrection(assertion: GatheringAssertion, fieldName: string) {
     this.correctionOpen.set(true);

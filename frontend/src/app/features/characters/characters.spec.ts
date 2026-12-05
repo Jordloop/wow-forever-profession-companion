@@ -36,6 +36,7 @@ describe('CharactersPage', () => {
   };
 
   beforeEach(async () => {
+    localStorage.clear();
     api = {
       characters: vi.fn(() => of([])),
       character: vi.fn((id: string) =>
@@ -59,7 +60,10 @@ describe('CharactersPage', () => {
     fixture.detectChanges();
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
 
   it('requires an explicitly selected profession and submits only selected skills with unknown caps', () => {
     const component = fixture.componentInstance;
@@ -85,7 +89,7 @@ describe('CharactersPage', () => {
     fixture.detectChanges();
     const row = fixture.nativeElement.querySelector('tbody tr') as HTMLTableRowElement;
     expect(row.textContent).toContain('35');
-    expect(row.textContent).toContain('Unknown');
+    expect(row.textContent).toContain('--');
     expect(fixture.nativeElement.querySelector('input[name="newCharacterName"]')).toBeNull();
     const button = Array.from(
       fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
@@ -93,6 +97,53 @@ describe('CharactersPage', () => {
     button?.click();
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('input[name="newCharacterName"]')).not.toBeNull();
+  });
+
+  it('persists the startup default without changing it when the active character switches', () => {
+    const characters = [
+      { id: miningCharacter.id, name: miningCharacter.name },
+      { id: herbalismCharacter.id, name: herbalismCharacter.name },
+    ];
+    context.setCharacters(characters, context.beginCharacterListRequest());
+    fixture.componentInstance.characters.set([miningCharacter, herbalismCharacter]);
+    context.selectCharacter(herbalismCharacter.id);
+
+    fixture.componentInstance.setDefault(miningCharacter);
+    expect(context.defaultCharacterId()).toBe(miningCharacter.id);
+    expect(context.characterId()).toBe(herbalismCharacter.id);
+    expect(localStorage.getItem('profession-companion.default-character-id')).toBe(
+      miningCharacter.id,
+    );
+
+    const restartedContext = new ApplicationContext();
+    restartedContext.setCharacters(characters, restartedContext.beginCharacterListRequest());
+    expect(restartedContext.defaultCharacterId()).toBe(miningCharacter.id);
+    expect(restartedContext.characterId()).toBe(miningCharacter.id);
+  });
+
+  it('supports no default and clears a deleted default character', () => {
+    const characters = [
+      { id: miningCharacter.id, name: miningCharacter.name },
+      { id: herbalismCharacter.id, name: herbalismCharacter.name },
+    ];
+    context.setCharacters(characters, context.beginCharacterListRequest());
+    context.setDefaultCharacter(miningCharacter.id);
+
+    context.setCharacters(
+      [{ id: herbalismCharacter.id, name: herbalismCharacter.name }],
+      context.beginCharacterListRequest(),
+    );
+    expect(context.defaultCharacterId()).toBeNull();
+    expect(context.characterId()).toBeNull();
+    expect(localStorage.getItem('profession-companion.default-character-id')).toBeNull();
+    expect(context.setDefaultCharacter(null)).toBe(true);
+
+    const restartedContext = new ApplicationContext();
+    restartedContext.setCharacters(
+      [{ id: herbalismCharacter.id, name: herbalismCharacter.name }],
+      restartedContext.beginCharacterListRequest(),
+    );
+    expect(restartedContext.characterId()).toBeNull();
   });
 
   it('keeps the existing list visible when a later list request fails', () => {

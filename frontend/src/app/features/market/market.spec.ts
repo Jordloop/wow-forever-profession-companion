@@ -77,16 +77,18 @@ describe('MarketPage', () => {
   });
 
   it('shows complete retrieval and explicitly incomplete mapping coverage', async () => {
-    api.marketCoverage.mockReturnValue(of({
-      marketKey: 'US|Normal|Alliance',
-      sourceComplete: true,
-      mappingComplete: false,
-      totalItems: 10,
-      mappedItems: 7,
-      unresolvedItems: 3,
-      executionId: 'execution',
-      observedAt: '2026-01-01T10:00:00Z',
-    }));
+    api.marketCoverage.mockReturnValue(
+      of({
+        marketKey: 'US|Normal|Alliance',
+        sourceComplete: true,
+        mappingComplete: false,
+        totalItems: 10,
+        mappedItems: 7,
+        unresolvedItems: 3,
+        executionId: 'execution',
+        observedAt: '2026-01-01T10:00:00Z',
+      }),
+    );
     fixture = TestBed.createComponent(MarketPage);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -102,7 +104,86 @@ describe('MarketPage', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Market mapping coverage could not be loaded');
+    expect(fixture.nativeElement.textContent).toContain(
+      'Market mapping coverage could not be loaded',
+    );
+  });
+
+  it('updates watchlist stars without changing the selected item and reports watchlist errors', async () => {
+    let entries: Array<{ itemId: number; [key: string]: unknown }> = [];
+    api.watchlist.mockImplementation(() => of([...entries]));
+    api.addWatchlist.mockImplementation((itemId: number) => {
+      entries = [
+        {
+          itemId,
+          name: 'Copper Ore',
+          minimumCopper: null,
+          medianCopper: null,
+          quantityWeightedMedianCopper: null,
+          supply: null,
+          supplyComplete: false,
+          listingCount: null,
+          maximumCopper: null,
+          maximumVerified: false,
+          listingRecordsSupported: false,
+          observedAt: null,
+          retrievedAt: null,
+          publishedAt: null,
+          provenance: null,
+        },
+      ];
+      return of({ itemId, watched: true });
+    });
+    api.removeWatchlist.mockImplementation((itemId: number) => {
+      entries = entries.filter((item) => item.itemId !== itemId);
+      return of(undefined);
+    });
+    fixture = await mount();
+
+    (
+      fixture.nativeElement.querySelector(
+        'button[aria-label="Add Copper Ore to watchlist"]',
+      ) as HTMLButtonElement
+    ).click();
+    await settle();
+    expect(fixture.componentInstance.selected()).toBeNull();
+    expect(fixture.nativeElement.querySelector('.watchlist-table')).not.toBeNull();
+    expect(
+      fixture.nativeElement
+        .querySelector('.watchlist-table .star-control')
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    (
+      fixture.nativeElement.querySelector('.catalog-table .row-select') as HTMLButtonElement
+    ).click();
+    await settle();
+    const selectedId = fixture.componentInstance.selected()?.id;
+    (
+      fixture.nativeElement.querySelector(
+        'button[aria-label="Remove Copper Ore from watchlist"]',
+      ) as HTMLButtonElement
+    ).click();
+    await settle();
+    expect(fixture.componentInstance.selected()?.id).toBe(selectedId);
+    expect(fixture.nativeElement.querySelector('.watchlist-table')).toBeNull();
+    expect(api.addWatchlist).toHaveBeenCalledWith(catalogItem.id);
+    expect(api.removeWatchlist).toHaveBeenCalledWith(catalogItem.id);
+  });
+
+  it('shows and retries a watchlist loading error', async () => {
+    api.watchlist
+      .mockReturnValueOnce(throwError(() => new Error('unavailable')))
+      .mockReturnValueOnce(of([]));
+    fixture = await mount();
+    expect(fixture.nativeElement.textContent).toContain('Could not load the watchlist');
+    (
+      fixture.nativeElement.querySelector(
+        'button[aria-label="Retry watchlist"]',
+      ) as HTMLButtonElement
+    ).click();
+    await settle();
+    expect(fixture.nativeElement.textContent).toContain('No watched items.');
   });
 
   it('shows individual listings without treating unknown quantity as zero', async () => {
@@ -123,10 +204,10 @@ describe('MarketPage', () => {
     await settle();
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Available supply: Unknown');
+    expect(text).toContain('Available supply: --');
     expect(text).toContain('Auction listing records: 2');
-    expect(text).toContain('0g 1s 25c per unit');
-    expect(text).toContain('Quantity unavailable');
+    expect(text).toContain('1s 25c per unit');
+    expect(text).toContain('Quantity --');
     const sourceLink = fixture.nativeElement.querySelector(
       'app-source-attribution a',
     ) as HTMLAnchorElement;
@@ -165,8 +246,7 @@ describe('MarketPage', () => {
     fixture.componentInstance.select(sourcedItem);
     await settle();
     const link = 'app-source-attribution a[href="https://foreverdb.net"]';
-    expect(fixture.nativeElement.querySelector('.list')?.querySelector(link)).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('.watch-row')?.querySelector(link)).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.watchlist-table')).not.toBeNull();
     const detail = Array.from(
       fixture.nativeElement.querySelectorAll('section') as NodeListOf<HTMLElement>,
     ).find((section) => section.querySelector('h2')?.textContent?.includes('Copper Ore'));
@@ -236,14 +316,15 @@ describe('MarketPage', () => {
     expect(fixture.componentInstance.marketError()).toBeNull();
   });
 
-  it('plots both actual metrics over the full UTC week and preserves median semantics', async () => {
+  it('draws straight observed-price lines over the full UTC week and supports each series', async () => {
     const weekEnd = Date.parse('2026-01-08T00:00:00Z');
     vi.spyOn(Date, 'now').mockReturnValue(weekEnd);
     api.history.mockReturnValue(
       of([
-        historyPoint('2026-01-07T12:00:00Z', 50, 300, 1200),
-        historyPoint('2026-01-01T12:00:00Z', 10, 100, 900),
-        historyPoint('2026-01-02T12:00:00Z', 30, 200, 1000),
+        historyPoint('2026-01-07T20:00:00Z', 50, 300, 1200),
+        historyPoint('2026-01-07T21:00:00Z', 30, 200, 1000),
+        historyPoint('2026-01-07T22:00:00Z', 40, 250, 1100),
+        historyPoint('2026-01-08T00:00:00Z', 60, 280, 1300),
       ]),
     );
     fixture = await mount();
@@ -258,65 +339,115 @@ describe('MarketPage', () => {
     const minimumX = minimumPoints.map((point) => Number(point.getAttribute('cx')));
     const medianX = medianPoints.map((point) => Number(point.getAttribute('cx')));
 
-    expect(fixture.nativeElement.textContent).toContain('listing-record median is distinct');
     expect(component.chartModel().start).toBe(weekEnd - 7 * 24 * 60 * 60 * 1000);
-    expect(minimumPoints).toHaveLength(3);
-    expect(medianPoints).toHaveLength(3);
+    expect(minimumPoints).toHaveLength(4);
+    expect(medianPoints).toHaveLength(4);
     expect(minimumX[0]).toBeGreaterThan(component.CHART_LEFT);
-    expect(minimumX[2]).toBeLessThan(component.CHART_RIGHT);
-    expect(minimumX[1] - minimumX[0]).toBeCloseTo(90, 0);
-    expect(minimumX[2] - minimumX[1]).toBeCloseTo(450, 0);
+    expect(minimumX[3]).toBe(component.CHART_RIGHT);
+    expect(minimumX[1] - minimumX[0]).toBeCloseTo(3.75, 0);
+    expect(minimumX[3] - minimumX[2]).toBeCloseTo(7.5, 0);
     expect(medianX).toEqual(minimumX);
     expect(points.map((point) => point.querySelector('title')?.textContent).join(' ')).toContain(
       'Listing-record median',
     );
-    expect(
-      points.map((point) => point.querySelector('title')?.textContent).join(' '),
-    ).not.toContain('0g 90s 0c');
-    expect(chart.querySelectorAll('polyline, path')).toHaveLength(0);
+    expect(chart.querySelectorAll('path[data-series="minimum"]')).toHaveLength(1);
+    expect(chart.querySelectorAll('path[data-series="median"]')).toHaveLength(1);
+    expect(chart.querySelector('path[data-series="minimum"]')?.getAttribute('d')).toMatch(
+      /^M .* L .* L /,
+    );
     expect(component.chartModel().points.every((point) => point.value <= 300)).toBe(true);
 
     component.setHistorySeries('minimum');
     fixture.detectChanges();
-    expect(chart.querySelectorAll('circle[data-series="minimum"]')).toHaveLength(3);
+    expect(chart.querySelectorAll('circle[data-series="minimum"]')).toHaveLength(4);
     expect(chart.querySelectorAll('circle[data-series="median"]')).toHaveLength(0);
+    expect(chart.querySelectorAll('path[data-series="minimum"]')).toHaveLength(1);
+    expect(chart.querySelectorAll('path[data-series="median"]')).toHaveLength(0);
 
     component.setHistorySeries('median');
     fixture.detectChanges();
     expect(chart.querySelectorAll('circle[data-series="minimum"]')).toHaveLength(0);
-    expect(chart.querySelectorAll('circle[data-series="median"]')).toHaveLength(3);
+    expect(chart.querySelectorAll('circle[data-series="median"]')).toHaveLength(4);
+  });
+
+  it('breaks lines across missing observations and makes isolated prices discoverable', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-08T00:00:00Z'));
+    api.history.mockReturnValue(
+      of([
+        historyPoint('2026-01-07T10:00:00Z', 5, 15, 15),
+        historyPoint('2026-01-07T11:00:00Z', null, 16, 16),
+        {
+          ...historyPoint('2026-01-07T12:00:00Z', 30, 30, 30),
+          supply: 123,
+          supplyComplete: true,
+        },
+        historyPoint('2026-01-07T13:00:00Z', 31, 31, 31),
+        historyPoint('2026-01-07T16:00:00Z', 40, 40, 40),
+      ]),
+    );
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+    fixture.componentInstance.setHistorySeries('minimum');
+    fixture.detectChanges();
+
+    const chart = fixture.nativeElement.querySelector('svg.history-chart') as SVGSVGElement;
+    const points = Array.from(
+      chart.querySelectorAll('circle[data-series="minimum"]'),
+    ) as SVGCircleElement[];
+    expect(points).toHaveLength(4);
+    expect(points.every((point) => point.getAttribute('tabindex') === '0')).toBe(true);
+    expect(chart.querySelectorAll('path[data-series="minimum"]')).toHaveLength(1);
+    expect(chart.querySelector('path[data-series="minimum"]')?.getAttribute('d')).toMatch(
+      /^M .* L /,
+    );
+    expect(points[0].querySelector('title')?.textContent).toContain('Lowest price: 5c');
+    expect(points[0].querySelector('title')?.textContent).toContain('2026-01-07T10:00:00Z');
+    expect(points[1].querySelector('title')?.textContent).toContain('Available supply: 123');
+    expect(points[3].querySelector('title')?.textContent).toContain('Lowest price: 40c');
   });
 
   it('plots TK quantity-weighted history with its provider method', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-08T00:00:00Z'));
-    api.history.mockReturnValue(of([
-      {
-        ...historyPoint('2026-01-07T12:00:00Z', 50, null, 300),
-        medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
-        provenance: 'Auction House TK',
-      },
-    ]));
-    api.market.mockReturnValue(of(marketItem({
-      medianCopper: null,
-      quantityWeightedMedianCopper: 300,
-      medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
-      provenance: 'Auction House TK',
-      listingRecordsSupported: false,
-    })));
+    api.history.mockReturnValue(
+      of([
+        {
+          ...historyPoint('2026-01-07T12:00:00Z', 50, null, 300),
+          medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+          provenance: 'Auction House TK',
+        },
+      ]),
+    );
+    api.market.mockReturnValue(
+      of(
+        marketItem({
+          medianCopper: null,
+          quantityWeightedMedianCopper: 300,
+          medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+          provenance: 'Auction House TK',
+          listingRecordsSupported: false,
+        }),
+      ),
+    );
     fixture = await mount();
     fixture.componentInstance.select(catalogItem);
     await settle();
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Provider quantity-weighted median');
-    expect(text).toContain('Maximum asking price: Unknown');
+    expect(text).toContain('Quantity-weighted median');
+    expect(text).toContain('Maximum asking price: --');
     expect(text).toContain('not affiliated with or endorsed by Blizzard');
     expect(text).not.toContain('Quantity-weighted lower median');
-    expect(fixture.componentInstance.chartModel().points)
-      .toEqual(expect.arrayContaining([expect.objectContaining({
-        label: 'Provider quantity-weighted median', value: 300,
-      })]));
-    expect(fixture.nativeElement.querySelector('a[href="https://auctionhouse.tk.gg/"]'))
-      .not.toBeNull();
+    expect(fixture.componentInstance.chartModel().points).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'Provider quantity-weighted median',
+          value: 300,
+        }),
+      ]),
+    );
+    expect(
+      fixture.nativeElement.querySelector('a[href="https://auctionhouse.tk.gg/"]'),
+    ).not.toBeNull();
   });
 
   it('scales a single flat observation without clipping and omits null metrics', async () => {
@@ -383,10 +514,15 @@ describe('MarketPage', () => {
   });
 
   it('explains when the TK history cache is full', async () => {
-    api.history.mockReturnValue(throwError(() => new HttpErrorResponse({
-      status: 400,
-      error: { title: 'TK_HISTORY_CACHE_FULL' },
-    })));
+    api.history.mockReturnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 400,
+            error: { title: 'TK_HISTORY_CACHE_FULL' },
+          }),
+      ),
+    );
     fixture = await mount();
     fixture.componentInstance.select(catalogItem);
     await settle();
@@ -501,7 +637,9 @@ describe('MarketPage', () => {
     expect(api.items).toHaveBeenLastCalledWith('', 51, 0);
     expect(component.items()).toHaveLength(50);
     expect(component.hasMoreItems()).toBe(true);
-    expect(fixture.nativeElement.querySelectorAll('.list button')).toHaveLength(50);
+    expect(fixture.nativeElement.querySelectorAll('.catalog-table tbody .row-select')).toHaveLength(
+      50,
+    );
 
     component.nextCatalogPage();
     await delay(130);

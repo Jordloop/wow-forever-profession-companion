@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { App } from './app';
 import { routes } from './app.routes';
 import { workspaces } from './core/workspaces';
@@ -82,6 +82,8 @@ function apiStub() {
 }
 
 describe('Frontend foundation', () => {
+  afterEach(() => localStorage.clear());
+
   it('describes a disabled current-market refresh without claiming the provider is unconfigured', async () => {
     const api = apiStub();
     await TestBed.configureTestingModule({
@@ -94,8 +96,12 @@ describe('Frontend foundation', () => {
     ]);
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Current-market refresh is unavailable.');
-    expect(fixture.nativeElement.textContent).not.toContain('No current-market provider is configured.');
-    expect((fixture.nativeElement.querySelector('header button') as HTMLButtonElement).disabled).toBe(true);
+    expect(fixture.nativeElement.textContent).not.toContain(
+      'No current-market provider is configured.',
+    );
+    expect(
+      (fixture.nativeElement.querySelector('header button') as HTMLButtonElement).disabled,
+    ).toBe(true);
   });
 
   it('renders the shell and all workspace links', async () => {
@@ -109,6 +115,13 @@ describe('Frontend foundation', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Profession Companion');
     expect(fixture.nativeElement.querySelectorAll('nav a').length).toBe(8);
+    expect(fixture.nativeElement.textContent).toContain('Catalog and profession data provided by');
+    expect(
+      fixture.nativeElement.querySelector('footer a[href="https://foreverdb.net"]'),
+    ).not.toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('footer a[href="https://auctionhouse.tk.gg/"]'),
+    ).not.toBeNull();
     const refresh = fixture.nativeElement.querySelector('header button') as HTMLButtonElement;
     refresh.click();
     expect(api.triggerSync).toHaveBeenCalledWith('current-market', {
@@ -118,6 +131,26 @@ describe('Frontend foundation', () => {
     });
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Current-market synchronization queued.');
+  });
+
+  it('selects the persisted default character after the startup character list loads', async () => {
+    localStorage.setItem('profession-companion.default-character-id', 'startup-character');
+    const api = apiStub();
+    api.characters = () => of([{ id: 'startup-character', name: 'Default Character' }]);
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [provideRouter(routes), { provide: ApiService, useValue: api }],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(TestBed.inject(ApplicationContext).characterId()).toBe('startup-character');
+    expect(
+      fixture.nativeElement.querySelector('header select').selectedOptions[0].textContent,
+    ).toBe('Default Character');
+    localStorage.removeItem('profession-companion.default-character-id');
   });
 
   it('does not show a different market execution after the market context changes', async () => {

@@ -8,6 +8,7 @@ import { SynchronizationCoordinator } from './core/synchronization-coordinator';
 import { workspaces } from './core/workspaces';
 import { ErrorNoticeComponent } from './shared/error-notice';
 import { ApiService } from './core/api.service';
+import { formatMissing } from './shared/formatting';
 
 @Component({
   selector: 'app-root',
@@ -118,7 +119,7 @@ export class App {
     }
     if (status?.publishedAt) {
       return `Last publication ${new Date(status.publishedAt).toLocaleString()}; source observed ${
-        status.observedAt ? new Date(status.observedAt).toLocaleString() : 'unknown'
+        status.observedAt ? new Date(status.observedAt).toLocaleString() : formatMissing(null)
       }.`;
     }
     return status
