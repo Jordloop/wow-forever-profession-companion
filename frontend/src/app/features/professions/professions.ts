@@ -106,6 +106,7 @@ const PAGE_SIZE = 25;
       <div
         class="workspace-grid"
         [class.hybrid]="capabilities().recipes && capabilities().gathering"
+        [class.crafting-only]="capabilities().recipes && !capabilities().gathering"
       >
         @if (capabilities().recipes) {
           <section class="panel">
@@ -315,6 +316,9 @@ const PAGE_SIZE = 25;
       .hybrid .activity {
         grid-column: 1 / -1;
       }
+      .crafting-only {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+      }
       label {
         display: block;
         font-size: 12px;
@@ -389,7 +393,8 @@ const PAGE_SIZE = 25;
         color: var(--danger, #f88);
       }
       @media (max-width: 800px) {
-        .workspace-grid {
+        .workspace-grid,
+        .crafting-only {
           grid-template-columns: 1fr;
         }
         .hybrid .activity {

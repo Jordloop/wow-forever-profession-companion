@@ -1,6 +1,7 @@
 import { Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
 import {
   ApiService,
   CatalogItem,
@@ -1231,6 +1232,10 @@ export class MarketPage {
     });
     this.search();
     this.loadWatchlist();
+    const itemId = inject(ActivatedRoute).snapshot.queryParamMap.get('itemId');
+    if (itemId && /^[1-9]\d*$/.test(itemId) && Number.isSafeInteger(Number(itemId))) {
+      this.selectById(Number(itemId));
+    }
   }
 
   search() {

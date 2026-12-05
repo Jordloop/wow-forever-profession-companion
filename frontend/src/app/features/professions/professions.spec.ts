@@ -1,4 +1,6 @@
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -9,6 +11,7 @@ import {
   type RecipeMaterial,
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
+import { SynchronizationCoordinator } from '../../core/synchronization-coordinator';
 import { formatDateTime } from '../../shared/formatting';
 import { InventoryDrafts } from '../inventory/inventory-drafts';
 import { ProfessionsPage } from './professions';
@@ -20,6 +23,11 @@ describe('ProfessionsPage effective reference consumption', () => {
     professionReference: ReturnType<typeof vi.fn>;
     recipeMaterials: ReturnType<typeof vi.fn>;
     character: ReturnType<typeof vi.fn>;
+    market: ReturnType<typeof vi.fn>;
+    item: ReturnType<typeof vi.fn>;
+    watchlist: ReturnType<typeof vi.fn>;
+    addWatchlist: ReturnType<typeof vi.fn>;
+    removeWatchlist: ReturnType<typeof vi.fn>;
   };
 
   const providerField = (value: unknown): EffectiveReferenceField => ({
@@ -82,6 +90,11 @@ describe('ProfessionsPage effective reference consumption', () => {
 
   beforeEach(async () => {
     api = {
+      market: vi.fn(() => of(null)),
+      item: vi.fn(() => of({ id: 2770, name: 'Copper Ore', vendorSellCopper: null })),
+      watchlist: vi.fn(() => of([])),
+      addWatchlist: vi.fn(() => of({})),
+      removeWatchlist: vi.fn(() => of(undefined)),
       recipes: vi.fn(() =>
         of([
           {
@@ -129,7 +142,11 @@ describe('ProfessionsPage effective reference consumption', () => {
     };
     await TestBed.configureTestingModule({
       imports: [ProfessionsPage],
-      providers: [{ provide: ApiService, useValue: api }],
+      providers: [
+        { provide: ApiService, useValue: api },
+        { provide: SynchronizationCoordinator, useValue: { workflows: signal([]) } },
+        provideRouter([]),
+      ],
     }).compileComponents();
     TestBed.inject(ApplicationContext).selectCharacter('test-character');
     fixture = TestBed.createComponent(ProfessionsPage);
@@ -445,15 +462,91 @@ describe('ProfessionsPage effective reference consumption', () => {
     expect(rows).toHaveLength(6);
     const cells = (row: HTMLElement) =>
       Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent?.trim());
-    expect(cells(rows[0])).toEqual(['8', '3', '5']);
+    expect(cells(rows[0])).toEqual(['8', '3', '5', '--']);
     expect(rows[0].querySelector('.shortage')?.textContent?.trim()).toBe('5');
-    expect(cells(rows[1])).toEqual(['8', '8', '0']);
+    expect(cells(rows[1])).toEqual(['8', '8', '0', '--']);
     expect(rows[1].querySelector('.sufficient')?.textContent?.trim()).toBe('0');
-    expect(cells(rows[2])).toEqual(['8', '0', '8']);
-    expect(cells(rows[3])).toEqual(['8', '--', '--']);
-    expect(cells(rows[4])).toEqual(['8', '--', '--']);
-    expect(cells(rows[5])).toEqual(['--', '10', '--']);
+    expect(cells(rows[2])).toEqual(['8', '0', '8', '--']);
+    expect(cells(rows[3])).toEqual(['8', '--', '--', '--']);
+    expect(cells(rows[4])).toEqual(['8', '--', '--', '--']);
+    expect(cells(rows[5])).toEqual(['--', '10', '--', '--']);
+    expect(fixture.nativeElement.textContent).toContain('Complete crafts supported: 0');
     expect(rows[5].querySelector('.unknown')).not.toBeNull();
+  });
+
+  it('distinguishes known zero, unknown inventory and market prices for recipe details', () => {
+    api.market.mockImplementation((id: number) =>
+      of({
+        id,
+        minimumCopper: 0,
+        medianCopper: 12,
+        quantityWeightedMedianCopper: 0,
+        observedAt: '2026-01-01T10:00:00Z',
+      }),
+    );
+    fixture.componentInstance.character.set({
+      id: 'test-character',
+      name: 'Test',
+      inventory: [{ itemId: 2770, name: 'Copper Ore', quantity: 16, updatedAt: '' }],
+    });
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    fixture.detectChanges();
+    fixture.detectChanges();
+    const detail = fixture.nativeElement.querySelector('app-activity-details') as HTMLElement;
+    expect(detail.textContent).toContain('Complete crafts supported: 2');
+    expect(detail.textContent).toContain('0c');
+    expect(detail.querySelector('a[href*="itemId=2840"]')).not.toBeNull();
+    fixture.componentInstance.character.set({ id: 'test-character', name: 'Test', inventory: [] });
+    fixture.detectChanges();
+    expect(detail.textContent).toContain('Complete crafts supported: --');
+  });
+
+  it('uses cached gathering prices and known zero inventory without inventing eligibility', () => {
+    api.market.mockReturnValue(
+      of({
+        minimumCopper: 0,
+        medianCopper: 100,
+        quantityWeightedMedianCopper: 25,
+        supply: 0,
+        supplyComplete: true,
+        listingCount: 0,
+        observedAt: '2026-01-01T10:00:00Z',
+        retrievedAt: '2026-01-01T10:01:00Z',
+        provenance: 'SYNTHETIC',
+      }),
+    );
+    api.item.mockReturnValue(of({ id: 2770, name: 'Ore', vendorSellCopper: 0 }));
+    fixture.componentInstance.character.set({
+      id: 'test-character',
+      name: 'Test',
+      inventory: [{ itemId: 2770, name: 'Ore', quantity: 0, updatedAt: '' }],
+    });
+    fixture.componentInstance.selectReference({
+      profession: 'Mining',
+      subjectType: 'gathering',
+      contextKey: 'activity:GATHERING',
+      subjectKey: '2770',
+      displayName: 'Ore',
+      sourceDisplayName: null,
+      minimumSkill: 1,
+      rankCap: null,
+      eligibilityStatus: 'UNKNOWN',
+      verificationStatus: null,
+      provenance: null,
+      fields: {},
+    });
+    fixture.detectChanges();
+    fixture.detectChanges();
+    const detail = fixture.nativeElement.querySelector('app-activity-details') as HTMLElement;
+    expect(detail.textContent).toContain('Eligibility: --');
+    expect(detail.textContent).toContain('25c');
+    expect(detail.textContent).toContain('0c');
+    expect(detail.querySelector('a[href*="itemId=2770"]')).not.toBeNull();
+    const watch = detail.querySelector(
+      'button[aria-label="Add Ore to watchlist"]',
+    ) as HTMLButtonElement;
+    watch.click();
+    expect(api.addWatchlist).toHaveBeenCalledWith(2770);
   });
 
   it('reloads inventory after a save and shows variable output ranges', () => {

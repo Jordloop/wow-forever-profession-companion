@@ -1,13 +1,27 @@
-import { Component, input } from '@angular/core';
+import { Component, computed, effect, inject, input, signal } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
-import type {
+import { HttpErrorResponse } from '@angular/common/http';
+import { RouterLink } from '@angular/router';
+import { catchError, from, map, mergeMap, of, toArray } from 'rxjs';
+import {
+  ApiService,
+  type CatalogItem,
   Character,
   EffectiveReferenceField,
+  type MarketItem,
   ProfessionRecipe,
   ProfessionReference,
   RecipeMaterial,
 } from '../../core/api.service';
-import { formatCount, formatDateTime, formatMissing } from '../../shared/formatting';
+import { ApplicationContext } from '../../core/application-context';
+import { SynchronizationCoordinator } from '../../core/synchronization-coordinator';
+import {
+  formatCount,
+  formatCurrency,
+  formatDateTime,
+  formatMissing,
+  formatRelativeTime,
+} from '../../shared/formatting';
 import {
   SourceAttribution,
   sourceAttribution,
@@ -50,11 +64,15 @@ export function providerSources(field: EffectiveReferenceField) {
 
 @Component({
   selector: 'app-activity-details',
-  imports: [NgTemplateOutlet, SourceAttribution],
+  imports: [NgTemplateOutlet, RouterLink, SourceAttribution],
   template: `
     @if (recipe(); as item) {
       <h2>{{ formatMissing(item.name) }}</h2>
       <p>Required skill: {{ count(item.learnedSkill) }} · Output: {{ output(item) }}</p>
+      <p>Eligibility: -- · Complete crafts supported: {{ count(crafts()) }}</p>
+      <p class="muted">
+        Eligibility requires more than a skill threshold; recipe knowledge is not available.
+      </p>
       @if (item.trainingRequirements?.length) {
         <p>Training: {{ item.trainingRequirements?.join(', ') }}</p>
       }
@@ -74,6 +92,7 @@ export function providerSources(field: EffectiveReferenceField) {
                 <th>Required</th>
                 <th>Owned</th>
                 <th>Needed</th>
+                <th>Market price</th>
               </tr>
             </thead>
             <tbody>
@@ -85,11 +104,39 @@ export function providerSources(field: EffectiveReferenceField) {
                   <td>
                     <span [class]="neededClass(material)">{{ count(needed(material)) }}</span>
                   </td>
+                  <td>{{ money(median(markets()[material.itemId])) }}</td>
                 </tr>
               }
             </tbody>
           </table>
         </div>
+      }
+      <h3>Crafting economics</h3>
+      <p class="muted">
+        Per craft · Median asking prices. Economics are unavailable until calculation and fee rules
+        are implemented.
+      </p>
+      <div class="summary-stats">
+        <div><span>Material value</span><strong>--</strong></div>
+        <div><span>Output value</span><strong>--</strong></div>
+        <div><span>Auction fee</span><strong>--</strong></div>
+        <div><span>Cash required</span><strong>--</strong></div>
+        <div><span>Estimated net sale proceeds</span><strong>--</strong></div>
+        <div><span>Estimated economic profit</span><strong>--</strong></div>
+      </div>
+      <p>
+        Oldest market snapshot: {{ dateTime(recipeSnapshot()) }}
+        <span class="muted">{{ relativeTime(recipeSnapshot()) }}</span>
+      </p>
+      @if (item.outputItemId != null) {
+        <a routerLink="/market" [queryParams]="{ itemId: item.outputItemId }"
+          >View output in Market</a
+        >
+      }
+      @if (marketError()) {
+        <p class="error" role="alert">{{ marketError() }}</p>
+      } @else if (marketLoading()) {
+        <p role="status">Loading market snapshots…</p>
       }
       <details>
         <summary>Data details</summary>
@@ -116,6 +163,11 @@ export function providerSources(field: EffectiveReferenceField) {
           }}</time>
         </p>
         <ng-container *ngTemplateOutlet="fields; context: { $implicit: item.effectiveFields }" />
+        @if (item.outputItemId != null) {
+          <ng-container
+            *ngTemplateOutlet="marketDetails; context: { $implicit: markets()[item.outputItemId] }"
+          />
+        }
         @for (material of materials(); track material.itemId) {
           <h3>{{ material.name }}</h3>
           <app-source-attribution
@@ -137,17 +189,94 @@ export function providerSources(field: EffectiveReferenceField) {
           <ng-container
             *ngTemplateOutlet="fields; context: { $implicit: material.effectiveFields }"
           />
+          <ng-container
+            *ngTemplateOutlet="marketDetails; context: { $implicit: markets()[material.itemId] }"
+          />
         }
       </details>
     } @else if (reference(); as item) {
       <h2>{{ referenceName(item) }}</h2>
       <p>Minimum skill: {{ count(item.minimumSkill) }} · Eligibility: {{ eligibility(item) }}</p>
+      @if (resourceId(); as itemId) {
+        <button
+          type="button"
+          class="star"
+          [disabled]="watchLoading() || watchPending() || !!watchError()"
+          [attr.aria-label]="watchLabel(itemId, referenceName(item))"
+          [attr.aria-pressed]="isWatched(itemId)"
+          (click)="toggleWatch(itemId)"
+        >
+          {{ isWatched(itemId) ? '★' : '☆' }}
+        </button>
+        @if (watchError()) {
+          <p class="error" role="alert">
+            {{ watchError() }} <button type="button" (click)="loadWatchlist()">Retry</button>
+          </p>
+        }
+        <div class="summary-stats">
+          <div>
+            <span>Owned</span><strong>{{ count(owned(itemId)) }}</strong>
+          </div>
+          <div>
+            <span>Lowest asking price</span
+            ><strong>{{ money(markets()[itemId]?.minimumCopper) }}</strong>
+          </div>
+          <div>
+            <span>Median asking price</span><strong>{{ money(median(markets()[itemId])) }}</strong>
+          </div>
+          <div>
+            <span>Vendor sell</span><strong>{{ money(catalogItem()?.vendorSellCopper) }}</strong>
+          </div>
+          <div>
+            <span>Listed units</span
+            ><strong>{{
+              count(markets()[itemId]?.supplyComplete ? markets()[itemId]?.supply : null)
+            }}</strong>
+          </div>
+          <div>
+            <span>Auction count</span><strong>{{ count(markets()[itemId]?.listingCount) }}</strong>
+          </div>
+          <div>
+            <span>Estimated stock value</span><strong>{{ money(stockValue(itemId)) }}</strong>
+          </div>
+        </div>
+        <p>
+          Market snapshot: {{ dateTime(markets()[itemId]?.observedAt) }}
+          <span class="muted">{{ relativeTime(markets()[itemId]?.observedAt) }}</span>
+        </p>
+        <a routerLink="/market" [queryParams]="{ itemId: itemId }">View in Market</a>
+        @if (marketError()) {
+          <p class="error" role="alert">{{ marketError() }}</p>
+        } @else if (marketLoading()) {
+          <p role="status">Loading market snapshot…</p>
+        }
+        @if (catalogError()) {
+          <p class="error" role="alert">{{ catalogError() }}</p>
+        }
+      }
       <details>
         <summary>Data details</summary>
         @if (!item.displayName && item.sourceDisplayName) {
           <p>Source label is evidence only; no eligible effective label is available.</p>
         }
         <app-source-attribution [sources]="attribution(item.itemSourceProvider, item.provenance)" />
+        @if (catalogItem(); as catalog) {
+          <p>
+            Vendor sell source: {{ formatMissing(catalog.vendorSellSourceProvider) }} · Observed:
+            {{ dateTime(catalog.vendorSellSourceObservedAt) }} · Retrieved:
+            {{ dateTime(catalog.vendorSellRetrievedAt) }}
+          </p>
+          <app-source-attribution
+            label="Vendor sell:"
+            [sources]="attribution(catalog.vendorSellSourceProvider)"
+            [providerSources]="catalog.vendorSellSources ?? []"
+          />
+        }
+        @if (resourceId(); as itemId) {
+          <ng-container
+            *ngTemplateOutlet="marketDetails; context: { $implicit: markets()[itemId] }"
+          />
+        }
         <ng-container *ngTemplateOutlet="fields; context: { $implicit: item.fields }" />
       </details>
     } @else {
@@ -191,6 +320,22 @@ export function providerSources(field: EffectiveReferenceField) {
         </div>
       }
     </ng-template>
+    <ng-template #marketDetails let-market>
+      @if (market) {
+        <p>
+          Market provenance: {{ formatMissing(market.provenance) }} · Observed:
+          {{ dateTime(market.observedAt) }} · Retrieved: {{ dateTime(market.retrievedAt) }} ·
+          Published: {{ dateTime(market.publishedAt) }}
+        </p>
+        <app-source-attribution label="Market:" [sources]="attribution(null, market.provenance)" />
+        @if (market.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN') {
+          <p>
+            TK data is derived from Blizzard data; TK is not affiliated with or endorsed by
+            Blizzard.
+          </p>
+        }
+      }
+    </ng-template>
   `,
   styles: [
     `
@@ -212,6 +357,7 @@ export function providerSources(field: EffectiveReferenceField) {
         width: 100%;
         border-collapse: collapse;
         font-size: 12px;
+        table-layout: fixed;
       }
       th,
       td {
@@ -226,6 +372,7 @@ export function providerSources(field: EffectiveReferenceField) {
       }
       tbody th {
         font-weight: normal;
+        overflow-wrap: anywhere;
       }
       th:not(:first-child),
       td:not(:first-child) {
@@ -240,6 +387,27 @@ export function providerSources(field: EffectiveReferenceField) {
       .unknown {
         color: #929292;
       }
+      .summary-stats {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+        gap: 8px 12px;
+        font-size: 12px;
+        margin: 8px 0;
+      }
+      .summary-stats span,
+      .summary-stats strong {
+        display: block;
+      }
+      .summary-stats span,
+      .muted {
+        color: var(--muted);
+      }
+      .star {
+        padding: 2px 6px;
+      }
+      .error {
+        color: var(--danger, #f88);
+      }
       summary {
         cursor: pointer;
         margin-top: 8px;
@@ -253,6 +421,9 @@ export function providerSources(field: EffectiveReferenceField) {
   ],
 })
 export class ActivityDetails {
+  private readonly api = inject(ApiService);
+  private readonly context = inject(ApplicationContext);
+  private readonly synchronization = inject(SynchronizationCoordinator);
   readonly recipe = input<ProfessionRecipe | null>(null);
   readonly reference = input<ProfessionReference | null>(null);
   readonly materials = input<RecipeMaterial[]>([]);
@@ -260,14 +431,187 @@ export class ActivityDetails {
   readonly materialsLoading = input(false);
   readonly materialsError = input<string | null>(null);
   readonly count = formatCount;
+  readonly money = formatCurrency;
   readonly formatMissing = formatMissing;
   readonly dateTime = formatDateTime;
+  readonly relativeTime = formatRelativeTime;
   readonly attribution = sourceAttribution;
   readonly output = recipeOutput;
   readonly referenceName = referenceName;
   readonly eligibility = eligibility;
   readonly fieldSources = fieldSources;
   readonly providerSources = providerSources;
+  readonly markets = signal<Record<number, MarketItem | null>>({});
+  readonly marketLoading = signal(false);
+  readonly marketError = signal<string | null>(null);
+  readonly catalogItem = signal<CatalogItem | null>(null);
+  readonly catalogError = signal<string | null>(null);
+  readonly watched = signal<number[]>([]);
+  readonly watchLoading = signal(true);
+  readonly watchPending = signal(false);
+  readonly watchError = signal<string | null>(null);
+  private watchRequest = 0;
+  readonly resourceId = computed(() => {
+    const reference = this.reference();
+    if (
+      !reference ||
+      reference.subjectType !== 'gathering' ||
+      !/^[1-9]\d*$/.test(reference.subjectKey)
+    )
+      return null;
+    const id = Number(reference.subjectKey);
+    return Number.isSafeInteger(id) ? id : null;
+  });
+  private readonly marketPublication = computed(() => {
+    const market = this.context.market();
+    const key = `${market.region}|${market.ruleset}|${market.faction}`;
+    return (
+      this.synchronization
+        .workflows()
+        .find((workflow) => workflow.workflow === 'current-market' && workflow.datasetKey === key)
+        ?.publishedAt ?? null
+    );
+  });
+
+  constructor() {
+    this.loadWatchlist();
+    effect((onCleanup) => {
+      this.context.market();
+      this.marketPublication();
+      const resource = this.resourceId();
+      const recipe = this.recipe();
+      const ids =
+        resource != null
+          ? [resource]
+          : recipe
+            ? [
+                ...new Set([
+                  ...this.materials().map((material) => material.itemId),
+                  ...(recipe.outputItemId == null ? [] : [recipe.outputItemId]),
+                ]),
+              ]
+            : [];
+      this.markets.set({});
+      this.marketError.set(null);
+      this.marketLoading.set(ids.length > 0);
+      const subscription = from(ids)
+        .pipe(
+          mergeMap(
+            (id) =>
+              this.api.market(id).pipe(
+                map((market) => ({ id, market, error: false })),
+                catchError((error: unknown) =>
+                  of({
+                    id,
+                    market: null,
+                    error: !(
+                      error instanceof HttpErrorResponse &&
+                      error.status === 404 &&
+                      error.error?.title === 'MARKET_UNAVAILABLE'
+                    ),
+                  }),
+                ),
+              ),
+            4,
+          ),
+          toArray(),
+        )
+        .subscribe((results) => {
+          this.marketLoading.set(false);
+          this.markets.set(Object.fromEntries(results.map(({ id, market }) => [id, market])));
+          if (results.some((result) => result.error))
+            this.marketError.set('Some market snapshots could not be loaded.');
+        });
+      onCleanup(() => subscription.unsubscribe());
+    });
+    effect((onCleanup) => {
+      const id = this.resourceId();
+      this.catalogItem.set(null);
+      this.catalogError.set(null);
+      if (id == null) return;
+      const subscription = this.api.item(id).subscribe({
+        next: (item) => this.catalogItem.set(item),
+        error: () => this.catalogError.set('Catalog item details could not be loaded.'),
+      });
+      onCleanup(() => subscription.unsubscribe());
+    });
+  }
+
+  median(market: MarketItem | null | undefined): number | null {
+    return market?.quantityWeightedMedianCopper ?? market?.medianCopper ?? null;
+  }
+
+  stockValue(itemId: number): number | null {
+    const owned = this.owned(itemId);
+    const price = this.median(this.markets()[itemId]);
+    return owned == null || price == null ? null : owned * price;
+  }
+
+  crafts(): number | null {
+    if (this.materialsLoading() || this.materialsError() || !this.materials().length) return null;
+    const values = this.materials().map((material) => {
+      const owned = this.owned(material.itemId);
+      return owned == null || material.quantity == null || material.quantity <= 0
+        ? null
+        : Math.floor(owned / material.quantity);
+    });
+    if (values.includes(0)) return 0;
+    return values.some((value) => value == null)
+      ? null
+      : Math.min(...values.filter((value): value is number => value != null));
+  }
+
+  recipeSnapshot(): string | null {
+    const ids = [
+      ...new Set([
+        ...this.materials().map((material) => material.itemId),
+        ...(this.recipe()?.outputItemId == null ? [] : [this.recipe()!.outputItemId!]),
+      ]),
+    ];
+    if (!ids.length || ids.some((id) => !this.markets()[id]?.observedAt)) return null;
+    return ids.map((id) => this.markets()[id]!.observedAt).sort()[0];
+  }
+
+  loadWatchlist(): void {
+    const request = ++this.watchRequest;
+    this.watchLoading.set(true);
+    this.watchError.set(null);
+    this.api.watchlist().subscribe({
+      next: (entries) => {
+        if (request !== this.watchRequest) return;
+        this.watched.set(entries.map((entry) => entry.itemId));
+        this.watchLoading.set(false);
+        this.watchPending.set(false);
+      },
+      error: () => {
+        if (request !== this.watchRequest) return;
+        this.watchLoading.set(false);
+        this.watchPending.set(false);
+        this.watchError.set('Could not load the watchlist.');
+      },
+    });
+  }
+
+  isWatched(id: number): boolean {
+    return this.watched().includes(id);
+  }
+
+  watchLabel(id: number, name: string): string {
+    return `${this.isWatched(id) ? 'Remove' : 'Add'} ${name} ${this.isWatched(id) ? 'from' : 'to'} watchlist`;
+  }
+
+  toggleWatch(id: number): void {
+    if (this.watchPending() || this.watchLoading() || this.watchError()) return;
+    this.watchPending.set(true);
+    const operation = this.isWatched(id) ? this.api.removeWatchlist(id) : this.api.addWatchlist(id);
+    operation.subscribe({
+      next: () => this.loadWatchlist(),
+      error: () => {
+        this.watchPending.set(false);
+        this.watchError.set('The watchlist could not be updated.');
+      },
+    });
+  }
 
   owned(itemId: number): number | null {
     return this.character()?.inventory?.find((item) => item.itemId === itemId)?.quantity ?? null;

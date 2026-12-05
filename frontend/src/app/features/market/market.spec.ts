@@ -1,5 +1,6 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -66,6 +67,7 @@ describe('MarketPage', () => {
       providers: [
         { provide: ApiService, useValue: api },
         { provide: SynchronizationCoordinator, useValue: { workflows: signal([]) } },
+        provideRouter([]),
       ],
     }).compileComponents();
   });
@@ -74,6 +76,16 @@ describe('MarketPage', () => {
     fixture?.destroy();
     fixture = undefined;
     vi.restoreAllMocks();
+  });
+
+  it('selects a canonical item requested by another workspace', () => {
+    TestBed.overrideProvider(ActivatedRoute, {
+      useValue: { snapshot: { queryParamMap: convertToParamMap({ itemId: '2770' }) } },
+    });
+    fixture = TestBed.createComponent(MarketPage);
+    fixture.detectChanges();
+    expect(api.item).toHaveBeenCalledWith(2770);
+    expect(fixture.componentInstance.selected()?.id).toBe(2770);
   });
 
   it('shows complete retrieval and explicitly incomplete mapping coverage', async () => {
