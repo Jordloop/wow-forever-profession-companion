@@ -8,7 +8,7 @@ import { SynchronizationCoordinator } from './core/synchronization-coordinator';
 import { workspaces } from './core/workspaces';
 import { ErrorNoticeComponent } from './shared/error-notice';
 import { ApiService } from './core/api.service';
-import { formatMissing } from './shared/formatting';
+import { formatDateTime, formatMissing, formatRelativeTime } from './shared/formatting';
 
 @Component({
   selector: 'app-root',
@@ -115,11 +115,13 @@ export class App {
       );
     }
     if (status?.status === 'UNCHANGED' && status.observedAt) {
-      return `Verified unchanged; source observed ${new Date(status.observedAt).toLocaleString()}.`;
+      return `Verified unchanged; source observed ${formatDateTime(status.observedAt)} (${formatRelativeTime(status.observedAt)}).`;
     }
     if (status?.publishedAt) {
-      return `Last publication ${new Date(status.publishedAt).toLocaleString()}; source observed ${
-        status.observedAt ? new Date(status.observedAt).toLocaleString() : formatMissing(null)
+      return `Last publication ${formatDateTime(status.publishedAt)}; source observed ${
+        status.observedAt
+          ? `${formatDateTime(status.observedAt)} (${formatRelativeTime(status.observedAt)})`
+          : formatMissing(null)
       }.`;
     }
     return status

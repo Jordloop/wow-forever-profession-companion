@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+test.use({ timezoneId: 'America/Chicago' });
+
 const weekEnd = '2026-01-08T00:00:00Z';
 const history = [
   observation('2026-01-08T00:00:00Z', 60, 350, 1300),
@@ -15,7 +17,7 @@ interface SearchTiming {
   renderedAt: number;
 }
 
-test('shows observed market history on the full seven-day UTC domain', async ({ page }) => {
+test('shows observed market history on the full seven-day local-time domain', async ({ page }) => {
   await page.addInitScript((end) => {
     Date.now = () => Date.parse(end);
   }, weekEnd);
@@ -56,13 +58,16 @@ test('shows observed market history on the full seven-day UTC domain', async ({ 
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/market');
-  await page.getByRole('button', { name: 'Copper Ore', exact: true }).click();
+  await page
+    .getByRole('table', { name: 'Item catalog' })
+    .getByRole('button', { name: 'Copper Ore', exact: true })
+    .click();
 
   const chart = page.getByRole('img', { name: /seven-day market history/i });
   await expect(chart).toBeVisible();
   await expect(page.getByRole('button', { name: 'Median', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Lowest price', exact: true })).toBeVisible();
-  await expect(page.getByText(/missing observations remain gaps/i)).toBeVisible();
+  await expect(page.getByText(/missing intervals remain gaps/i)).toBeVisible();
 
   const geometry = await chart.evaluate((element) => {
     const points = Array.from(element.querySelectorAll('circle[data-series="minimum"]'));
@@ -82,7 +87,7 @@ test('shows observed market history on the full seven-day UTC domain', async ({ 
       seriesPaths: Array.from(element.querySelectorAll('path[data-series="minimum"]')).map((path) =>
         path.getAttribute('d'),
       ),
-      tooltip: element.querySelector('circle[data-series="minimum"] title')?.textContent,
+      tooltip: points[0]?.getAttribute('aria-label'),
     };
   });
   expect(geometry.x).toEqual([...geometry.x].sort((left, right) => left - right));
@@ -94,7 +99,7 @@ test('shows observed market history on the full seven-day UTC domain', async ({ 
   expect(geometry.seriesPaths[0]).not.toMatch(/[CQ]/);
   expect(geometry.y.every((value) => value >= 20 && value <= 190)).toBe(true);
   expect(geometry.tooltip).toContain('2026-01-07T20:00:00Z');
-  expect(geometry.tooltip).toContain('Available supply: --');
+  expect(geometry.tooltip).toContain('available units --');
 
   await page.getByRole('button', { name: 'Lowest price', exact: true }).click();
   await expect(chart.locator('circle[data-series="median"]')).toHaveCount(0);
@@ -106,12 +111,144 @@ test('shows observed market history on the full seven-day UTC domain', async ({ 
   expect(hasPageOverflow).toBe(false);
 });
 
+test('formats DST observations locally and keeps the synchronized tooltip inside the chart', async ({
+  page,
+}) => {
+  const dstWeekEnd = '2026-03-08T08:02:00Z';
+  const observations = [
+    {
+      ...observation('2026-03-01T08:02:00Z', 1, 2, 2),
+      supply: 2,
+      supplyComplete: true,
+    },
+    {
+      ...observation('2026-03-08T07:59:00Z', 0, null, 0),
+      medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+      listingCount: 0,
+      supply: 0,
+      supplyComplete: true,
+    },
+    {
+      ...observation('2026-03-08T08:01:00Z', 7, null, 5),
+      medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+      listingCount: 3,
+      supply: 4,
+      supplyComplete: true,
+    },
+    {
+      ...observation('2026-03-08T08:02:00Z', 9, null, 7),
+      medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+      listingCount: 2,
+      supply: 6,
+      supplyComplete: true,
+    },
+  ];
+  await page.addInitScript((end) => {
+    Date.now = () => Date.parse(end);
+  }, dstWeekEnd);
+  await page.route('**/api/v1/markets/2770', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        id: 2770,
+        name: 'Copper Ore',
+        minimumCopper: 0,
+        medianCopper: null,
+        quantityWeightedMedianCopper: 0,
+        supply: 0,
+        supplyComplete: true,
+        listingCount: 0,
+        maximumCopper: 999999,
+        maximumVerified: true,
+        medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+        listingRecordsSupported: false,
+        observedAt: observations[0].observedAt,
+        retrievedAt: dstWeekEnd,
+        publishedAt: dstWeekEnd,
+        provenance: 'tk',
+        region: 'US',
+        ruleset: 'Normal',
+        faction: 'Alliance',
+      }),
+    }),
+  );
+  await page.route('**/api/v1/markets/2770/history', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(observations),
+    }),
+  );
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/market');
+  await page
+    .getByRole('table', { name: 'Item catalog' })
+    .getByRole('button', { name: 'Copper Ore', exact: true })
+    .click();
+
+  const minimumPoints = page.locator('.price-history-chart circle[data-series="minimum"]');
+  const tooltipTime = page.locator('.chart-tooltip time');
+  await minimumPoints.nth(1).focus();
+  await expect(tooltipTime).toHaveText('Mar 8, 1:59 AM CST');
+  await expect(tooltipTime).toHaveAttribute('datetime', observations[1].observedAt);
+  await minimumPoints.nth(2).focus();
+  await expect(tooltipTime).toHaveText('Mar 8, 3:01 AM CDT');
+  await expect(page.getByText(/maximum asking price|verified maximum/i)).toHaveCount(0);
+
+  const aligned = await page
+    .locator('.supply-history-chart rect[data-supply]')
+    .evaluateAll((bars) =>
+      bars.map((bar) => ({
+        observedAt: bar.getAttribute('data-observed-at'),
+        barCenter: Number(bar.getAttribute('x')) + Number(bar.getAttribute('width')) / 2,
+        priceX: Number(
+          document
+            .querySelector(
+              `.price-history-chart circle[data-series="minimum"][aria-label*="${bar.getAttribute('data-observed-at')}"]`,
+            )
+            ?.getAttribute('cx'),
+        ),
+      })),
+    );
+  expect(aligned).toHaveLength(4);
+  expect(aligned.every((bar) => Math.abs(bar.priceX - bar.barCenter) < 0.01)).toBe(true);
+
+  const container = page.locator('.history-chart-container');
+  const tooltip = page.locator('.chart-tooltip');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await minimumPoints.nth(0).hover();
+  const leftBoundary = await tooltip.evaluate((element) => {
+    const tip = element.getBoundingClientRect();
+    const chart = element.parentElement!.getBoundingClientRect();
+    return { left: tip.left - chart.left, right: chart.right - tip.right };
+  });
+  expect(leftBoundary.left).toBeGreaterThanOrEqual(-1);
+  expect(leftBoundary.right).toBeGreaterThanOrEqual(-1);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await minimumPoints.nth(3).hover();
+  const rightBoundary = await tooltip.evaluate((element) => {
+    const tip = element.getBoundingClientRect();
+    const chart = element.parentElement!.getBoundingClientRect();
+    return { left: tip.left - chart.left, right: chart.right - tip.right };
+  });
+  expect(rightBoundary.left).toBeGreaterThanOrEqual(-1);
+  expect(rightBoundary.right).toBeGreaterThanOrEqual(-1);
+  await expect(container).toBeVisible();
+});
+
 test('persists watchlist stars without changing selection and shares watchlist selection', async ({
   page,
 }) => {
   await page.goto('/market');
   await page.getByRole('textbox', { name: 'Search item catalog' }).fill('Copper Ore');
-  await expect(page.getByRole('button', { name: 'Copper Ore', exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('table', { name: 'Item catalog' }).getByRole('button', {
+      name: 'Copper Ore',
+      exact: true,
+    }),
+  ).toBeVisible();
   const addStar = page.getByRole('button', { name: 'Add Copper Ore to watchlist' });
   await addStar.focus();
   await addStar.press('Enter');
@@ -236,7 +373,8 @@ test('debounces catalog search and records the three BA-R006 latency components'
     }
   });
   await page.goto('/market');
-  await expect(page.getByRole('button', { name: 'Copper Ore', exact: true })).toBeVisible();
+  const catalog = page.getByRole('table', { name: 'Item catalog' });
+  await expect(catalog.getByRole('button', { name: 'Copper Ore', exact: true })).toBeVisible();
   const search = page.getByRole('textbox', { name: 'Search item catalog' });
 
   const queries = ['Copper', 'Copper Ore', 'Copper Bar'];
@@ -261,13 +399,13 @@ test('debounces catalog search and records the three BA-R006 latency components'
     }
     await responsePromise;
     if (query === 'Copper Bar') {
-      await expect(page.getByRole('button', { name: 'Copper Bar', exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Copper Ore', exact: true })).toHaveCount(0);
+      await expect(catalog.getByRole('button', { name: 'Copper Bar', exact: true })).toBeVisible();
+      await expect(catalog.getByRole('button', { name: 'Copper Ore', exact: true })).toHaveCount(0);
     } else {
-      await expect(page.getByRole('button', { name: 'Copper Ore', exact: true })).toBeVisible();
+      await expect(catalog.getByRole('button', { name: 'Copper Ore', exact: true })).toBeVisible();
     }
     if (query === 'Copper') {
-      await expect(page.getByRole('button', { name: 'Copper Bar', exact: true })).toBeVisible();
+      await expect(catalog.getByRole('button', { name: 'Copper Bar', exact: true })).toBeVisible();
     }
 
     const timing = await page.evaluate(

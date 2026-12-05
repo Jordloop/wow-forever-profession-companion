@@ -23,7 +23,7 @@ import {
   sourceAttributionForSources,
 } from '../../shared/source-attribution';
 import { InventoryDrafts } from './inventory-drafts';
-import { formatMissing } from '../../shared/formatting';
+import { formatDateTime, formatMissing } from '../../shared/formatting';
 
 type InventoryEntry = NonNullable<Character['inventory']>[number];
 
@@ -197,7 +197,9 @@ type InventoryEntry = NonNullable<Character['inventory']>[number];
                     </td>
                     <td>
                       @if (lastUpdated(item.id); as updatedAt) {
-                        <time [attr.datetime]="updatedAt">{{ updatedAt | date: 'medium' }}</time>
+                        <time [attr.datetime]="updatedAt" [title]="updatedAt">
+                          {{ dateTime(updatedAt) }}
+                        </time>
                         @if (hasDraft(item.id)) {
                           <span class="muted"> · unsaved</span>
                         }
@@ -363,6 +365,7 @@ export class InventoryPage {
   >;
   readonly workspace = workspaces.find((workspace) => workspace.path === 'inventory')!;
   readonly context = inject(ApplicationContext);
+  readonly dateTime = formatDateTime;
   private readonly injector = inject(Injector);
   private readonly document = inject(DOCUMENT);
   private readonly api = inject(ApiService);

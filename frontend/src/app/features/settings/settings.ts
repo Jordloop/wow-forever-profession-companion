@@ -9,6 +9,7 @@ import {
   marketScopeFromDatasetKey,
 } from '../../core/synchronization-coordinator';
 import { workspaces } from '../../core/workspaces';
+import { formatDateTime, formatRelativeTime } from '../../shared/formatting';
 
 @Component({
   selector: 'app-settings-page',
@@ -41,13 +42,29 @@ import { workspaces } from '../../core/workspaces';
               </small>
             }
             @if (workflow.publishedAt) {
-              <small>Last publication: {{ workflow.publishedAt | date: 'medium' }}</small>
+              <small>
+                Last publication:
+                <time [attr.datetime]="workflow.publishedAt" [title]="workflow.publishedAt">
+                  {{ dateTime(workflow.publishedAt) }}
+                </time>
+              </small>
             }
             @if (workflow.observedAt) {
-              <small>Source observed: {{ workflow.observedAt | date: 'medium' }}</small>
+              <small>
+                Source observed:
+                <time [attr.datetime]="workflow.observedAt" [title]="workflow.observedAt">
+                  {{ dateTime(workflow.observedAt) }}
+                </time>
+                ({{ relativeTime(workflow.observedAt) }})
+              </small>
             }
             @if (workflow.retrievedAt) {
-              <small>Last retrieval: {{ workflow.retrievedAt | date: 'medium' }}</small>
+              <small>
+                Last retrieval:
+                <time [attr.datetime]="workflow.retrievedAt" [title]="workflow.retrievedAt">
+                  {{ dateTime(workflow.retrievedAt) }}
+                </time>
+              </small>
             }
             @if (workflow.cached) {
               <small>Latest retrieval was served from a provider cache.</small>
@@ -101,7 +118,12 @@ import { workspaces } from '../../core/workspaces';
         <div class="row">
           <div class="details">
             <strong>{{ workflowLabel(run.workflow) }} · {{ run.status }}</strong>
-            <small>{{ run.triggerType }} · queued {{ run.queuedAt | date: 'medium' }}</small>
+            <small>
+              {{ run.triggerType }} · queued
+              <time [attr.datetime]="run.queuedAt" [title]="run.queuedAt">
+                {{ dateTime(run.queuedAt) }}
+              </time>
+            </small>
             <small>Diagnostic ID: {{ run.correlationId }}</small>
             @if (run.phase) {
               <small>
@@ -112,7 +134,12 @@ import { workspaces } from '../../core/workspaces';
               </small>
             }
             @if (run.nextAttemptAt) {
-              <small>Next retry: {{ run.nextAttemptAt | date: 'medium' }}</small>
+              <small>
+                Next retry:
+                <time [attr.datetime]="run.nextAttemptAt" [title]="run.nextAttemptAt">
+                  {{ dateTime(run.nextAttemptAt) }}
+                </time>
+              </small>
             }
             @if (run.coverage; as coverage) {
               <small>
@@ -127,7 +154,15 @@ import { workspaces } from '../../core/workspaces';
               <small class="error">{{ run.failureReason }}</small>
             }
           </div>
-          <small>{{ run.completedAt ? (run.completedAt | date: 'short') : 'Active' }}</small>
+          <small>
+            @if (run.completedAt) {
+              <time [attr.datetime]="run.completedAt" [title]="run.completedAt">
+                {{ dateTime(run.completedAt) }}
+              </time>
+            } @else {
+              Active
+            }
+          </small>
         </div>
       }
       @if (executions().length === 0) {
@@ -147,18 +182,31 @@ import { workspaces } from '../../core/workspaces';
             </strong>
             <small
               >{{ attempt.provider ?? 'Provider unavailable' }} · started
-              {{ attempt.startedAt | date: 'medium' }}</small
+              <time [attr.datetime]="attempt.startedAt" [title]="attempt.startedAt">
+                {{ dateTime(attempt.startedAt) }}
+              </time></small
             >
             @if (attempt.retryAfterAt) {
-              <small>Provider retry-after: {{ attempt.retryAfterAt | date: 'medium' }}</small>
+              <small>
+                Provider retry-after:
+                <time [attr.datetime]="attempt.retryAfterAt" [title]="attempt.retryAfterAt">
+                  {{ dateTime(attempt.retryAfterAt) }}
+                </time>
+              </small>
             }
             @if (attempt.failureReason) {
               <small class="error">{{ attempt.failureReason }}</small>
             }
           </div>
-          <small>{{
-            attempt.completedAt ? (attempt.completedAt | date: 'short') : 'In progress'
-          }}</small>
+          <small>
+            @if (attempt.completedAt) {
+              <time [attr.datetime]="attempt.completedAt" [title]="attempt.completedAt">
+                {{ dateTime(attempt.completedAt) }}
+              </time>
+            } @else {
+              In progress
+            }
+          </small>
         </div>
       }
       @if (attempts().length === 0) {
@@ -227,6 +275,8 @@ import { workspaces } from '../../core/workspaces';
 export class SettingsPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'settings')!;
   readonly coordinator = inject(SynchronizationCoordinator);
+  readonly dateTime = formatDateTime;
+  readonly relativeTime = formatRelativeTime;
   private readonly context = inject(ApplicationContext);
   private readonly destroyRef = inject(DestroyRef);
   readonly workflows = computed(() =>

@@ -347,7 +347,7 @@ describe('MarketPage', () => {
     expect(minimumX[1] - minimumX[0]).toBeCloseTo(3.75, 0);
     expect(minimumX[3] - minimumX[2]).toBeCloseTo(7.5, 0);
     expect(medianX).toEqual(minimumX);
-    expect(points.map((point) => point.querySelector('title')?.textContent).join(' ')).toContain(
+    expect(points.map((point) => point.getAttribute('aria-label')).join(' ')).toContain(
       'Listing-record median',
     );
     expect(chart.querySelectorAll('path[data-series="minimum"]')).toHaveLength(1);
@@ -401,10 +401,14 @@ describe('MarketPage', () => {
     expect(chart.querySelector('path[data-series="minimum"]')?.getAttribute('d')).toMatch(
       /^M .* L /,
     );
-    expect(points[0].querySelector('title')?.textContent).toContain('Lowest price: 5c');
-    expect(points[0].querySelector('title')?.textContent).toContain('2026-01-07T10:00:00Z');
-    expect(points[1].querySelector('title')?.textContent).toContain('Available supply: 123');
-    expect(points[3].querySelector('title')?.textContent).toContain('Lowest price: 40c');
+    expect(points[0].getAttribute('aria-label')).toContain('Lowest price at');
+    expect(points[0].getAttribute('aria-label')).toContain('2026-01-07T10:00:00Z');
+    expect(
+      fixture.nativeElement
+        .querySelector('.supply-history-chart rect')
+        ?.getAttribute('data-supply'),
+    ).toBe('123');
+    expect(points[3].getAttribute('aria-label')).toContain('40c');
   });
 
   it('plots TK quantity-weighted history with its provider method', async () => {
@@ -434,7 +438,8 @@ describe('MarketPage', () => {
     await settle();
     const text = fixture.nativeElement.textContent as string;
     expect(text).toContain('Quantity-weighted median');
-    expect(text).toContain('Maximum asking price: --');
+    expect(text).not.toContain('Maximum asking price');
+    expect(text).not.toContain('Verified maximum unit price');
     expect(text).toContain('not affiliated with or endorsed by Blizzard');
     expect(text).not.toContain('Quantity-weighted lower median');
     expect(fixture.componentInstance.chartModel().points).toEqual(
@@ -448,6 +453,128 @@ describe('MarketPage', () => {
     expect(
       fixture.nativeElement.querySelector('a[href="https://auctionhouse.tk.gg/"]'),
     ).not.toBeNull();
+  });
+
+  it('snaps both chart regions to observations and preserves known zero supply', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-08T00:00:00Z'));
+    const zeroObservation: MarketHistoryObservation = {
+      ...historyPoint('2026-01-07T10:00:00Z', 0, null, 0),
+      medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+      listingCount: 0,
+      supply: 0,
+      supplyComplete: true,
+    };
+    const missingObservation: MarketHistoryObservation = {
+      ...historyPoint('2026-01-07T11:00:00Z', null, null, null),
+      listingCount: null,
+      supply: null,
+      supplyComplete: false,
+    };
+    const highPriceObservation: MarketHistoryObservation = {
+      ...historyPoint('2026-01-07T12:00:00Z', 5000, null, 8000),
+      medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+      supply: 5,
+      supplyComplete: true,
+    };
+    api.history.mockReturnValue(of([zeroObservation, missingObservation, highPriceObservation]));
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+
+    const component = fixture.componentInstance;
+    const container = fixture.nativeElement.querySelector(
+      '.history-chart-container',
+    ) as HTMLDivElement;
+    const priceChart = fixture.nativeElement.querySelector('.price-history-chart') as SVGSVGElement;
+    Object.defineProperty(container, 'clientWidth', { configurable: true, value: 720 });
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 300 });
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({
+      x: 100,
+      y: 50,
+      left: 100,
+      top: 50,
+      right: 820,
+      bottom: 350,
+      width: 720,
+      height: 300,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(priceChart, 'getBoundingClientRect').mockReturnValue({
+      x: 100,
+      y: 50,
+      left: 100,
+      top: 50,
+      right: 820,
+      bottom: 260,
+      width: 720,
+      height: 210,
+      toJSON: () => ({}),
+    });
+
+    const firstX = component.chartX(Date.parse(zeroObservation.observedAt));
+    component.onChartPointerMove(
+      new MouseEvent('pointermove', {
+        clientX: 100 + firstX + 1,
+        clientY: 100,
+      }) as PointerEvent,
+      priceChart,
+      container,
+    );
+    fixture.detectChanges();
+
+    expect(component.hoveredObservation()?.observedAt).toBe(zeroObservation.observedAt);
+    expect(
+      fixture.nativeElement
+        .querySelector('.price-history-chart .chart-crosshair')
+        ?.getAttribute('x1'),
+    ).toBe(String(firstX));
+    expect(
+      fixture.nativeElement
+        .querySelector('.supply-history-chart .chart-crosshair')
+        ?.getAttribute('x1'),
+    ).toBe(String(firstX));
+    expect(
+      fixture.nativeElement.querySelectorAll('.price-history-chart .chart-observation-marker'),
+    ).toHaveLength(2);
+    const bars = Array.from(
+      fixture.nativeElement.querySelectorAll('.supply-history-chart rect[data-supply]'),
+    ) as SVGRectElement[];
+    expect(bars).toHaveLength(2);
+    expect(bars[0].getAttribute('data-supply')).toBe('0');
+    expect(bars[0].getAttribute('height')).toBe('1');
+    expect(bars.map((bar) => bar.getAttribute('data-observed-at'))).toEqual([
+      zeroObservation.observedAt,
+      highPriceObservation.observedAt,
+    ]);
+    const chartMissingObservation = component
+      .chartModel()
+      .observations.find((point) => point.observedAt === missingObservation.observedAt);
+    expect(chartMissingObservation).toBeDefined();
+    expect(component.formatSupply(chartMissingObservation!)).toBe('--');
+    expect(component.chartModel().supplyMaximum).toBe(5);
+    expect(component.chartModel().supplyScaleMaximum).toBe(5);
+    expect(component.chartModel().maximum).toBeGreaterThan(
+      component.chartModel().supplyScaleMaximum,
+    );
+    const tooltip = fixture.nativeElement.querySelector('.chart-tooltip') as HTMLElement;
+    expect(Array.from(tooltip.querySelectorAll('b')).map((value) => value.textContent)).toEqual([
+      '0c',
+      '0c',
+      '0',
+      '0',
+    ]);
+
+    component.onChartPointerLeave();
+    const minimumPoint = fixture.nativeElement.querySelector(
+      '.price-history-chart circle[data-series="minimum"]',
+    ) as SVGCircleElement;
+    minimumPoint.focus();
+    fixture.detectChanges();
+    expect(component.hoveredObservation()?.observedAt).toBe(zeroObservation.observedAt);
+    expect(fixture.nativeElement.querySelector('.chart-tooltip')).not.toBeNull();
+    minimumPoint.blur();
+    fixture.detectChanges();
+    expect(component.hoveredObservation()).toBeNull();
   });
 
   it('scales a single flat observation without clipping and omits null metrics', async () => {

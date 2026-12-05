@@ -7,6 +7,7 @@ import {
   type ProfessionReference,
   type RecipeMaterial,
 } from '../../core/api.service';
+import { formatDateTime } from '../../shared/formatting';
 import { ReferenceDataPage } from './reference-data';
 import {
   sourceAttribution,
@@ -392,8 +393,8 @@ describe('ReferenceDataPage', () => {
                   value: 1,
                   provider: 'FOREVERDB',
                   provenance: 'ForeverDB',
-                  sourceObservedAt: null,
-                  retrievedAt: null,
+                  sourceObservedAt: '2025-01-01T00:00:00Z',
+                  retrievedAt: '2025-01-01T00:01:00Z',
                   verificationStatus: 'UNVERIFIED',
                   eligible: true,
                 },
@@ -480,6 +481,12 @@ describe('ReferenceDataPage', () => {
     expect(fixture.nativeElement.textContent).toContain('Conflicting legacy observation');
     expect(fixture.nativeElement.textContent).toContain('Source observation: 2');
     expect(fixture.nativeElement.textContent).toContain('Open evidence');
+    const observedAt = '2025-01-01T00:00:00Z';
+    const time = fixture.nativeElement.querySelector(
+      `time[datetime="${observedAt}"]`,
+    ) as HTMLTimeElement | null;
+    expect(time?.textContent?.trim()).toBe(formatDateTime(observedAt));
+    expect(time?.title).toBe(observedAt);
     expect(
       fixture.nativeElement.querySelectorAll(
         'app-source-attribution a[href="https://foreverdb.net"]',

@@ -19,7 +19,7 @@ import {
   sourceAttributionForValue,
   type DataSource,
 } from '../../shared/source-attribution';
-import { formatMissing } from '../../shared/formatting';
+import { formatDateTime, formatMissing } from '../../shared/formatting';
 
 type GatheringAssertion = {
   id: number;
@@ -162,8 +162,13 @@ type ReferenceGap = {
                 {{ displayValue(source.value) }} · {{ formatMissing(source.provider) }} ·
                 {{ source.eligible ? 'Eligible' : 'Not eligible' }} ·
                 {{ formatMissing(source.verificationStatus) }} · Observed
-                {{ formatMissing(source.sourceObservedAt) }} · Retrieved
-                {{ formatMissing(source.retrievedAt) }}
+                <time [attr.datetime]="source.sourceObservedAt" [title]="source.sourceObservedAt">
+                  {{ dateTime(source.sourceObservedAt) }}
+                </time>
+                · Retrieved
+                <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
+                  {{ dateTime(source.retrievedAt) }}
+                </time>
                 @if (source.provenance) {
                   · {{ source.provenance }}
                 }
@@ -477,8 +482,14 @@ type ReferenceGap = {
                   Source observation: {{ displayValue(source.value) }} ·
                   {{ formatMissing(source.provider) }} ·
                   {{ source.eligible ? 'Eligible' : 'Not eligible' }}
-                  · Observed {{ formatMissing(source.sourceObservedAt) }} · Retrieved
-                  {{ formatMissing(source.retrievedAt) }}
+                  · Observed
+                  <time [attr.datetime]="source.sourceObservedAt" [title]="source.sourceObservedAt">
+                    {{ dateTime(source.sourceObservedAt) }}
+                  </time>
+                  · Retrieved
+                  <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
+                    {{ dateTime(source.retrievedAt) }}
+                  </time>
                   @if (source.provenance) {
                     · {{ source.provenance }}
                   }
@@ -571,8 +582,19 @@ type ReferenceGap = {
             </div>
             <small>
               Item source {{ formatMissing(recipe.outputItemSourceProvider) }} · Observed
-              {{ formatMissing(recipe.outputItemSourceObservedAt) }} · Retrieved
-              {{ formatMissing(recipe.outputItemRetrievedAt) }}
+              <time
+                [attr.datetime]="recipe.outputItemSourceObservedAt"
+                [title]="recipe.outputItemSourceObservedAt"
+              >
+                {{ dateTime(recipe.outputItemSourceObservedAt) }}
+              </time>
+              · Retrieved
+              <time
+                [attr.datetime]="recipe.outputItemRetrievedAt"
+                [title]="recipe.outputItemRetrievedAt"
+              >
+                {{ dateTime(recipe.outputItemRetrievedAt) }}
+              </time>
             </small>
           }
           @for (field of fieldEntries(recipe.effectiveFields); track field.name) {
@@ -599,8 +621,14 @@ type ReferenceGap = {
                   Source observation: {{ displayValue(source.value) }} ·
                   {{ formatMissing(source.provider) }} ·
                   {{ source.eligible ? 'Eligible' : 'Not eligible' }}
-                  · Observed {{ formatMissing(source.sourceObservedAt) }} · Retrieved
-                  {{ formatMissing(source.retrievedAt) }}
+                  · Observed
+                  <time [attr.datetime]="source.sourceObservedAt" [title]="source.sourceObservedAt">
+                    {{ dateTime(source.sourceObservedAt) }}
+                  </time>
+                  · Retrieved
+                  <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
+                    {{ dateTime(source.retrievedAt) }}
+                  </time>
                   @if (source.provenance) {
                     · {{ source.provenance }}
                   }
@@ -665,8 +693,16 @@ type ReferenceGap = {
             />
             <small>
               Item source {{ formatMissing(material.itemSourceProvider) }} · Observed
-              {{ formatMissing(material.itemSourceObservedAt) }} · Retrieved
-              {{ formatMissing(material.itemRetrievedAt) }}
+              <time
+                [attr.datetime]="material.itemSourceObservedAt"
+                [title]="material.itemSourceObservedAt"
+              >
+                {{ dateTime(material.itemSourceObservedAt) }}
+              </time>
+              · Retrieved
+              <time [attr.datetime]="material.itemRetrievedAt" [title]="material.itemRetrievedAt">
+                {{ dateTime(material.itemRetrievedAt) }}
+              </time>
             </small>
             @for (field of fieldEntries(material.effectiveFields); track field.name) {
               <div class="field-detail">
@@ -692,8 +728,17 @@ type ReferenceGap = {
                     Source observation: {{ displayValue(source.value) }} ·
                     {{ formatMissing(source.provider) }} ·
                     {{ source.eligible ? 'Eligible' : 'Not eligible' }}
-                    · Observed {{ formatMissing(source.sourceObservedAt) }} · Retrieved
-                    {{ formatMissing(source.retrievedAt) }}
+                    · Observed
+                    <time
+                      [attr.datetime]="source.sourceObservedAt"
+                      [title]="source.sourceObservedAt"
+                    >
+                      {{ dateTime(source.sourceObservedAt) }}
+                    </time>
+                    · Retrieved
+                    <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
+                      {{ dateTime(source.retrievedAt) }}
+                    </time>
                     @if (source.provenance) {
                       · {{ source.provenance }}
                     }
@@ -940,6 +985,7 @@ type ReferenceGap = {
 })
 export class ReferenceDataPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'reference-data')!;
+  readonly dateTime = formatDateTime;
   private readonly api = inject(ApiService);
   readonly attributionForProvider = sourceAttribution;
   readonly attributionForValue = sourceAttributionForValue;

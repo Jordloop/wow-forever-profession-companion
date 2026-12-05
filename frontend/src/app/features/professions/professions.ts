@@ -17,7 +17,7 @@ import {
   sourceAttributionForSources,
   sourceAttributionForValue,
 } from '../../shared/source-attribution';
-import { formatMissing } from '../../shared/formatting';
+import { formatDateTime, formatMissing } from '../../shared/formatting';
 
 @Component({
   selector: 'app-professions-page',
@@ -106,8 +106,19 @@ import { formatMissing } from '../../shared/formatting';
               <app-source-attribution [sources]="[]" [providerSources]="recipe.sources ?? []" />
               <small>
                 Item source {{ formatMissing(recipe.outputItemSourceProvider) }} · Observed
-                {{ formatMissing(recipe.outputItemSourceObservedAt) }} · Retrieved
-                {{ formatMissing(recipe.outputItemRetrievedAt) }}
+                <time
+                  [attr.datetime]="recipe.outputItemSourceObservedAt"
+                  [title]="recipe.outputItemSourceObservedAt"
+                >
+                  {{ dateTime(recipe.outputItemSourceObservedAt) }}
+                </time>
+                · Retrieved
+                <time
+                  [attr.datetime]="recipe.outputItemRetrievedAt"
+                  [title]="recipe.outputItemRetrievedAt"
+                >
+                  {{ dateTime(recipe.outputItemRetrievedAt) }}
+                </time>
               </small>
               @for (field of fieldEntries(recipe.effectiveFields); track field.name) {
                 <div class="field-detail">
@@ -151,8 +162,19 @@ import { formatMissing } from '../../shared/formatting';
                   />
                   <small>
                     Item source {{ formatMissing(material.itemSourceProvider) }} · Observed
-                    {{ formatMissing(material.itemSourceObservedAt) }} · Retrieved
-                    {{ formatMissing(material.itemRetrievedAt) }}
+                    <time
+                      [attr.datetime]="material.itemSourceObservedAt"
+                      [title]="material.itemSourceObservedAt"
+                    >
+                      {{ dateTime(material.itemSourceObservedAt) }}
+                    </time>
+                    · Retrieved
+                    <time
+                      [attr.datetime]="material.itemRetrievedAt"
+                      [title]="material.itemRetrievedAt"
+                    >
+                      {{ dateTime(material.itemRetrievedAt) }}
+                    </time>
                   </small>
                   @if (material.effectiveFields['quantity']; as quantityField) {
                     @if (quantityField.sourceValue != null) {
@@ -302,6 +324,7 @@ import { formatMissing } from '../../shared/formatting';
 })
 export class ProfessionsPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'professions')!;
+  readonly dateTime = formatDateTime;
   readonly context = inject(ApplicationContext);
   private readonly api = inject(ApiService);
   readonly attributionForProvider = sourceAttribution;

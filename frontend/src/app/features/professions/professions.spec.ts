@@ -9,6 +9,7 @@ import {
   type RecipeMaterial,
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
+import { formatDateTime } from '../../shared/formatting';
 import { ProfessionsPage } from './professions';
 
 describe('ProfessionsPage effective reference consumption', () => {
@@ -137,12 +138,28 @@ describe('ProfessionsPage effective reference consumption', () => {
   });
 
   it('renders effective recipe values and contextual ForeverDB attribution', () => {
+    const observedAt = '2025-01-01T00:00:00Z';
+    fixture.componentInstance.recipes.update((recipes) =>
+      recipes.map((recipe) => ({
+        ...recipe,
+        outputItemSourceObservedAt: observedAt,
+        outputItemRetrievedAt: '2025-01-01T00:01:00Z',
+      })),
+    );
+    fixture.detectChanges();
+
     expect(fixture.nativeElement.textContent).toContain('Corrected recipe name');
     expect(fixture.nativeElement.textContent).toContain('Learned skill: 25');
     const link = fixture.nativeElement.querySelector(
       'app-source-attribution a[href="https://foreverdb.net"]',
     ) as HTMLAnchorElement | null;
     expect(link?.textContent).toBe('ForeverDB.net');
+
+    const time = fixture.nativeElement.querySelector(
+      `time[datetime="${observedAt}"]`,
+    ) as HTMLTimeElement | null;
+    expect(time?.textContent?.trim()).toBe(formatDateTime(observedAt));
+    expect(time?.title).toBe(observedAt);
   });
 
   it('credits provider-reported recipes when per-record source metadata is absent', () => {

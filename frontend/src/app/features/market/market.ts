@@ -19,7 +19,13 @@ import {
   sourceAttribution,
   type DataSource,
 } from '../../shared/source-attribution';
-import { formatCurrency, formatMissing } from '../../shared/formatting';
+import {
+  formatCurrency,
+  formatDateTime,
+  formatLocalDate,
+  formatMissing,
+  formatRelativeTime,
+} from '../../shared/formatting';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subject, catchError, map, of, switchMap, timer } from 'rxjs';
 
@@ -36,13 +42,16 @@ interface ChartPoint {
   series: 'minimum' | 'median';
   label: string;
   value: number;
-  supply: number | null;
-  supplyComplete: boolean;
 }
 
 interface ChartSegment {
   series: 'minimum' | 'median';
   points: ChartPoint[];
+}
+
+interface ChartHoverPosition {
+  left: number;
+  top: number;
 }
 
 interface WatchlistEntry {
@@ -73,6 +82,11 @@ const CHART_LEFT = 70;
 const CHART_RIGHT = 700;
 const CHART_TOP = 20;
 const CHART_BOTTOM = 190;
+const SUPPLY_CHART_TOP = 12;
+const SUPPLY_CHART_BOTTOM = 54;
+const SUPPLY_CHART_LABEL_Y = 82;
+const CHART_TOOLTIP_WIDTH = 248;
+const CHART_TOOLTIP_HEIGHT = 148;
 
 @Component({
   selector: 'app-market-page',
@@ -257,16 +271,23 @@ const CHART_BOTTOM = 190;
           {{ market.listingRecordsSupported ? 'Auction listing records' : 'Auction listings' }}:
           {{ formatMissing(market.listingCount) }}
         </p>
-        @if (market.maximumVerified && market.maximumCopper != null) {
-          <p>Verified maximum unit price: {{ money(market.maximumCopper) }}</p>
-        } @else if (market.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN') {
-          <p>Maximum asking price: --</p>
-        }
         <p class="muted">
-          Observed {{ formatMissing(market.observedAt) }} · Retrieved
-          {{ formatMissing(market.retrievedAt) }} · Source {{ formatMissing(market.provenance) }}
+          Observed
+          <time [attr.datetime]="market.observedAt" [title]="market.observedAt">
+            {{ dateTime(market.observedAt) }}
+          </time>
+          ({{ relativeTime(market.observedAt) }}) · Retrieved
+          <time [attr.datetime]="market.retrievedAt" [title]="market.retrievedAt">
+            {{ dateTime(market.retrievedAt) }}
+          </time>
+          · Source {{ formatMissing(market.provenance) }}
         </p>
-        <p class="muted">Published {{ formatMissing(market.publishedAt) }}</p>
+        <p class="muted">
+          Published
+          <time [attr.datetime]="market.publishedAt" [title]="market.publishedAt">
+            {{ dateTime(market.publishedAt) }}
+          </time>
+        </p>
         <app-source-attribution [sources]="sourceNames(market.provenance)" />
         @if (market.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN') {
           <p class="muted">
@@ -341,7 +362,8 @@ const CHART_BOTTOM = 190;
       <section class="panel">
         <h2>Seven-day minimum and median history</h2>
         <p class="muted">
-          Times are UTC; lines connect observed prices only. Missing observations remain gaps.
+          Times use your local timezone. Lines and bars show actual observations; missing intervals
+          remain gaps.
         </p>
         <div class="series-controls" role="group" aria-label="History series">
           <button
@@ -375,12 +397,18 @@ const CHART_BOTTOM = 190;
         } @else if (history().length === 0) {
           <p class="muted">No market history is available in the last seven days.</p>
         } @else {
-          <div class="history-chart-container">
+          <div
+            class="history-chart-container"
+            #chartContainer
+            (pointermove)="onChartPointerMove($event, priceChart, chartContainer)"
+            (pointerleave)="onChartPointerLeave()"
+          >
             <svg
-              viewBox="0 0 720 240"
+              #priceChart
+              viewBox="0 0 720 210"
               role="img"
-              aria-label="Seven-day market history with a UTC time axis"
-              class="history-chart"
+              aria-label="Seven-day market history: lowest and median prices with a local-time axis"
+              class="history-chart price-history-chart"
             >
               @for (tick of chartModel().priceTicks; track tick.value) {
                 <line
@@ -389,6 +417,7 @@ const CHART_BOTTOM = 190;
                   [attr.y1]="chartY(tick.value)"
                   [attr.y2]="chartY(tick.value)"
                   stroke="var(--border)"
+                  stroke-opacity="0.5"
                 />
                 <text
                   [attr.x]="CHART_LEFT - 8"
@@ -406,15 +435,8 @@ const CHART_BOTTOM = 190;
                   [attr.y1]="CHART_TOP"
                   [attr.y2]="CHART_BOTTOM"
                   stroke="var(--border)"
+                  stroke-opacity="0.35"
                 />
-                <text
-                  [attr.x]="chartX(tick.timestamp)"
-                  y="218"
-                  text-anchor="middle"
-                  class="axis-label"
-                >
-                  {{ utcDate(tick.timestamp) }}
-                </text>
               }
               @for (segment of chartModel().segments; track segment.series + '-' + $index) {
                 <path
@@ -434,13 +456,163 @@ const CHART_BOTTOM = 190;
                   role="img"
                   tabindex="0"
                   class="chart-hit-target"
+                  (focus)="onChartObservationFocus(point.observedAt, $event, chartContainer)"
+                  (blur)="onChartObservationBlur(point.observedAt)"
                   r="7"
                   fill="transparent"
-                >
-                  <title>{{ chartPointLabel(point) }}</title>
-                </circle>
+                />
+              }
+              @if (hoveredObservation(); as observation) {
+                <line
+                  class="chart-crosshair"
+                  [attr.x1]="chartX(observation.timestamp)"
+                  [attr.x2]="chartX(observation.timestamp)"
+                  [attr.y1]="CHART_TOP"
+                  [attr.y2]="CHART_BOTTOM"
+                  stroke="var(--muted)"
+                  stroke-dasharray="3 4"
+                  stroke-width="1"
+                  pointer-events="none"
+                />
+                @if (historySeries() !== 'median' && observation.minimumCopper != null) {
+                  <circle
+                    class="chart-observation-marker minimum-marker"
+                    [attr.cx]="chartX(observation.timestamp)"
+                    [attr.cy]="chartY(observation.minimumCopper)"
+                    r="3.5"
+                    fill="#6aa6d8"
+                    pointer-events="none"
+                  />
+                }
+                @if (historySeries() !== 'minimum' && chartMedianSeriesValue(observation) != null) {
+                  <circle
+                    class="chart-observation-marker median-marker"
+                    [attr.cx]="chartX(observation.timestamp)"
+                    [attr.cy]="chartY(chartMedianSeriesValue(observation)!)"
+                    r="3.5"
+                    fill="#26a884"
+                    pointer-events="none"
+                  />
+                }
               }
             </svg>
+            <svg
+              viewBox="0 0 720 90"
+              role="img"
+              aria-label="Available units per historical snapshot, not sales volume"
+              class="history-chart supply-history-chart"
+            >
+              <text x="62" y="12" text-anchor="end" class="axis-label">
+                {{ formatMissing(chartModel().supplyMaximum) }}
+              </text>
+              <text x="62" [attr.y]="SUPPLY_CHART_BOTTOM + 3" text-anchor="end" class="axis-label">
+                0
+              </text>
+              <line
+                [attr.x1]="CHART_LEFT"
+                [attr.x2]="CHART_RIGHT"
+                [attr.y1]="SUPPLY_CHART_TOP"
+                [attr.y2]="SUPPLY_CHART_TOP"
+                stroke="var(--border)"
+                stroke-opacity="0.5"
+              />
+              <line
+                [attr.x1]="CHART_LEFT"
+                [attr.x2]="CHART_RIGHT"
+                [attr.y1]="SUPPLY_CHART_BOTTOM"
+                [attr.y2]="SUPPLY_CHART_BOTTOM"
+                stroke="var(--border)"
+                stroke-opacity="0.5"
+              />
+              @for (tick of chartModel().timeTicks; track tick.timestamp) {
+                <line
+                  [attr.x1]="chartX(tick.timestamp)"
+                  [attr.x2]="chartX(tick.timestamp)"
+                  [attr.y1]="SUPPLY_CHART_TOP"
+                  [attr.y2]="SUPPLY_CHART_BOTTOM"
+                  stroke="var(--border)"
+                  stroke-opacity="0.35"
+                />
+                <text
+                  [attr.x]="chartX(tick.timestamp)"
+                  [attr.y]="SUPPLY_CHART_LABEL_Y"
+                  text-anchor="middle"
+                  class="axis-label"
+                >
+                  {{ localDate(tick.timestamp) }}
+                </text>
+              }
+              @for (observation of chartModel().observations; track observation.observedAt) {
+                @if (hasSupply(observation)) {
+                  <rect
+                    [attr.x]="chartX(observation.timestamp) - supplyBarWidth() / 2"
+                    [attr.y]="supplyY(observation.supply!)"
+                    [attr.width]="supplyBarWidth()"
+                    [attr.height]="supplyBarHeight(observation)"
+                    [attr.data-observed-at]="observation.observedAt"
+                    [attr.data-supply]="observation.supply"
+                    [attr.aria-label]="supplyObservationLabel(observation)"
+                    role="img"
+                    tabindex="0"
+                    class="supply-bar"
+                    (focus)="
+                      onChartObservationFocus(observation.observedAt, $event, chartContainer)
+                    "
+                    (blur)="onChartObservationBlur(observation.observedAt)"
+                    fill="#8da0b3"
+                    fill-opacity="0.65"
+                  />
+                }
+              }
+              @if (hoveredObservation(); as observation) {
+                <line
+                  class="chart-crosshair"
+                  [attr.x1]="chartX(observation.timestamp)"
+                  [attr.x2]="chartX(observation.timestamp)"
+                  [attr.y1]="SUPPLY_CHART_TOP"
+                  [attr.y2]="SUPPLY_CHART_BOTTOM"
+                  stroke="var(--muted)"
+                  stroke-dasharray="3 4"
+                  stroke-width="1"
+                  pointer-events="none"
+                />
+              }
+            </svg>
+            @if (hoveredObservation(); as observation) {
+              @if (hoverPosition(); as position) {
+                <div
+                  class="chart-tooltip"
+                  role="status"
+                  aria-live="polite"
+                  [style.left.px]="position.left"
+                  [style.top.px]="position.top"
+                >
+                  <strong>
+                    <time
+                      [attr.datetime]="observation.observedAt"
+                      [title]="'Exact timestamp: ' + observation.observedAt"
+                    >
+                      {{ dateTime(observation.observedAt) }}
+                    </time>
+                  </strong>
+                  <div>
+                    <span>Lowest asking price</span><b>{{ money(observation.minimumCopper) }}</b>
+                  </div>
+                  <div>
+                    <span>Quantity-weighted median</span>
+                    <b>{{ money(observation.quantityWeightedMedianCopper) }}</b>
+                  </div>
+                  <div>
+                    <span>Available units</span>
+                    <b>{{ formatSupply(observation) }}</b>
+                  </div>
+                  <div>
+                    <span>Auction listings</span
+                    ><b>{{ formatMissing(observation.listingCount) }}</b>
+                  </div>
+                </div>
+              }
+            }
           </div>
           <div class="chart-legend" aria-label="Chart series">
             @if (historySeries() !== 'median') {
@@ -456,8 +628,8 @@ const CHART_BOTTOM = 190;
             </p>
           }
           <p class="muted">
-            Blank time spans are unobserved, not zero. Historical maximum is -- unless a source
-            provides a verified value.
+            Supply bars show available units per snapshot, not sales volume. A blank bar or interval
+            is missing data, not zero.
           </p>
         }
       </section>
@@ -628,8 +800,12 @@ const CHART_BOTTOM = 190;
         min-width: 640px;
       }
       .history-chart-container {
+        position: relative;
         max-width: 100%;
         overflow-x: auto;
+      }
+      .supply-history-chart {
+        margin-top: -1px;
       }
       .axis-label {
         fill: var(--muted);
@@ -656,6 +832,42 @@ const CHART_BOTTOM = 190;
       .chart-hit-target {
         cursor: crosshair;
         outline: none;
+      }
+      .chart-hit-target:focus-visible,
+      .supply-bar:focus-visible {
+        stroke: var(--accent);
+        stroke-width: 2;
+        fill: color-mix(in srgb, var(--accent) 25%, transparent);
+      }
+      .supply-bar {
+        cursor: crosshair;
+      }
+      .chart-tooltip {
+        position: absolute;
+        z-index: 2;
+        box-sizing: border-box;
+        width: ${CHART_TOOLTIP_WIDTH}px;
+        max-width: calc(100% - 16px);
+        padding: 8px;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        background: var(--surface);
+        box-shadow: 0 2px 8px rgb(0 0 0 / 28%);
+        color: var(--foreground);
+        font-size: 11px;
+        pointer-events: none;
+      }
+      .chart-tooltip strong {
+        display: block;
+        margin-bottom: 5px;
+      }
+      .chart-tooltip div {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .chart-tooltip span {
+        color: var(--muted);
       }
       @media (max-width: 800px) {
         .market-browser {
@@ -684,6 +896,9 @@ export class MarketPage {
   readonly CHART_RIGHT = CHART_RIGHT;
   readonly CHART_TOP = CHART_TOP;
   readonly CHART_BOTTOM = CHART_BOTTOM;
+  readonly SUPPLY_CHART_TOP = SUPPLY_CHART_TOP;
+  readonly SUPPLY_CHART_BOTTOM = SUPPLY_CHART_BOTTOM;
+  readonly SUPPLY_CHART_LABEL_Y = SUPPLY_CHART_LABEL_Y;
   readonly CATALOG_PAGE_SIZE = CATALOG_PAGE_SIZE;
   readonly items = signal<CatalogItem[]>([]);
   readonly catalogOffset = signal(0);
@@ -704,6 +919,14 @@ export class MarketPage {
   readonly historyError = signal<string | null>(null);
   readonly historySeries = signal<HistorySeries>('both');
   readonly historyWindowEnd = signal(Date.now());
+  readonly hoveredObservation = signal<ChartObservation | null>(null);
+  readonly hoverPosition = signal<ChartHoverPosition | null>(null);
+  readonly dateTime = formatDateTime;
+  readonly relativeTime = formatRelativeTime;
+  readonly localDate = formatLocalDate;
+  private focusedObservation: ChartObservation | null = null;
+  private focusedPosition: ChartHoverPosition | null = null;
+  private hoverSource: 'pointer' | 'keyboard' | null = null;
   readonly chartModel = computed(() => {
     const end = this.historyWindowEnd();
     const start = end - HISTORY_WINDOW_MS;
@@ -727,8 +950,6 @@ export class MarketPage {
       series: chartSeries,
       label,
       value,
-      supply: observation.supply,
-      supplyComplete: observation.supplyComplete,
     });
     const points = observations.flatMap((point): ChartPoint[] => {
       const selected: ChartPoint[] = [];
@@ -808,7 +1029,24 @@ export class MarketPage {
     const timeTicks = Array.from({ length: 8 }, (_, index) => ({
       timestamp: start + (HISTORY_WINDOW_MS * index) / 7,
     }));
-    return { start, end, observations, points, segments, minimum, maximum, priceTicks, timeTicks };
+    const availableSupply = observations
+      .filter((point) => point.supplyComplete && point.supply != null)
+      .map((point) => point.supply!);
+    const supplyMaximum = availableSupply.length ? Math.max(...availableSupply) : null;
+    const supplyScaleMaximum = Math.max(supplyMaximum ?? 0, 1);
+    return {
+      start,
+      end,
+      observations,
+      points,
+      segments,
+      minimum,
+      maximum,
+      priceTicks,
+      timeTicks,
+      supplyMaximum,
+      supplyScaleMaximum,
+    };
   });
   readonly historySourceNames = computed(() => [
     ...new Set(this.history().flatMap((point) => this.sourceNames(point.provenance))),
@@ -948,6 +1186,7 @@ export class MarketPage {
   select(item: CatalogItem) {
     this.catalogLookupId++;
     this.catalogLookupError.set(null);
+    this.clearChartHover();
     const generation = ++this.selectionGeneration;
     const marketKey = this.marketKey(this.context.market());
     this.activeSelection = { itemId: item.id, generation, marketKey };
@@ -1296,6 +1535,109 @@ export class MarketPage {
     return CHART_BOTTOM - ((copper - minimum) / (maximum - minimum)) * (CHART_BOTTOM - CHART_TOP);
   }
 
+  supplyY(supply: number) {
+    const height =
+      (supply / this.chartModel().supplyScaleMaximum) * (SUPPLY_CHART_BOTTOM - SUPPLY_CHART_TOP);
+    return SUPPLY_CHART_BOTTOM - Math.max(height, 1);
+  }
+
+  supplyBarHeight(observation: ChartObservation) {
+    if (observation.supply == null) return 0;
+    const height =
+      (observation.supply / this.chartModel().supplyScaleMaximum) *
+      (SUPPLY_CHART_BOTTOM - SUPPLY_CHART_TOP);
+    return Math.max(height, 1);
+  }
+
+  supplyBarWidth() {
+    const observationCount = this.chartModel().observations.length;
+    if (observationCount < 2) return 6;
+    return Math.min(8, Math.max(2, ((CHART_RIGHT - CHART_LEFT) / observationCount) * 0.75));
+  }
+
+  hasSupply(observation: ChartObservation) {
+    return observation.supplyComplete && observation.supply != null;
+  }
+
+  formatSupply(observation: ChartObservation) {
+    return formatMissing(this.hasSupply(observation) ? observation.supply : null);
+  }
+
+  chartMedianSeriesValue(observation: ChartObservation): number | null {
+    return observation.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN'
+      ? observation.quantityWeightedMedianCopper
+      : observation.medianCopper;
+  }
+
+  onChartPointerMove(event: PointerEvent, priceChart: Element, container: HTMLDivElement) {
+    const observations = this.chartModel().observations;
+    const bounds = priceChart.getBoundingClientRect();
+    if (observations.length === 0 || bounds.width === 0) return;
+
+    const viewBoxX = ((event.clientX - bounds.left) / bounds.width) * 720;
+    const { start } = this.chartModel();
+    const timePosition = Math.min(
+      1,
+      Math.max(0, (viewBoxX - CHART_LEFT) / (CHART_RIGHT - CHART_LEFT)),
+    );
+    const timestamp = start + timePosition * HISTORY_WINDOW_MS;
+    const observation = observations.reduce((nearest, candidate) =>
+      Math.abs(candidate.timestamp - timestamp) < Math.abs(nearest.timestamp - timestamp)
+        ? candidate
+        : nearest,
+    );
+    if (
+      this.hoverSource === 'pointer' &&
+      this.hoveredObservation()?.observedAt === observation.observedAt
+    ) {
+      return;
+    }
+
+    const anchor = this.chartObservationAnchor(
+      observation,
+      priceChart,
+      container,
+      event.clientX,
+      event.clientY,
+    );
+    this.showChartObservation(observation, anchor.x, anchor.y, container, 'pointer');
+  }
+
+  onChartPointerLeave() {
+    if (this.focusedObservation && this.focusedPosition) {
+      this.hoveredObservation.set(this.focusedObservation);
+      this.hoverPosition.set(this.focusedPosition);
+      this.hoverSource = 'keyboard';
+      return;
+    }
+    this.clearChartHover();
+  }
+
+  onChartObservationFocus(observedAt: string, event: FocusEvent, container: HTMLDivElement) {
+    const observation = this.chartModel().observations.find(
+      (candidate) => candidate.observedAt === observedAt,
+    );
+    if (!observation) return;
+
+    const bounds = (event.currentTarget as SVGGraphicsElement).getBoundingClientRect();
+    this.focusedObservation = observation;
+    this.focusedPosition = this.chartTooltipPosition(
+      container,
+      bounds.left + bounds.width / 2,
+      bounds.top + bounds.height / 2,
+    );
+    this.hoveredObservation.set(observation);
+    this.hoverPosition.set(this.focusedPosition);
+    this.hoverSource = 'keyboard';
+  }
+
+  onChartObservationBlur(observedAt: string) {
+    if (this.focusedObservation?.observedAt !== observedAt) return;
+    this.focusedObservation = null;
+    this.focusedPosition = null;
+    if (this.hoverSource === 'keyboard') this.clearChartHover();
+  }
+
   chartPath(segment: ChartSegment): string {
     return segment.points
       .map(
@@ -1306,21 +1648,95 @@ export class MarketPage {
   }
 
   chartPointLabel(point: ChartPoint): string {
-    const supply = point.supplyComplete && point.supply != null ? String(point.supply) : '--';
-    return `${point.observedAt} · ${point.label}: ${this.money(point.value)} · Available supply: ${supply}`;
+    const observation = this.chartModel().observations.find(
+      (candidate) => candidate.observedAt === point.observedAt,
+    );
+    return `${point.label} at ${formatDateTime(point.observedAt)}; exact UTC timestamp ${point.observedAt}; ${this.money(point.value)}; available units ${observation ? this.formatSupply(observation) : '--'}.`;
   }
 
-  utcDate(timestamp: number) {
-    return new Date(timestamp).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      timeZone: 'UTC',
-    });
+  supplyObservationLabel(observation: ChartObservation) {
+    return `Available units ${this.formatSupply(observation)} at ${formatDateTime(observation.observedAt)}; exact UTC timestamp ${observation.observedAt}.`;
   }
 
   readonly formatMissing = formatMissing;
 
   money(copper: number | null): string {
     return formatCurrency(copper);
+  }
+
+  private showChartObservation(
+    observation: ChartObservation,
+    clientX: number,
+    clientY: number,
+    container: HTMLDivElement,
+    source: 'pointer' | 'keyboard',
+  ) {
+    const position = this.chartTooltipPosition(container, clientX, clientY);
+    this.hoveredObservation.set(observation);
+    this.hoverPosition.set(position);
+    this.hoverSource = source;
+    if (source === 'keyboard') this.focusedPosition = position;
+  }
+
+  private chartTooltipPosition(
+    container: HTMLDivElement,
+    clientX: number,
+    clientY: number,
+  ): ChartHoverPosition {
+    const bounds = container.getBoundingClientRect();
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (width <= 0 || height <= 0) return { left: 8, top: 8 };
+
+    const tooltipWidth = Math.min(CHART_TOOLTIP_WIDTH, width - 16);
+    const tooltipHeight = Math.min(CHART_TOOLTIP_HEIGHT, height - 16);
+    const pointerX = clientX - bounds.left;
+    const pointerY = clientY - bounds.top;
+    const rightPosition = pointerX + 12;
+    const leftPosition = pointerX - tooltipWidth - 12;
+    const preferredLeft = rightPosition + tooltipWidth + 8 <= width ? rightPosition : leftPosition;
+    const visibleLeft = Math.min(Math.max(preferredLeft, 8), Math.max(8, width - tooltipWidth - 8));
+    const belowPosition = pointerY + tooltipHeight + 12;
+    const preferredTop =
+      belowPosition <= height - 8 ? pointerY + 12 : pointerY - tooltipHeight - 12;
+    const visibleTop = Math.min(Math.max(preferredTop, 8), Math.max(8, height - tooltipHeight - 8));
+    return { left: container.scrollLeft + visibleLeft, top: visibleTop };
+  }
+
+  private chartObservationAnchor(
+    observation: ChartObservation,
+    priceChart: Element,
+    container: HTMLDivElement,
+    fallbackX: number,
+    fallbackY: number,
+  ) {
+    const priceBounds = priceChart.getBoundingClientRect();
+    const x = priceBounds.left + (this.chartX(observation.timestamp) / 720) * priceBounds.width;
+    const priceValue = observation.minimumCopper ?? this.chartMedianSeriesValue(observation);
+    if (priceValue != null) {
+      return {
+        x,
+        y: priceBounds.top + (this.chartY(priceValue) / 210) * priceBounds.height,
+      };
+    }
+
+    const supplyChart = container.querySelector('.supply-history-chart');
+    const supply = observation.supply;
+    if (supplyChart && supply != null && this.hasSupply(observation)) {
+      const supplyBounds = supplyChart.getBoundingClientRect();
+      return {
+        x,
+        y: supplyBounds.top + (this.supplyY(supply) / 90) * supplyBounds.height,
+      };
+    }
+    return { x: fallbackX, y: fallbackY };
+  }
+
+  private clearChartHover() {
+    this.hoveredObservation.set(null);
+    this.hoverPosition.set(null);
+    this.hoverSource = null;
+    this.focusedObservation = null;
+    this.focusedPosition = null;
   }
 }
