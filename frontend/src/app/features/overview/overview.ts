@@ -1,6 +1,8 @@
-import { Component, inject } from '@angular/core';
+import { Component, computed, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ApplicationContext } from '../../core/application-context';
+import { SynchronizationCoordinator } from '../../core/synchronization-coordinator';
+import { currentMarketMessage } from '../../core/current-market-message';
 import { workspaces } from '../../core/workspaces';
 
 @Component({
@@ -17,7 +19,7 @@ import { workspaces } from '../../core/workspaces';
     }
     <section class="panel">
       <h2>Market intelligence</h2>
-      <p>Market data is currently unavailable. No provider data has been synchronized.</p>
+      <p>{{ marketMessage() }}</p>
     </section>
   `,
   styles: [
@@ -35,4 +37,31 @@ import { workspaces } from '../../core/workspaces';
 export class OverviewPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'overview')!;
   readonly context = inject(ApplicationContext);
+  private readonly synchronization = inject(SynchronizationCoordinator);
+  readonly marketMessage = computed(() => {
+    const market = this.context.market();
+    const datasetKey = `${market.region}|${market.ruleset}|${market.faction}`;
+    const status =
+      this.synchronization
+        .workflows()
+        .find(
+          (workflow) =>
+            workflow.workflow === 'current-market' && workflow.datasetKey === datasetKey,
+        ) ??
+      this.synchronization
+        .workflows()
+        .find(
+          (workflow) =>
+            workflow.workflow === 'current-market' && workflow.datasetKey === 'UNCONFIGURED',
+        ) ??
+      null;
+    const latestRun =
+      this.synchronization
+        .executions()
+        .find(
+          (execution) =>
+            execution.workflow === 'current-market' && execution.datasetKey === datasetKey,
+        ) ?? null;
+    return currentMarketMessage(status, latestRun, null);
+  });
 }

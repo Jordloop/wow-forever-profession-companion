@@ -8,7 +8,7 @@ import { SynchronizationCoordinator } from './core/synchronization-coordinator';
 import { workspaces } from './core/workspaces';
 import { ErrorNoticeComponent } from './shared/error-notice';
 import { ApiService } from './core/api.service';
-import { formatDateTime, formatMissing, formatRelativeTime } from './shared/formatting';
+import { currentMarketMessage } from './core/current-market-message';
 
 @Component({
   selector: 'app-root',
@@ -46,6 +46,16 @@ export class App {
   readonly marketActionError = computed(() =>
     this.synchronization.actionError('current-market', this.marketDatasetKey()),
   );
+  readonly latestMarketRun = computed(
+    () =>
+      this.synchronization
+        .executions()
+        .find(
+          (execution) =>
+            execution.workflow === 'current-market' &&
+            execution.datasetKey === this.marketDatasetKey(),
+        ) ?? null,
+  );
   readonly marketBusy = computed(() => {
     const status = this.marketStatus();
     return (
@@ -53,7 +63,9 @@ export class App {
       (status !== null && this.synchronization.isActive(status.status))
     );
   });
-  readonly refreshMessage = computed(() => this.currentMarketMessage());
+  readonly refreshMessage = computed(() =>
+    currentMarketMessage(this.marketStatus(), this.latestMarketRun(), this.marketActionError()),
+  );
 
   constructor() {
     const request = this.context.beginCharacterListRequest();
@@ -80,53 +92,6 @@ export class App {
       .trigger('current-market', this.marketDatasetKey(), this.context.market())
       .pipe(catchError(() => EMPTY))
       .subscribe();
-  }
-
-  private currentMarketMessage(): string {
-    const status = this.marketStatus();
-    const latestRun = this.synchronization
-      .executions()
-      .find(
-        (execution) =>
-          execution.workflow === 'current-market' &&
-          execution.datasetKey === this.marketDatasetKey(),
-      );
-    if (this.marketActionError()) {
-      return this.marketActionError()!;
-    }
-    if (status && this.synchronization.isActive(status.status)) {
-      return `Current-market synchronization ${status.status.toLowerCase()}.`;
-    }
-    if (latestRun?.failureReason) {
-      return latestRun.failureReason;
-    }
-    if (status?.failureReason) {
-      return status.failureReason;
-    }
-    if (status && status.availability !== 'READY') {
-      return (
-        (
-          {
-            NOT_CONFIGURED: 'No current-market provider is configured.',
-            UNAVAILABLE: 'Current-market refresh is unavailable.',
-            UNAUTHORIZED: 'Current-market provider authorization is required.',
-          } as Record<string, string>
-        )[status.availability] ?? 'Current-market provider is not ready.'
-      );
-    }
-    if (status?.status === 'UNCHANGED' && status.observedAt) {
-      return `Verified unchanged; source observed ${formatDateTime(status.observedAt)} (${formatRelativeTime(status.observedAt)}).`;
-    }
-    if (status?.publishedAt) {
-      return `Last publication ${formatDateTime(status.publishedAt)}; source observed ${
-        status.observedAt
-          ? `${formatDateTime(status.observedAt)} (${formatRelativeTime(status.observedAt)})`
-          : formatMissing(null)
-      }.`;
-    }
-    return status
-      ? 'No verified current-market snapshot available.'
-      : 'Market status is unavailable for this context. Check provider configuration.';
   }
 
   @HostListener('window:beforeunload', ['$event'])

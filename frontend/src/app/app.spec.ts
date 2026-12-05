@@ -84,7 +84,7 @@ function apiStub() {
 describe('Frontend foundation', () => {
   afterEach(() => localStorage.clear());
 
-  it('describes a disabled current-market refresh without claiming the provider is unconfigured', async () => {
+  it('shows retained market data when synchronization is unavailable', async () => {
     const api = apiStub();
     await TestBed.configureTestingModule({
       imports: [App],
@@ -92,10 +92,19 @@ describe('Frontend foundation', () => {
     }).compileComponents();
     const fixture = TestBed.createComponent(App);
     TestBed.inject(SynchronizationCoordinator).workflows.set([
-      { ...currentMarketStatus, provider: 'TK', availability: 'UNAVAILABLE', status: 'SUCCEEDED' },
+      {
+        ...currentMarketStatus,
+        provider: 'TK',
+        availability: 'UNAVAILABLE',
+        status: 'SUCCEEDED',
+        lastSuccessAt: '2026-11-25T10:00:00Z',
+        observedAt: '2026-11-25T09:55:00Z',
+        publishedAt: '2026-11-25T10:00:00Z',
+      },
     ]);
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Current-market refresh is unavailable.');
+    expect(fixture.nativeElement.textContent).toContain('Cached market data is available');
+    expect(fixture.nativeElement.textContent).toContain('synchronization is unavailable');
     expect(fixture.nativeElement.textContent).not.toContain(
       'No current-market provider is configured.',
     );
@@ -130,7 +139,9 @@ describe('Frontend foundation', () => {
       faction: 'Alliance',
     });
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Current-market synchronization queued.');
+    expect(fixture.nativeElement.textContent).toContain(
+      'Current-market synchronization is in progress',
+    );
   });
 
   it('selects the persisted default character after the startup character list loads', async () => {
@@ -170,7 +181,7 @@ describe('Frontend foundation', () => {
     ]);
     coordinator.executions.set([{ ...queuedMarketRun, status: 'RUNNING', phase: 'FETCHING' }]);
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('synchronization running');
+    expect(fixture.nativeElement.textContent).toContain('synchronization is in progress');
 
     TestBed.inject(ApplicationContext).setMarket({
       region: 'EU',
@@ -181,7 +192,7 @@ describe('Frontend foundation', () => {
     expect(fixture.nativeElement.textContent).not.toContain('synchronization running');
     expect(fixture.nativeElement.textContent).not.toContain('US|Normal|Alliance');
     expect(fixture.nativeElement.textContent).toContain(
-      'Market status is unavailable for this context.',
+      'Market status is unavailable; cached data availability is unknown.',
     );
   });
 

@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, Subject } from 'rxjs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiService,
   SyncExecution,
@@ -101,6 +101,61 @@ describe('SettingsPage synchronization status', () => {
     fixture.detectChanges();
   });
 
+  afterEach(() => localStorage.clear());
+
+  it('defaults to Synchronization and refreshes status without starting a run', () => {
+    expect(fixture.componentInstance.view()).toBe('synchronization');
+    const refresh = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Refresh status'));
+    expect(refresh).toBeTruthy();
+    const statusCalls = api.syncStatus.mock.calls.length;
+    refresh?.click();
+    expect(api.syncStatus).toHaveBeenCalledTimes(statusCalls + 1);
+    expect(api.triggerSync).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes per-item history cache from its NOT_RUN workflow status', () => {
+    const coordinator = TestBed.inject(SynchronizationCoordinator);
+    coordinator.workflows.set([
+      {
+        ...readyWorkflow,
+        status: 'SUCCEEDED',
+        availability: 'NOT_CONFIGURED',
+        lastSuccessAt: '2026-12-05T05:38:19Z',
+        observedAt: '2026-12-05T05:05:00Z',
+        publishedAt: '2026-12-05T05:38:19Z',
+        nextEligibleAt: '2099-12-05T05:53:19Z',
+      },
+      {
+        ...readyWorkflow,
+        workflow: 'market-history',
+        status: 'NOT_RUN',
+        availability: 'NOT_CONFIGURED',
+        publishedAt: null,
+        lastSuccessAt: null,
+        observedAt: null,
+        nextEligibleAt: null,
+        activeExecutionId: null,
+      },
+    ]);
+    fixture.detectChanges();
+
+    const rows = fixture.nativeElement.querySelectorAll('tbody tr');
+    expect(rows[0].textContent).toContain('Available');
+    expect(rows[1].textContent).toContain('Per-item cache');
+
+    const historyButton = Array.from(
+      fixture.nativeElement.querySelectorAll('.row-select') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Historical market'));
+    historyButton?.click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain(
+      '“Not run” describes this synchronization workflow',
+    );
+    expect(fixture.nativeElement.textContent).toContain('Latest resultNot run');
+  });
+
   it('shows phase progress and an in-progress action state', () => {
     fixture.componentInstance.refresh();
     fixture.detectChanges();
@@ -160,13 +215,132 @@ describe('SettingsPage synchronization status', () => {
   it('shows bounded provider attempt history and retry timing', () => {
     api.syncExecutions.mockReturnValue(of([run]));
     fixture.componentInstance.refresh();
+    fixture.componentInstance.view.set('diagnostics');
     fixture.detectChanges();
     expect(api.syncAttempts).toHaveBeenCalledWith(20);
-    expect(fixture.nativeElement.textContent).toContain('Diagnostic ID: correlation-1');
-    expect(fixture.nativeElement.textContent).toContain('Provider attempt history');
-    expect(fixture.nativeElement.textContent).toContain('attempt 1');
+    expect(fixture.nativeElement.textContent).toContain('Diagnostic IDcorrelation-1');
+    expect(fixture.nativeElement.textContent).toContain('Provider attempts');
+    expect(fixture.nativeElement.textContent).toContain('Attempt 1');
     expect(fixture.nativeElement.textContent).toContain('Provider requested a later retry.');
     expect(fixture.nativeElement.textContent).toContain('Provider retry-after:');
+  });
+
+  it('filters diagnostic runs and identifies stale provider attempt status without changing it', () => {
+    const coordinator = TestBed.inject(SynchronizationCoordinator);
+    const stoppedRun: SyncExecution = {
+      ...run,
+      id: 'stopped-run',
+      workflow: 'catalog',
+      datasetKey: 'GLOBAL',
+      status: 'INTERRUPTED',
+      phase: 'COMPLETE',
+      completedAt: '2026-12-04T23:34:10Z',
+      failureCode: 'WORKER_ABANDONED',
+      failureReason: 'The worker stopped unexpectedly.',
+    };
+    const otherRun: SyncExecution = {
+      ...run,
+      id: 'other-run',
+      workflow: 'current-market',
+      status: 'SUCCEEDED',
+      phase: 'COMPLETE',
+      completedAt: '2026-12-05T05:38:19Z',
+      failureCode: null,
+      failureReason: null,
+    };
+    const staleAttempt: SyncProviderAttempt = {
+      ...providerAttempt,
+      id: 4,
+      executionId: stoppedRun.id,
+      workflow: 'catalog',
+      attemptNumber: 2,
+      status: 'RUNNING',
+      completedAt: null,
+      failureCode: null,
+      failureReason: null,
+    };
+    coordinator.executions.set([stoppedRun, otherRun]);
+    coordinator.attempts.set([staleAttempt]);
+    fixture.detectChanges();
+
+    const diagnostics = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.workspace-tabs button',
+      ) as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Diagnostics'));
+    diagnostics?.click();
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelectorAll(
+        'table[aria-label="Recent synchronization runs"] tbody tr',
+      ),
+    ).toHaveLength(2);
+    const workflowFilter = fixture.nativeElement.querySelector(
+      '[aria-label="Filter runs by workflow"]',
+    ) as HTMLSelectElement;
+    workflowFilter.value = 'catalog';
+    workflowFilter.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelectorAll(
+        'table[aria-label="Recent synchronization runs"] tbody tr',
+      ),
+    ).toHaveLength(1);
+    const resultFilter = fixture.nativeElement.querySelector(
+      '[aria-label="Filter runs by result"]',
+    ) as HTMLSelectElement;
+    resultFilter.value = 'Interrupted';
+    resultFilter.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    const runRow = fixture.nativeElement.querySelector(
+      'table[aria-label="Recent synchronization runs"] tbody tr',
+    ) as HTMLTableRowElement;
+    (runRow.querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const attemptWorkflowFilter = fixture.nativeElement.querySelector(
+      '[aria-label="Filter provider attempts by workflow"]',
+    ) as HTMLSelectElement;
+    attemptWorkflowFilter.value = 'catalog';
+    attemptWorkflowFilter.dispatchEvent(new Event('change'));
+    const attemptResultFilter = fixture.nativeElement.querySelector(
+      '[aria-label="Filter provider attempts by result"]',
+    ) as HTMLSelectElement;
+    attemptResultFilter.value = 'Stale attempt status';
+    attemptResultFilter.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Technical status: INTERRUPTED');
+    expect(fixture.nativeElement.textContent).toContain('The worker stopped unexpectedly.');
+
+    expect(fixture.nativeElement.textContent).toContain('Stale attempt status');
+    expect(fixture.nativeElement.textContent).toContain('its synchronization run has ended');
+    expect(fixture.nativeElement.textContent).toContain('Technical status: RUNNING');
+    expect(staleAttempt.status).toBe('RUNNING');
+  });
+
+  it('saves the existing default-character preference from Preferences', () => {
+    const context = TestBed.inject(ApplicationContext);
+    context.characters.set([{ id: 'character-1', name: 'Carth' }]);
+    const preferences = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.workspace-tabs button',
+      ) as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Preferences'));
+    preferences?.click();
+    fixture.detectChanges();
+
+    const select = fixture.nativeElement.querySelector(
+      'select[aria-label="Default character"]',
+    ) as HTMLSelectElement;
+    select.selectedIndex = 1;
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    expect(context.defaultCharacterId()).toBe('character-1');
+    expect(localStorage.getItem('profession-companion.default-character-id')).toBe('character-1');
+    expect(fixture.nativeElement.textContent).toContain('Default character preference saved.');
   });
 
   it('shares a slow status refresh instead of starting competing requests', () => {
@@ -223,6 +397,6 @@ describe('SettingsPage synchronization status', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).not.toContain('US|Normal|Alliance');
-    expect(fixture.nativeElement.textContent).toContain('EU|Normal|Alliance');
+    expect(fixture.nativeElement.textContent).toContain('EU · Normal · Alliance');
   });
 });
