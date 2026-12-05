@@ -24,6 +24,7 @@ public class MarketPublicationService
 
     private final MarketPublicationRepository repository;
     private final CatalogLookup catalog;
+    private final TkHistoryCleanup historyCleanup;
     private final long maximumStageRows;
 
     @Override
@@ -34,6 +35,7 @@ public class MarketPublicationService
     public MarketPublicationService(
             MarketPublicationRepository repository,
             CatalogLookup catalog,
+            TkHistoryCleanup historyCleanup,
             @Value("${app.synchronization.market.maximum-stage-rows:200000}")
                     long maximumStageRows) {
         if (maximumStageRows < 1) {
@@ -41,7 +43,13 @@ public class MarketPublicationService
         }
         this.repository = repository;
         this.catalog = catalog;
+        this.historyCleanup = historyCleanup;
         this.maximumStageRows = maximumStageRows;
+    }
+
+    @Override
+    public void cleanupTkHistory() {
+        historyCleanup.cleanup();
     }
 
     @Override

@@ -65,4 +65,6 @@ public interface MarketPublicationRepository {
     int publishHistory(MarketHistoryPublication.Batch batch, List<ResolvedObservation> observations);
 
     int cleanupTkHistory(Instant retainFrom, int limit);
+
+    void enforceTkHistoryBudget();
 }

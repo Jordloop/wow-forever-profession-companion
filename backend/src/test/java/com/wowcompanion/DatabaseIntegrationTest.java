@@ -346,6 +346,96 @@ class DatabaseIntegrationTest {
     }
 
     @Test
+    void tkHistoryBudgetEvictsLeastRecentlyAccessedItemAndInvalidatesItsCache() {
+        MarketScope market = new MarketScope("US", "Normal", "Alliance");
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        long[] canonicalIds = {991234574L, 991234575L, 991234576L};
+        long[] internalIds = new long[canonicalIds.length];
+        try {
+            for (int i = 0; i < canonicalIds.length; i++) {
+                internalIds[i] = jdbcTemplate.queryForObject("""
+                        INSERT INTO catalog_item (canonical_id, name, verification_status, source_provider)
+                        VALUES (?, 'LRU Test Ore', 'UNVERIFIED', 'FOREVERDB') RETURNING id
+                        """, Long.class, canonicalIds[i]);
+            }
+            for (int i = 0; i < 2; i++) {
+                var point = new NormalizedBatch.HistoricalObservation(canonicalIds[i],
+                        now.minusSeconds(3600), 10L, null, 12L, null, 2L, 3L,
+                        true, "TK_UNIT_WEIGHTED_MEDIAN", "test");
+                historyPublisher.publish(market, canonicalIds[i], 1000 + i,
+                        now.minusSeconds(120 - i * 60L), List.of(point));
+            }
+            historyCache.recordAccess(market.key(), canonicalIds[0], now);
+            long budget = jdbcTemplate.queryForObject(
+                    "SELECT logical_bytes FROM tk_history_budget WHERE singleton_id = 1", Long.class);
+            var limited = new JdbcMarketPublicationRepository(jdbcTemplate, budget);
+            var point = new MarketPublicationRepository.ResolvedObservation(internalIds[2],
+                    now.minusSeconds(3600), 10L, null, 12L, null, 2L, 3L,
+                    true, "TK_UNIT_WEIGHTED_MEDIAN", "test");
+            var batch = new MarketHistoryPublication.Batch(market, "TK", now,
+                    List.of(), now.minusSeconds(7 * 86400L));
+            new TransactionTemplate(transactionManager)
+                    .executeWithoutResult(status -> limited.publishHistory(batch, List.of(point)));
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'TK'",
+                    Long.class, internalIds[0]));
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'TK'",
+                    Long.class, internalIds[1]));
+            assertFalse(historyCache.fresh(market.key(), canonicalIds[1], 1001,
+                    now.minusSeconds(3600), now));
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'TK'",
+                    Long.class, internalIds[2]));
+        } finally {
+            for (long internalId : internalIds) {
+                if (internalId != 0) {
+                    jdbcTemplate.update("DELETE FROM tk_history_cache WHERE item_id = ?", internalId);
+                    jdbcTemplate.update("DELETE FROM market_history WHERE item_id = ?", internalId);
+                    jdbcTemplate.update("DELETE FROM catalog_item WHERE id = ?", internalId);
+                }
+            }
+        }
+    }
+
+    @Test
+    void logRetentionRemovesOldTerminalRecordsButPreservesActiveAndRecentRecords() {
+        Instant now = Instant.now();
+        Instant old = now.minusSeconds(31L * 86400);
+        UUID active = UUID.randomUUID();
+        UUID recent = UUID.randomUUID();
+        String activeKey = "retention-active-" + active;
+        String recentKey = "retention-recent-" + recent;
+        try {
+            createRunningExecution(active, SyncWorkflow.CATALOG, activeKey, old);
+            createRunningExecution(recent, SyncWorkflow.CATALOG, recentKey, now);
+            jdbcTemplate.update("""
+                    UPDATE sync_execution SET status = 'SUCCEEDED', completed_at = ? WHERE id = ?
+                    """, java.sql.Timestamp.from(now), recent);
+            long activeAttempt = jdbcTemplate.queryForObject("""
+                    INSERT INTO sync_attempt (workflow, started_at, completed_at, status, execution_id)
+                    VALUES ('catalog', ?, ?, 'SUCCEEDED', ?) RETURNING id
+                    """, Long.class, java.sql.Timestamp.from(old), java.sql.Timestamp.from(old), active);
+            long orphanAttempt = jdbcTemplate.queryForObject("""
+                    INSERT INTO sync_attempt (workflow, started_at, completed_at, status)
+                    VALUES ('catalog', ?, ?, 'FAILED') RETURNING id
+                    """, Long.class, java.sql.Timestamp.from(old), java.sql.Timestamp.from(old));
+            new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                    syncRepository.deleteExpiredLogs(now.minusSeconds(30L * 86400)));
+            assertTrue(syncRepository.execution(active).isPresent());
+            assertTrue(syncRepository.execution(recent).isPresent());
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM sync_attempt WHERE id = ?", Long.class, activeAttempt));
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM sync_attempt WHERE id = ?", Long.class, orphanAttempt));
+        } finally {
+            jdbcTemplate.update("DELETE FROM sync_attempt WHERE execution_id IN (?, ?)", active, recent);
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id IN (?, ?)", active, recent);
+            jdbcTemplate.update("DELETE FROM sync_workflow WHERE dataset_key IN (?, ?)", activeKey, recentKey);
+        }
+    }
+
+    @Test
     @Order(2)
     void appliesInitialMigration() {
         assertEquals(1L, jdbcTemplate.queryForObject(
@@ -1415,6 +1505,14 @@ class DatabaseIntegrationTest {
         try {
             createRunningExecution(initial, market.key(), Instant.now());
             jdbcTemplate.update("UPDATE sync_execution SET provider = 'TK' WHERE id = ?", initial);
+            jdbcTemplate.update("""
+                    INSERT INTO tk_identity_coverage (execution_id, total_items, resolved_items)
+                    VALUES (?, 2, 1)
+                    """, initial);
+            jdbcTemplate.update("""
+                    INSERT INTO tk_identity_diagnostic (execution_id, provider_item_id, status)
+                    VALUES (?, 11, 'UNMATCHED')
+                    """, initial);
             marketPublication.stageAggregates(initial, market, observed, List.of(
                     new MarketCurrentPublicationPort.ItemAggregate(first, 10L, null, 12L, null,
                             2L, 3L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK")));
@@ -1433,6 +1531,24 @@ class DatabaseIntegrationTest {
             assertTrue(coverage.contains("\"mappingComplete\":false"));
             assertTrue(coverage.contains("\"unresolvedItems\":1"));
             UUID oldPublication = marketPublication.currentPublication(market).orElseThrow().publicationId();
+            Instant expired = Instant.now().minusSeconds(31L * 86400);
+            jdbcTemplate.update("UPDATE sync_execution SET completed_at = ? WHERE id = ?",
+                    java.sql.Timestamp.from(expired), initial);
+            long expiredAttempt = jdbcTemplate.queryForObject("""
+                    INSERT INTO sync_attempt (workflow, started_at, completed_at, status, execution_id)
+                    VALUES ('current-market', ?, ?, 'SUCCEEDED', ?)
+                    RETURNING id
+                    """, Long.class, java.sql.Timestamp.from(expired), java.sql.Timestamp.from(expired), initial);
+            new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                    syncRepository.deleteExpiredLogs(Instant.now().minusSeconds(30L * 86400)));
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM sync_execution WHERE id = ?", Long.class, initial));
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM sync_attempt WHERE id = ?", Long.class, expiredAttempt));
+            assertEquals(1, identityDiagnostics.coverage(initial).unresolvedItems());
+            assertEquals(11, identityDiagnostics.forExecution(initial, 10, 0).get(0).providerItemId());
+            assertTrue(marketPublication.currentTkIdentityAvailable(first, market));
+            assertEquals(oldPublication, marketPublication.currentPublication(market).orElseThrow().publicationId());
 
             createRunningExecution(mapped, market.key(), Instant.now());
             jdbcTemplate.update("UPDATE sync_execution SET provider = 'TK' WHERE id = ?", mapped);

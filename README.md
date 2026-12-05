@@ -140,16 +140,24 @@ are seeded. Provider integrations are not configured, so missing market and
 profession data remain empty or unavailable. Synthetic fixtures are kept in
 backend test resources and are not installed during production startup.
 
-The TK market adapter is disabled by default. Its use requires confirmed
-provider-data permissions, explicit item identity mappings and authorization
-for provider requests. Enabling `app.providers.tk.enabled` also permits
-on-demand history requests when an item is selected; automatic synchronization
-remains separately disabled. It publishes only complete market snapshots;
-individual auction records and maximum asking prices are not supplied. Historical
-observations are retained for seven days with a default 512 MiB logical budget,
-configurable via `app.providers.tk.history-budget-bytes`. The budget does not cap PostgreSQL's
-physical disk use. Cleanup runs while the backend is running; expired data
-cannot be removed while the computer is off.
+The TK market adapter is disabled by default. Its use requires attention to
+applicable provider terms, verified item identity mappings and authorization
+for provider requests. On-demand history additionally requires
+`app.providers.tk.history-enabled`; enabling current-market requests alone
+does not enable history requests. Automatic synchronization remains separately
+disabled. It publishes only after complete market retrieval; mapping coverage
+may be incomplete and is reported separately. Individual auction records and
+maximum asking prices are not supplied. Historical
+observations are retained for up to 168 hours with a default 512 MiB logical
+budget, configurable via `app.providers.tk.history-budget-bytes`; least-recently
+accessed item histories are evicted when needed. The budget does not cap PostgreSQL's
+physical disk use. Cleanup runs at startup, hourly, and after successful
+synchronization; expired data cannot be removed while the computer is off.
+For a specifically authorized acceptance run, `app.providers.tk.acceptance-samples`
+logs source totals and up to three mapped numeric samples; it is disabled by
+default and does not retain response bodies.
+`app.providers.tk.single-request` can restrict an enabled adapter to one
+overview attempt per process; it defaults to false and resets on restart.
 
 Check service health with `docker compose ps` and follow structured application
 logs with `docker compose logs -f app`. The database data is stored in the

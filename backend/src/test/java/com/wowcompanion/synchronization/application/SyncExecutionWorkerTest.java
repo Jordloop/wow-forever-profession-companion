@@ -45,6 +45,30 @@ class SyncExecutionWorkerTest {
     private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
 
     @Test
+    void runsMaintenanceAfterSuccessfulPublication() {
+        SyncRepository repository = mock(SyncRepository.class);
+        SyncPublicationCoordinator publication = mock(SyncPublicationCoordinator.class);
+        SyncMaintenance maintenance = mock(SyncMaintenance.class);
+        UUID id = UUID.randomUUID();
+        when(repository.markRunning(id, NOW)).thenReturn(true);
+        when(repository.execution(id)).thenReturn(Optional.of(
+                execution(id, SyncWorkflow.CATALOG, "GLOBAL", NOW.plusSeconds(3600))));
+        when(repository.nextAttemptNumber(id)).thenReturn(1);
+        var provider = new DeterministicSyncProvider(
+                SyncWorkflow.CATALOG, SyncExecutionWorkerTest::catalogBatch);
+        var worker = new SyncExecutionWorker(repository, new SyncProviderRegistry(List.of(provider)),
+                new NormalizedBatchValidator(100000, 33554432), publication,
+                new SyncRetryPolicy(4, 24, 1_000, 60_000),
+                mock(MarketCurrentPublicationPort.class), mock(ProfessionReferencePublication.class),
+                CLOCK, mock(SyncMetrics.class), maintenance, 15);
+
+        worker.execute(id);
+
+        verify(publication).publishCatalog(eq(id), any(), any(), any());
+        verify(maintenance).afterSuccess();
+    }
+
+    @Test
     void persistsProviderRetryWaitNoEarlierThanRetryAfter() {
         Instant retryAfter = NOW.plusSeconds(300);
         SyncRepository repository = mock(SyncRepository.class);
@@ -289,6 +313,7 @@ class SyncExecutionWorkerTest {
                 reference,
                 CLOCK,
                 mock(SyncMetrics.class),
+                mock(SyncMaintenance.class),
                 15);
     }
 

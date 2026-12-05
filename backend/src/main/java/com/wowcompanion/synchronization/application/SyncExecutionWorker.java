@@ -47,6 +47,7 @@ public class SyncExecutionWorker {
     private final Clock clock;
     private final Duration marketInterval;
     private final SyncMetrics metrics;
+    private final SyncMaintenance maintenance;
 
     public SyncExecutionWorker(
             SyncRepository repository,
@@ -58,6 +59,7 @@ public class SyncExecutionWorker {
             ProfessionReferencePublication referencePublication,
             Clock clock,
             SyncMetrics metrics,
+            SyncMaintenance maintenance,
             @Value("${app.synchronization.market-publication-interval-minutes:15}")
                     long marketIntervalMinutes) {
         if (marketIntervalMinutes < 1) {
@@ -72,6 +74,7 @@ public class SyncExecutionWorker {
         this.referencePublication = referencePublication;
         this.clock = clock;
         this.metrics = metrics;
+        this.maintenance = maintenance;
         this.marketInterval = Duration.ofMinutes(marketIntervalMinutes);
     }
 
@@ -172,6 +175,7 @@ public class SyncExecutionWorker {
                         "Synchronization execution {} ({}) completed without publication because content was unchanged.",
                         executionId,
                         execution.correlationId());
+                maintenance.afterSuccess();
                 return;
             }
 
@@ -182,6 +186,7 @@ public class SyncExecutionWorker {
                     execution.correlationId(),
                     execution.workflow().key(),
                     published);
+            maintenance.afterSuccess();
         } catch (SyncProviderException exception) {
             finishAttemptFailure(
                     execution,

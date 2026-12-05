@@ -36,10 +36,11 @@ public class TkHistoryLoader implements MarketHistoryLoader {
 
     public TkHistoryLoader(
             @Value("${app.providers.tk.enabled:false}") boolean enabled,
+            @Value("${app.providers.tk.history-enabled:false}") boolean historyEnabled,
             CatalogLookup catalog, MarketCurrentPublicationPort currentMarket,
             TkApiClient client, TkHistoryNormalizer normalizer,
             TkHistoryCache cache, TkHistoryPublisher publisher, Clock clock) {
-        this.enabled = enabled;
+        this.enabled = enabled && historyEnabled;
         this.catalog = catalog;
         this.currentMarket = currentMarket;
         this.client = client;
@@ -51,6 +52,7 @@ public class TkHistoryLoader implements MarketHistoryLoader {
 
     @Override
     public void ensureHistory(long canonicalItemId, MarketScope market) {
+        cache.recordAccess(market.key(), canonicalItemId, clock.instant());
         if (!enabled) {
             return;
         }

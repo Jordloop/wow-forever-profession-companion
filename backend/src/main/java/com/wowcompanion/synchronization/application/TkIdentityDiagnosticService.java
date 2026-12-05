@@ -29,7 +29,7 @@ public class TkIdentityDiagnosticService {
             throw new InvalidRequestException("TK_IDENTITY_PAGE_INVALID",
                     "The identity diagnostic page is outside the allowed range.");
         }
-        if (executions.execution(id).isEmpty()) {
+        if (executions.execution(id).isEmpty() && diagnostics.coverage(id).isEmpty()) {
             throw new ResourceNotFoundException(
                     "SYNC_EXECUTION_NOT_FOUND", "Synchronization run was not found.");
         }

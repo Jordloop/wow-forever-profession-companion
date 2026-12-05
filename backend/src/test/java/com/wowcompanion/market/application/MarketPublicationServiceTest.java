@@ -22,7 +22,7 @@ class MarketPublicationServiceTest {
     void rejectsInconsistentOrUnstagedMappingCoverage() {
         MarketPublicationRepository repository = mock(MarketPublicationRepository.class);
         MarketPublicationService service = new MarketPublicationService(
-                repository, mock(CatalogLookup.class), 10);
+                repository, mock(CatalogLookup.class), mock(TkHistoryCleanup.class), 10);
         UUID execution = UUID.randomUUID();
         MarketScope market = new MarketScope("US", "Normal", "Alliance");
         Instant observed = Instant.parse("2026-01-01T00:00:00Z");
@@ -45,7 +45,8 @@ class MarketPublicationServiceTest {
         UUID executionId = UUID.randomUUID();
         MarketScope market = new MarketScope("US", "Normal", "Alliance");
         when(repository.stagedRowCount(executionId)).thenReturn(1L);
-        MarketPublicationService service = new MarketPublicationService(repository, catalog, 1);
+        MarketPublicationService service = new MarketPublicationService(
+                repository, catalog, mock(TkHistoryCleanup.class), 1);
 
         MarketPublicationValidationException exception = assertThrows(
                 MarketPublicationValidationException.class,

@@ -50,7 +50,16 @@ class TkHistoryLoaderTest {
     @Test
     void disabledProviderDoesNotAccessCacheOrNetwork() {
         loader(false).ensureHistory(101, MARKET);
-        verifyNoInteractions(catalog, currentMarket, cache, client, normalizer, publisher);
+        verify(cache).recordAccess(MARKET.key(), 101, NOW);
+        verifyNoInteractions(catalog, currentMarket, client, normalizer, publisher);
+    }
+
+    @Test
+    void currentMarketEnablementDoesNotEnableHistoryRequests() {
+        new TkHistoryLoader(true, false, catalog, currentMarket, client, normalizer,
+                cache, publisher, clock).ensureHistory(101, MARKET);
+        verify(cache).recordAccess(MARKET.key(), 101, NOW);
+        verifyNoInteractions(catalog, currentMarket, client, normalizer, publisher);
     }
 
     @Test
@@ -58,7 +67,8 @@ class TkHistoryLoaderTest {
         TkHistoryLoader loader = loader(true);
         when(currentMarket.currentTkIdentityAvailable(101, MARKET)).thenReturn(false);
         assertThrows(InvalidRequestException.class, () -> loader.ensureHistory(101, MARKET));
-        verifyNoInteractions(catalog, client, cache);
+        verify(cache).recordAccess(MARKET.key(), 101, NOW);
+        verifyNoInteractions(catalog, client);
     }
 
     @Test
@@ -127,6 +137,7 @@ class TkHistoryLoaderTest {
 
     private TkHistoryLoader loader(boolean enabled) {
         when(currentMarket.currentTkIdentityAvailable(anyLong(), eq(MARKET))).thenReturn(true);
-        return new TkHistoryLoader(enabled, catalog, currentMarket, client, normalizer, cache, publisher, clock);
+        return new TkHistoryLoader(enabled, enabled, catalog, currentMarket, client, normalizer,
+                cache, publisher, clock);
     }
 }

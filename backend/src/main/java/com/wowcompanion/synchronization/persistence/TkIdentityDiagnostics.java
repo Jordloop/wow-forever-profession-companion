@@ -53,9 +53,17 @@ public class TkIdentityDiagnostics {
     public Optional<Coverage> coverage(UUID executionId) {
         return jdbc.query("""
                 SELECT total_items, resolved_items FROM tk_identity_coverage WHERE execution_id = ?
+                UNION ALL
+                SELECT publication.source_item_count, publication.mapped_item_count
+                FROM market_current_publication current
+                JOIN market_publication publication ON publication.id = current.publication_id
+                WHERE publication.execution_id = ? AND publication.source_provider = 'TK'
+                  AND publication.source_item_count IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM tk_identity_coverage WHERE execution_id = ?)
                 """, (rs, row) -> new Coverage(rs.getLong("total_items"),
                         rs.getLong("resolved_items"),
-                        rs.getLong("total_items") - rs.getLong("resolved_items")), executionId)
+                        rs.getLong("total_items") - rs.getLong("resolved_items")),
+                executionId, executionId, executionId)
                 .stream().findFirst();
     }
 
@@ -65,6 +73,15 @@ public class TkIdentityDiagnostics {
                        candidate_canonical_item_id, candidate_name, status
                 FROM tk_identity_diagnostic
                 WHERE execution_id = ?
+                UNION ALL
+                SELECT diagnostic.provider_item_id, diagnostic.provider_name,
+                       diagnostic.canonical_item_id, diagnostic.catalog_name,
+                       diagnostic.candidate_canonical_item_id, diagnostic.candidate_name, diagnostic.status
+                FROM market_current_publication current
+                JOIN market_publication publication ON publication.id = current.publication_id
+                JOIN market_identity_diagnostic diagnostic ON diagnostic.publication_id = publication.id
+                WHERE publication.execution_id = ?
+                  AND NOT EXISTS (SELECT 1 FROM tk_identity_coverage WHERE execution_id = ?)
                 ORDER BY provider_item_id
                 LIMIT ? OFFSET ?
                 """, (rs, row) -> new TkIdentityResolver.Entry(
@@ -73,7 +90,7 @@ public class TkIdentityDiagnostics {
                         rs.getObject("candidate_canonical_item_id", Long.class),
                         rs.getString("candidate_name"),
                         TkIdentityResolver.Status.valueOf(rs.getString("status"))),
-                executionId, limit, offset);
+                executionId, executionId, executionId, limit, offset);
     }
 
     public boolean contains(UUID executionId, long providerItemId) {
@@ -81,7 +98,12 @@ public class TkIdentityDiagnostics {
                 SELECT EXISTS (
                     SELECT 1 FROM tk_identity_diagnostic
                     WHERE execution_id = ? AND provider_item_id = ?
+                    UNION ALL
+                    SELECT 1 FROM market_current_publication current
+                    JOIN market_publication publication ON publication.id = current.publication_id
+                    JOIN market_identity_diagnostic diagnostic ON diagnostic.publication_id = publication.id
+                    WHERE publication.execution_id = ? AND diagnostic.provider_item_id = ?
                 )
-                """, Boolean.class, executionId, providerItemId));
+                """, Boolean.class, executionId, providerItemId, executionId, providerItemId));
     }
 }

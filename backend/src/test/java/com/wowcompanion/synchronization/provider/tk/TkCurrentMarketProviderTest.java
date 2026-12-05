@@ -37,7 +37,7 @@ class TkCurrentMarketProviderTest {
     private final CatalogLookup catalog = mock(CatalogLookup.class);
     private final TkIdentityDiagnostics diagnostics = mock(TkIdentityDiagnostics.class);
     private final TkCurrentMarketProvider provider = new TkCurrentMarketProvider(
-            true, client, new TkCurrentMarketNormalizer(new TkIdentityResolver(catalog)), diagnostics);
+            true, false, client, new TkCurrentMarketNormalizer(new TkIdentityResolver(catalog), false), diagnostics);
     private final UUID executionId = UUID.randomUUID();
     private final SyncRequest request =
             new SyncRequest("US|Normal|Alliance", "US|Normal|Alliance",
@@ -76,6 +76,22 @@ class TkCurrentMarketProviderTest {
         var other = new SyncRequest("EU|Normal|Alliance", null, executionId.toString(), "c");
         assertThrows(SyncProviderException.class, () -> provider.fetch(other, (a, b, c) -> {}));
         verify(client, never()).overview();
+    }
+
+    @Test
+    void singleRequestModeCannotIssueAnotherRequestAfterFailure() {
+        when(client.overview()).thenThrow(new SyncProviderException(
+                com.wowcompanion.synchronization.domain.FailureClassification.TRANSIENT,
+                "TK_TRANSPORT_FAILED", null));
+        var single = new TkCurrentMarketProvider(
+                true, true, client, new TkCurrentMarketNormalizer(new TkIdentityResolver(catalog), false),
+                diagnostics);
+        assertThrows(SyncProviderException.class, () -> single.fetch(request, (a, b, c) -> {}));
+        var spent = assertThrows(SyncProviderException.class, () -> single.fetch(request, (a, b, c) -> {}));
+        assertEquals("TK_REQUEST_AUTHORIZATION_SPENT", spent.code());
+        assertEquals(com.wowcompanion.synchronization.domain.ProviderAvailability.NOT_CONFIGURED,
+                single.availability());
+        verify(client).overview();
     }
 
     private void response() {

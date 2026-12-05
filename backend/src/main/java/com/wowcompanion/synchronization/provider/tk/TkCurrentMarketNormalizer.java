@@ -16,6 +16,9 @@ import com.wowcompanion.synchronization.domain.FailureClassification;
 import com.wowcompanion.synchronization.domain.MarketIdentity;
 import com.wowcompanion.synchronization.domain.NormalizedBatch;
 import com.wowcompanion.synchronization.domain.SyncProviderException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
@@ -23,10 +26,14 @@ import tools.jackson.databind.JsonNode;
 public final class TkCurrentMarketNormalizer {
     private static final String PROVENANCE = "Auction House TK";
     private static final MarketIdentity MARKET = new MarketIdentity("US", "Normal", "Alliance");
+    private static final Logger LOGGER = LoggerFactory.getLogger(TkCurrentMarketNormalizer.class);
     private final TkIdentityResolver identities;
+    private final boolean acceptanceSamples;
 
-    public TkCurrentMarketNormalizer(TkIdentityResolver identities) {
+    public TkCurrentMarketNormalizer(TkIdentityResolver identities,
+            @Value("${app.providers.tk.acceptance-samples:false}") boolean acceptanceSamples) {
         this.identities = identities;
+        this.acceptanceSamples = acceptanceSamples;
     }
 
     public Result normalize(JsonNode response, Instant retrievedAt) {
@@ -104,6 +111,10 @@ public final class TkCurrentMarketNormalizer {
                 || totalListings != requiredNumber(house.get("listings"))) {
             throw invalid();
         }
+        if (acceptanceSamples) {
+            LOGGER.info("TK source overview observedAt={} items={} listings={} units={}",
+                    observedAt, rows.size(), totalListings, totalSupply);
+        }
         TkIdentityResolver.Resolution resolution;
         try {
             resolution = identities.resolve(providerItems);
@@ -123,6 +134,11 @@ public final class TkCurrentMarketNormalizer {
             if (identity.status() == TkIdentityResolver.Status.AUTO_MATCH) {
                 automaticMappings.add(new NormalizedBatch.ProviderIdentity(
                         identity.providerItemId(), identity.canonicalItemId()));
+            }
+            if (acceptanceSamples && aggregates.size() < 3) {
+                LOGGER.info("TK source sample providerItemId={} canonicalItemId={} ask={} median={} listings={} units={}",
+                        identity.providerItemId(), identity.canonicalItemId(), values.ask(), values.median(),
+                        values.listings(), values.supply());
             }
             aggregates.add(new NormalizedBatch.MarketAggregate(
                     identity.canonicalItemId(),

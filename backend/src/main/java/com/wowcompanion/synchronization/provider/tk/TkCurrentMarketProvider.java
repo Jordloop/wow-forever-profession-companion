@@ -1,6 +1,7 @@
 package com.wowcompanion.synchronization.provider.tk;
 
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.wowcompanion.synchronization.domain.FailureClassification;
 import com.wowcompanion.synchronization.domain.NormalizedBatch;
@@ -15,16 +16,20 @@ import org.springframework.stereotype.Component;
 @Component
 public final class TkCurrentMarketProvider implements SyncProvider {
     private final boolean enabled;
+    private final boolean singleRequest;
+    private final AtomicBoolean requestAttempted = new AtomicBoolean();
     private final TkApiClient client;
     private final TkCurrentMarketNormalizer normalizer;
     private final TkIdentityDiagnostics diagnostics;
 
     public TkCurrentMarketProvider(
             @Value("${app.providers.tk.enabled:false}") boolean enabled,
+            @Value("${app.providers.tk.single-request:false}") boolean singleRequest,
             TkApiClient client,
             TkCurrentMarketNormalizer normalizer,
             TkIdentityDiagnostics diagnostics) {
         this.enabled = enabled;
+        this.singleRequest = singleRequest;
         this.client = client;
         this.normalizer = normalizer;
         this.diagnostics = diagnostics;
@@ -42,7 +47,8 @@ public final class TkCurrentMarketProvider implements SyncProvider {
 
     @Override
     public ProviderAvailability availability() {
-        return enabled ? ProviderAvailability.READY : ProviderAvailability.NOT_CONFIGURED;
+        return enabled && (!singleRequest || !requestAttempted.get())
+                ? ProviderAvailability.READY : ProviderAvailability.NOT_CONFIGURED;
     }
 
     @Override
@@ -52,6 +58,9 @@ public final class TkCurrentMarketProvider implements SyncProvider {
         }
         if (!"US|Normal|Alliance".equals(request.datasetKey())) {
             throw failure("TK_MARKET_SCOPE_UNSUPPORTED", FailureClassification.INVALID_DATA);
+        }
+        if (singleRequest && !requestAttempted.compareAndSet(false, true)) {
+            throw failure("TK_REQUEST_AUTHORIZATION_SPENT", FailureClassification.UNAVAILABLE);
         }
         TkApiClient.Response response = client.overview();
         TkCurrentMarketNormalizer.Result result =

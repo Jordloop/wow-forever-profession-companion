@@ -213,5 +213,7 @@ public interface SyncRepository {
 
     List<UUID> retentionCandidates(Instant now, int limit);
 
+    void deleteExpiredLogs(Instant cutoff);
+
     Optional<String> successfulFingerprint(SyncWorkflow workflow, String datasetKey);
 }

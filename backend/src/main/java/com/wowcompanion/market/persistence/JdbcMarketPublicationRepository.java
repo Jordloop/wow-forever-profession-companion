@@ -143,15 +143,27 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
                 (id, execution_id, market_key, observed_at, retrieved_at,
                  published_at, content_fingerprint, source_cached, provenance,
                  coverage_complete, listing_records_supported, listing_count,
-                 total_supply, supply_complete, source_fingerprint, source_item_count, mapped_item_count)
-            VALUES (?, ?, ?, ?, ?, clock_timestamp(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 total_supply, supply_complete, source_fingerprint, source_item_count, mapped_item_count,
+                 source_provider)
+            VALUES (?, ?, ?, ?, ?, clock_timestamp(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING published_at
             """, (rs, rowNum) -> rs.getTimestamp(1).toInstant(),
                 publicationId, batch.executionId(), marketKey, timestamp(batch.sourceObservedAt()),
                 timestamp(batch.retrievedAt()), batch.contentFingerprint(), batch.cached(),
                 batch.provenance(), batch.coverageComplete(), batch.listingRecordsSupported(),
                 totals.listingCount(), totals.totalSupply(), totals.supplyComplete(),
-                batch.sourceFingerprint(), batch.sourceItemCount(), batch.mappedItemCount());
+                batch.sourceFingerprint(), batch.sourceItemCount(), batch.mappedItemCount(), batch.provider());
+
+        if ("TK".equals(batch.provider())) {
+            jdbc.update("""
+                INSERT INTO market_identity_diagnostic
+                    (publication_id, provider_item_id, provider_name, canonical_item_id, catalog_name,
+                     candidate_canonical_item_id, candidate_name, status)
+                SELECT ?, provider_item_id, provider_name, canonical_item_id, catalog_name,
+                       candidate_canonical_item_id, candidate_name, status
+                FROM tk_identity_diagnostic WHERE execution_id = ?
+                """, publicationId, batch.executionId());
+        }
 
         jdbc.update("""
             INSERT INTO market_listing
@@ -212,10 +224,9 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
             SELECT EXISTS (
               SELECT 1 FROM market_current_publication current
               JOIN market_publication publication ON publication.id = current.publication_id
-              JOIN sync_execution execution ON execution.id = publication.execution_id
               JOIN market_snapshot snapshot ON snapshot.publication_id = publication.id
               JOIN catalog_item item ON item.id = snapshot.item_id
-              WHERE current.market_key = ? AND execution.provider = 'TK'
+              WHERE current.market_key = ? AND publication.source_provider = 'TK'
                 AND item.canonical_id = ?
             )
             """, Boolean.class, market.key(), canonicalItemId));
@@ -299,13 +310,8 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
         });
         if (tk) {
             cleanupTkHistory(batch.retainFrom(), 5000);
-            Long logicalBytes = jdbc.queryForObject("""
-                    SELECT logical_bytes FROM tk_history_budget WHERE singleton_id = 1
-                    """, Long.class);
-            if (logicalBytes == null || logicalBytes > tkHistoryBudgetBytes) {
-                throw new InvalidRequestException("TK_HISTORY_CACHE_FULL",
-                        "The TK history cache has reached its logical size limit.");
-            }
+            evictTkHistory(batch.market(), observations.stream()
+                    .map(ResolvedObservation::itemId).distinct().toList());
         } else {
             jdbc.update("""
                 DELETE FROM market_history
@@ -343,6 +349,65 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
     private void lockTkHistory() {
         jdbc.execute("SELECT pg_advisory_xact_lock(hashtext('tk-history-budget'))");
     }
+
+    @Override
+    public void enforceTkHistoryBudget() {
+        lockTkHistory();
+        evictTkHistory(null, List.of());
+    }
+
+    private void evictTkHistory(MarketScope protectedMarket, List<Long> protectedItems) {
+        while (true) {
+            Long logicalBytes = jdbc.queryForObject(
+                    "SELECT logical_bytes FROM tk_history_budget WHERE singleton_id = 1", Long.class);
+            if (logicalBytes == null) {
+                throw new IllegalStateException("TK history budget is unavailable.");
+            }
+            if (logicalBytes <= tkHistoryBudgetBytes) {
+                return;
+            }
+            String protection = protectedItems.isEmpty() ? "" : """
+                    AND NOT (history.region = ? AND history.ruleset = ? AND history.faction = ?
+                        AND history.item_id IN (%s))
+                    """.formatted(String.join(",", java.util.Collections.nCopies(protectedItems.size(), "?")));
+            List<Object> args = new java.util.ArrayList<>();
+            if (!protectedItems.isEmpty()) {
+                args.add(protectedMarket.region());
+                args.add(protectedMarket.ruleset());
+                args.add(protectedMarket.faction());
+                args.addAll(protectedItems);
+            }
+            List<HistoryGroup> candidates = jdbc.query("""
+                    SELECT history.item_id, history.region, history.ruleset, history.faction
+                    FROM market_history history
+                    LEFT JOIN tk_history_cache cache ON cache.item_id = history.item_id
+                        AND cache.market_key = history.region || '|' || history.ruleset || '|' || history.faction
+                    WHERE history.source_provider = 'TK'
+                    """ + protection + """
+                    GROUP BY history.item_id, history.region, history.ruleset, history.faction,
+                             cache.last_accessed_at
+                    ORDER BY COALESCE(cache.last_accessed_at, MIN(history.retrieved_at),
+                                      MIN(history.observed_at)),
+                             history.item_id, history.region, history.ruleset, history.faction
+                    LIMIT 1
+                    """, (rs, row) -> new HistoryGroup(rs.getLong("item_id"),
+                    rs.getString("region"), rs.getString("ruleset"), rs.getString("faction")),
+                    args.toArray());
+            if (candidates.isEmpty()) {
+                throw new InvalidRequestException("TK_HISTORY_CACHE_FULL",
+                        "The requested TK history exceeds its logical size limit.");
+            }
+            HistoryGroup candidate = candidates.get(0);
+            jdbc.update("""
+                    DELETE FROM market_history WHERE source_provider = 'TK'
+                      AND item_id = ? AND region = ? AND ruleset = ? AND faction = ?
+                    """, candidate.itemId(), candidate.region(), candidate.ruleset(), candidate.faction());
+            jdbc.update("DELETE FROM tk_history_cache WHERE item_id = ? AND market_key = ?",
+                    candidate.itemId(), candidate.region() + "|" + candidate.ruleset() + "|" + candidate.faction());
+        }
+    }
+
+    private record HistoryGroup(long itemId, String region, String ruleset, String faction) {}
 
     private Optional<MarketCurrentPublicationPort.CurrentPublicationMetadata> currentPublicationForUpdate(
             MarketScope market) {

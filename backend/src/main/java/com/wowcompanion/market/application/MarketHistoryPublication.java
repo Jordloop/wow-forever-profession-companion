@@ -29,4 +29,6 @@ public interface MarketHistoryPublication {
     }
 
     int publish(Batch batch);
+
+    void cleanupTkHistory();
 }

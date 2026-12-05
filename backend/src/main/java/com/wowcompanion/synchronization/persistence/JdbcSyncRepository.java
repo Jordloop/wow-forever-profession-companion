@@ -788,6 +788,24 @@ public class JdbcSyncRepository implements SyncRepository {
     }
 
     @Override
+    public void deleteExpiredLogs(Instant cutoff) {
+        jdbc.update("""
+                DELETE FROM sync_attempt attempt
+                WHERE COALESCE(attempt.completed_at, attempt.started_at) < ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM sync_execution execution
+                      WHERE execution.id = attempt.execution_id
+                        AND execution.status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT')
+                  )
+                """, timestamp(cutoff));
+        jdbc.update("""
+                DELETE FROM sync_execution
+                WHERE status NOT IN ('QUEUED', 'RUNNING', 'RETRY_WAIT')
+                  AND COALESCE(completed_at, queued_at) < ?
+                """, timestamp(cutoff));
+    }
+
+    @Override
     public Optional<String> successfulFingerprint(SyncWorkflow workflow, String datasetKey) {
         return jdbc.query("""
                         SELECT content_fingerprint

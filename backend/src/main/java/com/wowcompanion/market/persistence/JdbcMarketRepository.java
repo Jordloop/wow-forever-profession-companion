@@ -101,9 +101,8 @@ public class JdbcMarketRepository implements MarketRepository {
               AND (source_provider IS DISTINCT FROM 'TK' OR EXISTS (
                   SELECT 1 FROM market_current_publication current
                   JOIN market_publication publication ON publication.id = current.publication_id
-                  JOIN sync_execution execution ON execution.id = publication.execution_id
                   JOIN market_snapshot snapshot ON snapshot.publication_id = publication.id
-                  WHERE current.market_key = ? AND execution.provider = 'TK'
+                  WHERE current.market_key = ? AND publication.source_provider = 'TK'
                     AND snapshot.item_id = history.item_id
               ))
             ORDER BY observed_at DESC
