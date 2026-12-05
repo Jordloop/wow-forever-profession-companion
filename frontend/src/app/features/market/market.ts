@@ -20,6 +20,7 @@ import {
   type DataSource,
 } from '../../shared/source-attribution';
 import {
+  formatCount,
   formatCurrency,
   formatDateTime,
   formatLocalDate,
@@ -242,129 +243,187 @@ const CHART_TOOLTIP_HEIGHT = 148;
         </div>
       </section>
     </div>
-    @if (selectedMarket(); as market) {
-      <section class="panel">
-        <h2>{{ market.name }}</h2>
-        <app-source-attribution
-          label="Catalog name source:"
-          [sources]="attributionForProvider(market.sourceProvider)"
-          [providerSources]="market.sources ?? []"
-        />
-        <p>Vendor sell: {{ money(market.vendorSellCopper) }}</p>
-        @if (market.vendorSellCopper != null) {
-          <app-source-attribution
-            label="Vendor-sell source:"
-            [sources]="attributionForProvider(market.vendorSellSourceProvider)"
-            [providerSources]="market.vendorSellSources ?? []"
-          />
-        }
-        <p>
-          Lowest auction price: {{ money(market.minimumCopper) }} · Listing-record median:
-          {{ money(market.medianCopper) }}
-        </p>
-        @if (market.quantityWeightedMedianCopper != null) {
-          <p>Quantity-weighted median: {{ money(market.quantityWeightedMedianCopper) }}</p>
-        }
-        <p>
-          Available supply:
-          {{ market.supplyComplete && market.supply != null ? market.supply : '--' }} ·
-          {{ market.listingRecordsSupported ? 'Auction listing records' : 'Auction listings' }}:
-          {{ formatMissing(market.listingCount) }}
-        </p>
-        <p class="muted">
-          Observed
-          <time [attr.datetime]="market.observedAt" [title]="market.observedAt">
-            {{ dateTime(market.observedAt) }}
-          </time>
-          ({{ relativeTime(market.observedAt) }}) · Retrieved
-          <time [attr.datetime]="market.retrievedAt" [title]="market.retrievedAt">
-            {{ dateTime(market.retrievedAt) }}
-          </time>
-          · Source {{ formatMissing(market.provenance) }}
-        </p>
-        <p class="muted">
-          Published
-          <time [attr.datetime]="market.publishedAt" [title]="market.publishedAt">
-            {{ dateTime(market.publishedAt) }}
-          </time>
-        </p>
-        <app-source-attribution [sources]="sourceNames(market.provenance)" />
-        @if (market.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN') {
-          <p class="muted">
-            TK data is derived from Blizzard data; TK is not affiliated with or endorsed by
-            Blizzard.
-          </p>
-        }
-        <button
-          type="button"
-          [disabled]="isWatchlistActionPending(market.id)"
-          [attr.aria-label]="watchlistLabel(market.id, market.name)"
-          [attr.aria-pressed]="isWatched(market.id)"
-          (click)="toggleWatch(market.id)"
-        >
-          {{ isWatched(market.id) ? 'Remove from watchlist' : 'Add to watchlist' }}
-        </button>
-      </section>
-      @if (market.listingRecordsSupported) {
-        <section class="panel">
-          <h2>Current auction listings</h2>
-          @for (listing of listings(); track listing.providerListingId ?? $index) {
-            <div class="listing-row">
-              <span>{{ money(listing.unitPriceCopper) }} per unit</span>
-              <span>Quantity {{ formatMissing(listing.availableQuantity) }}</span>
-              <span>{{ formatMissing(listing.timeLeft) }}</span>
-              <app-source-attribution
-                [sources]="sourceNames(listing.provenance + ' ' + listing.provider)"
-              />
-            </div>
-          }
-          @if (listingLoading()) {
-            <p class="muted">Loading current listings…</p>
-          } @else if (listingError()) {
-            <p class="muted">{{ listingError() }}</p>
-            <button type="button" (click)="retryListingLoad()">Retry listing load</button>
-          } @else if (listings().length === 0) {
-            <p class="muted">The published snapshot contains no current listings.</p>
-          }
-          @if (hasMoreListings() && !listingError()) {
-            <button type="button" (click)="loadMoreListings()">Load more listings</button>
-          }
-        </section>
-      }
-    }
-    @if (selected() && !selectedMarket()) {
-      <section class="panel">
-        <h2>{{ selected()?.name }}</h2>
-        <app-source-attribution
-          label="Catalog name source:"
-          [sources]="attributionForProvider(selected()?.sourceProvider)"
-          [providerSources]="selected()?.sources ?? []"
-        />
-        <p>Vendor sell: {{ money(selected()?.vendorSellCopper ?? null) }}</p>
-        @if (selected()?.vendorSellCopper != null) {
-          <app-source-attribution
-            label="Vendor-sell source:"
-            [sources]="attributionForProvider(selected()?.vendorSellSourceProvider)"
-            [providerSources]="selected()?.vendorSellSources ?? []"
-          />
-        }
+    @if (selected(); as item) {
+      @let market = selectedMarket();
+      <section class="panel selected-item-summary" aria-label="Selected item summary">
+        <header class="summary-header">
+          <div class="summary-title">
+            <h2>{{ item.name }}</h2>
+            <button
+              class="star-control"
+              type="button"
+              [disabled]="isWatchlistActionPending(item.id)"
+              [attr.aria-label]="watchlistLabel(item.id, item.name)"
+              [attr.aria-pressed]="isWatched(item.id)"
+              (click)="toggleWatch(item.id)"
+            >
+              {{ isWatched(item.id) ? '★' : '☆' }}
+            </button>
+          </div>
+          <div class="summary-freshness">
+            <span>Updated</span>
+            @if (market) {
+              <time [attr.datetime]="market.observedAt" [title]="market.observedAt">
+                {{ relativeTime(market.observedAt) }}
+              </time>
+            } @else {
+              <span>--</span>
+            }
+          </div>
+        </header>
+
+        <div class="summary-stats" role="group" aria-label="Market statistics">
+          <div class="summary-stat">
+            <span class="summary-stat-label">Lowest price</span>
+            <strong class="summary-stat-value">{{ money(market?.minimumCopper ?? null) }}</strong>
+          </div>
+          <div class="summary-stat">
+            <span class="summary-stat-label">Median price</span>
+            <strong class="summary-stat-value">
+              {{ money(market?.quantityWeightedMedianCopper ?? null) }}
+            </strong>
+            <small class="summary-stat-help">
+              Quantity-weighted median; each available unit contributes to its weight.
+            </small>
+          </div>
+          <div class="summary-stat">
+            <span class="summary-stat-label">Available units</span>
+            <strong class="summary-stat-value">
+              {{ count(market?.supplyComplete && market.supply != null ? market.supply : null) }}
+            </strong>
+          </div>
+          <div class="summary-stat">
+            <span class="summary-stat-label">Auction listings</span>
+            <strong class="summary-stat-value">{{ count(market?.listingCount) }}</strong>
+          </div>
+          <div class="summary-stat">
+            <span class="summary-stat-label">Vendor sell</span>
+            <strong class="summary-stat-value">{{ money(item.vendorSellCopper) }}</strong>
+          </div>
+        </div>
+
         @if (marketLoading()) {
-          <p>Loading market snapshot…</p>
+          <p class="summary-state" role="status">Loading market snapshot…</p>
         } @else if (marketError()) {
-          <p class="error" role="alert">{{ marketError() }}</p>
-          <button type="button" (click)="retrySelected()">Retry market snapshot</button>
-        } @else {
-          <p>No market snapshot is available for this item.</p>
+          <p class="summary-state error" role="alert">
+            {{ marketError() }}
+            <button type="button" (click)="retrySelected()">Retry snapshot</button>
+          </p>
+        } @else if (!market) {
+          <p class="summary-state muted">No market snapshot is available for this item.</p>
         }
+
+        <footer class="summary-footer">
+          <div class="summary-context">
+            <div class="snapshot-time">
+              Market snapshot:
+              <time [attr.datetime]="market?.observedAt" [title]="market?.observedAt">
+                {{ dateTime(market?.observedAt) }}
+              </time>
+            </div>
+          </div>
+          <details
+            class="data-details"
+            [class.above]="dataDetailsAbove()"
+            #dataDetails
+            (toggle)="positionDataDetails(dataDetails)"
+          >
+            <summary>Data details</summary>
+            <div class="data-details-popover">
+              <dl class="data-details-grid">
+                <dt>Observation</dt>
+                <dd>
+                  <time [attr.datetime]="market?.observedAt" [title]="market?.observedAt">
+                    {{ dateTime(market?.observedAt) }}
+                  </time>
+                </dd>
+                <dt>Retrieved</dt>
+                <dd>
+                  <time [attr.datetime]="market?.retrievedAt" [title]="market?.retrievedAt">
+                    {{ dateTime(market?.retrievedAt) }}
+                  </time>
+                </dd>
+                <dt>Published</dt>
+                <dd>
+                  <time [attr.datetime]="market?.publishedAt" [title]="market?.publishedAt">
+                    {{ dateTime(market?.publishedAt) }}
+                  </time>
+                </dd>
+                <dt>Catalog provenance</dt>
+                <dd>
+                  {{ formatMissing(item.sourceProvider) }} ·
+                  {{ formatMissing(item.verificationStatus) }}
+                </dd>
+                <dt>Catalog observed</dt>
+                <dd>
+                  <time [attr.datetime]="item.sourceObservedAt" [title]="item.sourceObservedAt">
+                    {{ dateTime(item.sourceObservedAt) }}
+                  </time>
+                </dd>
+                <dt>Catalog retrieved</dt>
+                <dd>
+                  <time [attr.datetime]="item.retrievedAt" [title]="item.retrievedAt">
+                    {{ dateTime(item.retrievedAt) }}
+                  </time>
+                </dd>
+                <dt>Vendor-sell source</dt>
+                <dd>
+                  {{ formatMissing(item.vendorSellSourceProvider) }}
+                </dd>
+                <dt>Vendor observed</dt>
+                <dd>
+                  <time
+                    [attr.datetime]="item.vendorSellSourceObservedAt"
+                    [title]="item.vendorSellSourceObservedAt"
+                  >
+                    {{ dateTime(item.vendorSellSourceObservedAt) }}
+                  </time>
+                </dd>
+                <dt>Vendor retrieved</dt>
+                <dd>
+                  <time
+                    [attr.datetime]="item.vendorSellRetrievedAt"
+                    [title]="item.vendorSellRetrievedAt"
+                  >
+                    {{ dateTime(item.vendorSellRetrievedAt) }}
+                  </time>
+                </dd>
+                <dt>Market provenance</dt>
+                <dd>{{ formatMissing(market?.provenance) }}</dd>
+              </dl>
+              <app-source-attribution
+                label="Catalog:"
+                [sources]="attributionForProvider(item.sourceProvider)"
+                [providerSources]="item.sources ?? []"
+              />
+              @if (item.vendorSellCopper != null) {
+                <app-source-attribution
+                  label="Vendor sell:"
+                  [sources]="attributionForProvider(item.vendorSellSourceProvider)"
+                  [providerSources]="item.vendorSellSources ?? []"
+                />
+              }
+              @if (market) {
+                <app-source-attribution
+                  label="Market:"
+                  [sources]="sourceNames(market.provenance)"
+                />
+              }
+              @if (market?.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN') {
+                <p class="muted">
+                  TK data is derived from Blizzard data; TK is not affiliated with or endorsed by
+                  Blizzard.
+                </p>
+              }
+            </div>
+          </details>
+        </footer>
       </section>
     }
     @if (selected()) {
       <section class="panel">
         <h2>Seven-day minimum and median history</h2>
-        <p class="muted">
-          Times use your local timezone. Lines and bars show actual observations; missing intervals
-          remain gaps.
-        </p>
+
         <div class="series-controls" role="group" aria-label="History series">
           <button
             type="button"
@@ -388,7 +447,6 @@ const CHART_TOOLTIP_HEIGHT = 148;
             Median
           </button>
         </div>
-        <app-source-attribution [sources]="historySourceNames()" />
         @if (historyLoading()) {
           <p class="muted" role="status">Loading seven-day market history…</p>
         } @else if (historyError()) {
@@ -627,12 +685,34 @@ const CHART_TOOLTIP_HEIGHT = 148;
               No non-null values are available for the selected history series.
             </p>
           }
-          <p class="muted">
-            Supply bars show available units per snapshot, not sales volume. A blank bar or interval
-            is missing data, not zero.
-          </p>
         }
       </section>
+      @if (selectedMarket()?.listingRecordsSupported) {
+        <section class="panel">
+          <h2>Current auction listings</h2>
+          @for (listing of listings(); track listing.providerListingId ?? $index) {
+            <div class="listing-row">
+              <span>{{ money(listing.unitPriceCopper) }} per unit</span>
+              <span>Quantity {{ count(listing.availableQuantity) }}</span>
+              <span>{{ formatMissing(listing.timeLeft) }}</span>
+              <app-source-attribution
+                [sources]="sourceNames(listing.provenance + ' ' + listing.provider)"
+              />
+            </div>
+          }
+          @if (listingLoading()) {
+            <p class="muted">Loading current listings…</p>
+          } @else if (listingError()) {
+            <p class="muted">{{ listingError() }}</p>
+            <button type="button" (click)="retryListingLoad()">Retry listing load</button>
+          } @else if (listings().length === 0) {
+            <p class="muted">The published snapshot contains no current listings.</p>
+          }
+          @if (hasMoreListings() && !listingError()) {
+            <button type="button" (click)="loadMoreListings()">Load more listings</button>
+          }
+        </section>
+      }
     }
   `,
   styles: [
@@ -918,6 +998,7 @@ export class MarketPage {
   readonly historyLoading = signal(false);
   readonly historyError = signal<string | null>(null);
   readonly historySeries = signal<HistorySeries>('both');
+  readonly dataDetailsAbove = signal(false);
   readonly historyWindowEnd = signal(Date.now());
   readonly hoveredObservation = signal<ChartObservation | null>(null);
   readonly hoverPosition = signal<ChartHoverPosition | null>(null);
@@ -1659,6 +1740,25 @@ export class MarketPage {
   }
 
   readonly formatMissing = formatMissing;
+
+  count(value: number | null | undefined): string {
+    return formatCount(value);
+  }
+
+  positionDataDetails(details: HTMLDetailsElement): void {
+    if (!details.open) {
+      this.dataDetailsAbove.set(false);
+      return;
+    }
+
+    const popover = details.querySelector<HTMLElement>('.data-details-popover');
+    if (!popover) return;
+
+    const bounds = details.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - bounds.bottom - 8;
+    const spaceAbove = bounds.top - 8;
+    this.dataDetailsAbove.set(spaceBelow < popover.offsetHeight && spaceAbove > spaceBelow);
+  }
 
   money(copper: number | null): string {
     return formatCurrency(copper);

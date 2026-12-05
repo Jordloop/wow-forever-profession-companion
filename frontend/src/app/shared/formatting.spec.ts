@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatCurrency,
+  formatCount,
   formatDateTime,
   formatLocalDate,
   formatMissing,
@@ -15,6 +16,12 @@ describe('shared display formatting', () => {
     expect(formatMissing(0)).toBe('0');
     expect(formatCurrency(null)).toBe('--');
     expect(formatCurrency(0)).toBe('0c');
+    expect(formatCount(0)).toBe('0');
+    expect(formatCount(null)).toBe('--');
+  });
+
+  it('formats large counts with comma separators', () => {
+    expect(formatCount(7485)).toBe('7,485');
   });
 
   it('omits empty currency denominations', () => {

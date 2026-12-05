@@ -65,6 +65,21 @@ test('shows observed market history on the full seven-day local-time domain', as
 
   const chart = page.getByRole('img', { name: /seven-day market history/i });
   await expect(chart).toBeVisible();
+  const summary = page.locator('.selected-item-summary');
+  await expect(summary).toContainText('Copper Ore');
+  await expect(summary).toContainText('Median price');
+  await expect(summary).toContainText('Vendor sell');
+  await expect(summary).not.toContainText('Maximum asking price');
+  await expect(summary).not.toContainText('Listing-record median');
+  await summary.locator('details > summary').click();
+  await expect(summary).toContainText('Market provenance');
+  const detailsBounds = await summary.locator('.data-details-popover').boundingBox();
+  const viewportHeight = await page.evaluate(() => window.innerHeight);
+  expect(detailsBounds).not.toBeNull();
+  if (detailsBounds) {
+    expect(detailsBounds.y).toBeGreaterThanOrEqual(0);
+    expect(detailsBounds.y + detailsBounds.height).toBeLessThanOrEqual(viewportHeight);
+  }
   await expect(page.getByRole('button', { name: 'Median', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Lowest price', exact: true })).toBeVisible();
   await expect(page.getByText(/missing intervals remain gaps/i)).toBeVisible();

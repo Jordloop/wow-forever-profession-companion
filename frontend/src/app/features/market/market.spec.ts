@@ -204,8 +204,8 @@ describe('MarketPage', () => {
     await settle();
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Available supply: --');
-    expect(text).toContain('Auction listing records: 2');
+    expect(text).toContain('Available units --');
+    expect(text).toContain('Auction listings2');
     expect(text).toContain('1s 25c per unit');
     expect(text).toContain('Quantity --');
     const sourceLink = fixture.nativeElement.querySelector(
@@ -277,8 +277,8 @@ describe('MarketPage', () => {
     await settle();
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Available supply: 0');
-    expect(text).toContain('Auction listing records: 0');
+    expect(text).toContain('Available units 0');
+    expect(text).toContain('Auction listings0');
     expect(text).toContain('The published snapshot contains no current listings.');
   });
 
@@ -314,6 +314,61 @@ describe('MarketPage', () => {
 
     expect(fixture.nativeElement.textContent).toContain('No market snapshot is available');
     expect(fixture.componentInstance.marketError()).toBeNull();
+  });
+
+  it('renders compact weighted statistics and keeps vendor provenance from the catalog item', async () => {
+    const catalog = {
+      ...catalogItem,
+      vendorSellCopper: 5,
+      sourceProvider: 'foreverdb',
+      vendorSellSourceProvider: 'foreverdb',
+    };
+    const snapshot = marketItem({
+      minimumCopper: 100,
+      medianCopper: 999,
+      quantityWeightedMedianCopper: 125,
+      supply: 7485,
+      supplyComplete: true,
+      listingCount: 250,
+      maximumCopper: 9999,
+      medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+      provenance: 'tk',
+    });
+    api.items.mockReturnValue(of([catalog]));
+    api.item.mockReturnValue(of(catalog));
+    api.market.mockReturnValue(of(snapshot));
+    fixture = await mount();
+    fixture.componentInstance.select(catalog);
+    await settle();
+
+    const summary = fixture.nativeElement.querySelector('.selected-item-summary') as HTMLElement;
+    const text = summary.textContent ?? '';
+    expect(text).toContain('Lowest price');
+    expect(text).toContain('1s 25c');
+    expect(text).toContain('7,485');
+    expect(text).toContain('250');
+    expect(text).toContain('5c');
+    expect(text).not.toContain('9s 99c');
+    expect(text).not.toContain('Maximum asking price');
+    expect(text).not.toContain('Listing-record median');
+    expect(text).toContain(
+      'Quantity-weighted median; each available unit contributes to its weight.',
+    );
+    expect(text).toContain('TK data is derived from Blizzard data');
+    expect(summary.querySelector('details > summary')?.textContent).toBe('Data details');
+    expect(summary.querySelector('.summary-context app-source-attribution')).toBeNull();
+    expect(summary.querySelector('.summary-context .summary-notice')).toBeNull();
+    expect(summary.querySelector('.data-details-popover app-source-attribution')).not.toBeNull();
+    expect(summary.querySelector('.data-details-popover .muted')?.textContent).toContain(
+      'not affiliated with or endorsed by Blizzard',
+    );
+    const star = summary.querySelector('.summary-title .star-control') as HTMLButtonElement;
+    expect(star.getAttribute('aria-label')).toBe('Add Copper Ore to watchlist');
+    expect(star.getAttribute('aria-pressed')).toBe('false');
+    star.click();
+    await settle();
+    expect(api.addWatchlist).toHaveBeenCalledWith(catalog.id);
+    expect(fixture.componentInstance.selected()?.id).toBe(catalog.id);
   });
 
   it('draws straight observed-price lines over the full UTC week and supports each series', async () => {

@@ -1,5 +1,12 @@
+const countFormatter = new Intl.NumberFormat('en-US');
+
 export function formatMissing(value: unknown): string {
   return value === null || value === undefined || value === '' ? '--' : String(value);
+}
+
+export function formatCount(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '--';
+  return countFormatter.format(value);
 }
 
 export function formatCurrency(copper: number | null | undefined): string {
