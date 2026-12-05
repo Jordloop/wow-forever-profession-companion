@@ -10,6 +10,7 @@ import {
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { formatDateTime } from '../../shared/formatting';
+import { InventoryDrafts } from '../inventory/inventory-drafts';
 import { ProfessionsPage } from './professions';
 
 describe('ProfessionsPage effective reference consumption', () => {
@@ -146,10 +147,11 @@ describe('ProfessionsPage effective reference consumption', () => {
         outputItemRetrievedAt: '2025-01-01T00:01:00Z',
       })),
     );
+    fixture.componentInstance.showMaterials('RECIPE_1');
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('Corrected recipe name');
-    expect(fixture.nativeElement.textContent).toContain('Learned skill: 25');
+    expect(fixture.nativeElement.textContent).toContain('Required skill: 25');
     const link = fixture.nativeElement.querySelector(
       'app-source-attribution a[href="https://foreverdb.net"]',
     ) as HTMLAnchorElement | null;
@@ -170,24 +172,24 @@ describe('ProfessionsPage effective reference consumption', () => {
         sources: [],
       },
     ]);
+    fixture.componentInstance.showMaterials('UNSOURCED_RECIPE');
     fixture.detectChanges();
 
     expect(
-      fixture.nativeElement
-        .querySelector('.reference app-source-attribution a[href="https://foreverdb.net"]'),
+      fixture.nativeElement.querySelector(
+        'app-activity-details app-source-attribution a[href="https://foreverdb.net"]',
+      ),
     ).not.toBeNull();
   });
 
   it('renders effective material quantities rather than their source values', async () => {
-    const buttons = Array.from(
-      fixture.nativeElement.querySelectorAll('button'),
-    ) as HTMLButtonElement[];
-    const button = buttons.find((element) => element.textContent?.includes('Show materials'));
-    button?.click();
+    fixture.componentInstance.showMaterials('RECIPE_1');
     await fixture.whenStable();
     fixture.detectChanges();
 
-    expect(fixture.nativeElement.textContent).toContain('8 × Copper Ore');
+    const row = fixture.nativeElement.querySelector('app-activity-details tbody tr') as HTMLElement;
+    expect(row.textContent).toContain('Copper Ore');
+    expect(row.querySelectorAll('td')[0].textContent?.trim()).toBe('8');
   });
 
   it('credits a source value even when observations are not separately listed', () => {
@@ -197,8 +199,11 @@ describe('ProfessionsPage effective reference consumption', () => {
         effectiveFields: { learnedSkill: { ...providerField(25), sources: [] } },
       })),
     );
+    fixture.componentInstance.showMaterials('RECIPE_1');
     fixture.detectChanges();
-    const field = fixture.nativeElement.querySelector('.field-detail') as HTMLElement;
+    const field = Array.from(
+      fixture.nativeElement.querySelectorAll('.field') as NodeListOf<HTMLElement>,
+    ).find((element) => element.textContent?.includes('learnedSkill'))!;
     expect(
       field.querySelector('app-source-attribution a[href="https://foreverdb.net"]'),
     ).not.toBeNull();
@@ -223,11 +228,10 @@ describe('ProfessionsPage effective reference consumption', () => {
         fields: {},
       },
     ]);
+    fixture.componentInstance.selectReference(fixture.componentInstance.referenceData()[0]);
     fixture.detectChanges();
-    const reference = Array.from(
-      fixture.nativeElement.querySelectorAll('.reference') as NodeListOf<HTMLElement>,
-    ).find((element) => element.textContent?.includes('Copper Ore'));
-    expect(reference?.querySelector('a[href="https://foreverdb.net"]')).not.toBeNull();
+    const reference = fixture.nativeElement.querySelector('app-activity-details') as HTMLElement;
+    expect(reference.querySelector('a[href="https://foreverdb.net"]')).not.toBeNull();
   });
 
   it('offers a retry instead of an empty success state after a load failure', () => {
@@ -406,5 +410,137 @@ describe('ProfessionsPage effective reference consumption', () => {
 
     expect(fixture.componentInstance.materials()).toEqual([material(second.id)]);
     expect(fixture.componentInstance.error()).toBeNull();
+  });
+
+  it('renders six materials with shortages, sufficient stock and unknown quantities', () => {
+    api.recipeMaterials.mockReturnValueOnce(
+      of(
+        Array.from({ length: 6 }, (_, index) => ({
+          ...material('RECIPE_1'),
+          itemId: index + 1,
+          name: `Material ${index + 1}`,
+          quantity: index === 5 ? null : 8,
+        })),
+      ),
+    );
+    fixture.componentInstance.character.set({
+      id: 'test-character',
+      name: 'Test',
+      inventory: [
+        { itemId: 1, name: 'Material 1', quantity: 3, updatedAt: '' },
+        { itemId: 2, name: 'Material 2', quantity: 8, updatedAt: '' },
+        { itemId: 3, name: 'Material 3', quantity: 0, updatedAt: '' },
+        { itemId: 4, name: 'Material 4', quantity: null, updatedAt: '' },
+        { itemId: 6, name: 'Material 6', quantity: 10, updatedAt: '' },
+      ],
+    });
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    fixture.detectChanges();
+
+    const rows = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        'app-activity-details tbody tr',
+      ) as NodeListOf<HTMLElement>,
+    );
+    expect(rows).toHaveLength(6);
+    const cells = (row: HTMLElement) =>
+      Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent?.trim());
+    expect(cells(rows[0])).toEqual(['8', '3', '5']);
+    expect(rows[0].querySelector('.shortage')?.textContent?.trim()).toBe('5');
+    expect(cells(rows[1])).toEqual(['8', '8', '0']);
+    expect(rows[1].querySelector('.sufficient')?.textContent?.trim()).toBe('0');
+    expect(cells(rows[2])).toEqual(['8', '0', '8']);
+    expect(cells(rows[3])).toEqual(['8', '--', '--']);
+    expect(cells(rows[4])).toEqual(['8', '--', '--']);
+    expect(cells(rows[5])).toEqual(['--', '10', '--']);
+    expect(rows[5].querySelector('.unknown')).not.toBeNull();
+  });
+
+  it('reloads inventory after a save and shows variable output ranges', () => {
+    fixture.componentInstance.recipes.update((items) =>
+      items.map((item) => ({
+        ...item,
+        outputQuantity: null,
+        outputQuantityMin: 1,
+        outputQuantityMax: 3,
+      })),
+    );
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    api.character.mockReturnValueOnce(
+      of({
+        id: 'test-character',
+        name: 'Test',
+        inventory: [{ itemId: 2770, name: 'Copper Ore', quantity: 5, updatedAt: '' }],
+      }),
+    );
+    TestBed.inject(InventoryDrafts).markSaved('test-character');
+    fixture.detectChanges();
+    fixture.detectChanges();
+    const detail = fixture.nativeElement.querySelector('app-activity-details') as HTMLElement;
+    expect(detail.textContent).toContain('1–3 Copper Bar');
+    const cells = detail.querySelectorAll('tbody tr td');
+    expect(cells[1].textContent?.trim()).toBe('5');
+    expect(cells[2].textContent?.trim()).toBe('3');
+  });
+
+  it('uses profession capabilities and independent filters rather than record counts', () => {
+    const page = fixture.componentInstance;
+    page.recipes.set([]);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Recipes');
+    expect(fixture.nativeElement.textContent).toContain('Gathering');
+    page.setRecipeFilter('copper');
+    page.setGatheringFilter('ore');
+    expect(page.recipeFilter()).toBe('copper');
+    expect(page.gatheringFilter()).toBe('ore');
+    page.choose('Herbalism');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('nav[aria-label="Recipes pagination"]')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Gathering');
+    expect(fixture.nativeElement.querySelector('.workspace-grid.hybrid')).toBeNull();
+  });
+
+  it('orders training ranks by cap when minimum skills are unavailable', () => {
+    const rank = (name: string, cap: number): ProfessionReference => ({
+      profession: 'Mining',
+      subjectType: 'training',
+      contextKey: '',
+      subjectKey: name,
+      displayName: name,
+      sourceDisplayName: null,
+      minimumSkill: null,
+      rankCap: cap,
+      eligibilityStatus: 'UNKNOWN',
+      verificationStatus: null,
+      provenance: null,
+      fields: {},
+    });
+    const page = fixture.componentInstance;
+    page.referenceData.set([
+      rank('Artisan', 300),
+      rank('Apprentice', 75),
+      { ...rank('Expert', 225), minimumSkill: 125 },
+    ]);
+    expect(page.training().map((item) => item.displayName)).toEqual([
+      'Apprentice',
+      'Expert',
+      'Artisan',
+    ]);
+    expect(page.rankRange(page.training()[0])).toBe('75');
+  });
+
+  it('filters the full recipe list and resets pagination without affecting gathering', () => {
+    const page = fixture.componentInstance;
+    page.recipes.set(
+      Array.from({ length: 30 }, (_, index) =>
+        recipe(`Recipe ${String(index).padStart(2, '0')}`, 'Mining'),
+      ),
+    );
+    page.recipePage.set(1);
+    page.setGatheringFilter('ore');
+    page.setRecipeFilter('CIPE 29');
+    expect(page.recipePage()).toBe(0);
+    expect(page.visibleRecipes().map((item) => item.name)).toEqual(['Recipe 29']);
+    expect(page.gatheringFilter()).toBe('ore');
   });
 });
