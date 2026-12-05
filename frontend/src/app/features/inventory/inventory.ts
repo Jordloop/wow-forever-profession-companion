@@ -21,6 +21,7 @@ import { ApplicationContext } from '../../core/application-context';
 import { workspaces } from '../../core/workspaces';
 import { InventoryDraft, InventoryDrafts } from './inventory-drafts';
 import { formatCount, formatDateTime } from '../../shared/formatting';
+import { freshnessStatus } from '../../shared/freshness';
 
 type InventoryEntry = NonNullable<Character['inventory']>[number];
 type InventoryItemRow = Pick<CatalogItem, 'id' | 'name'>;
@@ -287,15 +288,45 @@ interface CatalogSearchResult {
                       }
                     </td>
                     <td>
-                      @if (lastUpdated(item.id); as updatedAt) {
-                        <time [attr.datetime]="updatedAt" [title]="updatedAt">
+                      @let updatedAt = lastUpdated(item.id);
+                      @if (updatedAt) {
+                        @let freshness = recordFreshness(updatedAt);
+                        <time
+                          [attr.datetime]="updatedAt"
+                          [class.stale]="freshness === 'stale'"
+                          [title]="
+                            freshness === 'stale'
+                              ? 'This inventory record is stale. Its quantity remains usable.'
+                              : updatedAt
+                          "
+                        >
+                          @if (freshness === 'stale') {
+                            <svg
+                              class="stale-icon"
+                              viewBox="0 0 16 16"
+                              aria-hidden="true"
+                              focusable="false"
+                            >
+                              <circle cx="8" cy="8" r="6" />
+                              <path d="M8 4.5v3.8l2.4 1.4" />
+                            </svg>
+                          }
                           {{ dateTime(updatedAt) }}
+                          @if (freshness === 'stale') {
+                            <span class="sr-only">
+                              Stale inventory record. Quantity remains usable in calculations.
+                            </span>
+                          }
                         </time>
                         @if (hasDraft(item.id)) {
                           <span class="muted"> · unsaved</span>
                         }
                       } @else {
-                        <span class="muted">Not saved</span>
+                        @if (hasSavedInventoryRecord(item.id)) {
+                          <span class="muted">Update time unknown</span>
+                        } @else {
+                          <span class="muted">Not saved</span>
+                        }
                       }
                     </td>
                     <td class="remove-cell">
@@ -763,6 +794,31 @@ interface CatalogSearchResult {
       }
       .muted {
         color: var(--muted);
+      }
+      .stale {
+        color: #8a5a00;
+      }
+      .stale-icon {
+        width: 12px;
+        height: 12px;
+        margin-right: 3px;
+        vertical-align: -2px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.5;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
       }
       .notice {
         padding: 8px;
@@ -1255,6 +1311,14 @@ export class InventoryPage {
 
   lastUpdated(itemId: number): string | null {
     return this.inventoryEntry(itemId)?.updatedAt ?? null;
+  }
+
+  hasSavedInventoryRecord(itemId: number): boolean {
+    return this.inventoryEntry(itemId) !== undefined;
+  }
+
+  recordFreshness(updatedAt: string | null | undefined) {
+    return freshnessStatus(updatedAt, this.context.inventoryFreshnessInterval());
   }
 
   hasDraft(itemId: number): boolean {

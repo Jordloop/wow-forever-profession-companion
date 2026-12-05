@@ -206,7 +206,12 @@ export interface Character {
   id: string;
   name: string;
   professions?: Array<{ profession: string; skillLevel: number; rankCap: number | null }>;
-  inventory?: Array<{ itemId: number; name: string; quantity: number | null; updatedAt: string }>;
+  inventory?: Array<{
+    itemId: number;
+    name: string;
+    quantity: number | null;
+    updatedAt?: string | null;
+  }>;
   goals?: Array<{ profession: string; targetSkill: number; strategy: string }>;
 }
 

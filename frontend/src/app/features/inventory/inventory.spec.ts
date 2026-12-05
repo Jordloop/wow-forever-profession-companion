@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, Subject, throwError } from 'rxjs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiService, CatalogItem, Character } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { InventoryPage } from './inventory';
@@ -64,6 +64,8 @@ describe('InventoryPage', () => {
     }).compileComponents();
     context = TestBed.inject(ApplicationContext);
   });
+
+  afterEach(() => localStorage.clear());
 
   it('debounces trimmed catalog searches and never requests fewer than three characters', async () => {
     context.selectCharacter(firstCharacter.id);
@@ -186,6 +188,60 @@ describe('InventoryPage', () => {
 
     expect(context.characterId()).toBe(secondCharacter.id);
     expect(page.quantity).toBe(0);
+  });
+
+  it('marks stale records individually without changing quantities across character switches', async () => {
+    const now = Date.now();
+    const staleInventory: NonNullable<Character['inventory']> = [
+      {
+        itemId: 2770,
+        name: 'Copper Ore',
+        quantity: 12,
+        updatedAt: new Date(now - 8 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+      { itemId: 2840, name: 'Copper Bar', quantity: 0, updatedAt: null },
+    ];
+    const staleCharacter: Character = {
+      ...firstCharacter,
+      inventory: staleInventory,
+    };
+    const freshCharacter: Character = {
+      ...secondCharacter,
+      inventory: [
+        {
+          itemId: 2770,
+          name: 'Copper Ore',
+          quantity: 0,
+          updatedAt: new Date(now - 60 * 60 * 1000).toISOString(),
+        },
+      ],
+    };
+    api.character.mockImplementation((id: string) =>
+      of(id === staleCharacter.id ? staleCharacter : freshCharacter),
+    );
+    context.selectCharacter(staleCharacter.id);
+    const page = await mount();
+    fixture.detectChanges();
+
+    expect(page.recordFreshness(staleInventory[0].updatedAt)).toBe('stale');
+    expect(page.recordFreshness(staleInventory[1].updatedAt)).toBe('unknown');
+    expect(page.quantityFor(2770)).toBe(12);
+    expect(page.quantityFor(2840)).toBe(0);
+    expect(page.hasSavedInventoryRecord(2840)).toBe(true);
+    expect(fixture.nativeElement.querySelectorAll('time.stale')).toHaveLength(1);
+    expect(fixture.nativeElement.querySelector('time.stale').textContent).toContain(
+      'Quantity remains usable in calculations.',
+    );
+    expect(fixture.nativeElement.textContent).toContain('Update time unknown');
+
+    context.selectCharacter(freshCharacter.id);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.recordFreshness(page.lastUpdated(2770))).toBe('fresh');
+    expect(page.quantityFor(2770)).toBe(0);
+    expect(fixture.nativeElement.querySelectorAll('time.stale')).toHaveLength(0);
   });
 
   it('keeps unsaved quantities with their original character while switching', async () => {

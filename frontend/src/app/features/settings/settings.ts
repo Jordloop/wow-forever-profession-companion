@@ -549,11 +549,40 @@ type SettingsView = 'synchronization' | 'diagnostics' | 'preferences';
             }
           </select>
         </div>
+        <div class="preference-control">
+          <div>
+            <h3>Inventory</h3>
+            <p>
+              Warn when an inventory record has not been updated within this interval. Warnings do
+              not prevent its quantity from being used.
+            </p>
+          </div>
+          <label for="inventory-freshness-interval">Warning interval</label>
+          <select
+            id="inventory-freshness-interval"
+            aria-label="Inventory freshness warning interval"
+            [ngModel]="context.inventoryFreshnessInterval()"
+            (ngModelChange)="setInventoryFreshnessInterval($event)"
+          >
+            <option [ngValue]="1">1 day</option>
+            <option [ngValue]="3">3 days</option>
+            <option [ngValue]="7">7 days</option>
+            <option [ngValue]="14">14 days</option>
+            <option [ngValue]="30">30 days</option>
+            <option [ngValue]="'disabled'">Disabled</option>
+          </select>
+        </div>
         @if (context.defaultCharacterError()) {
           <p class="error" role="alert">{{ context.defaultCharacterError() }}</p>
         }
         @if (preferenceSaved()) {
           <p class="save-status" role="status">Default character preference saved.</p>
+        }
+        @if (context.inventoryFreshnessError()) {
+          <p class="error" role="alert">{{ context.inventoryFreshnessError() }}</p>
+        }
+        @if (inventoryPreferenceSaved()) {
+          <p class="save-status" role="status">Inventory freshness preference saved.</p>
         }
         @if (context.characters().length === 0 && !context.characterListError()) {
           <p class="muted">No characters are available to choose as the default.</p>
@@ -782,6 +811,7 @@ export class SettingsPage {
   readonly relativeTime = formatRelativeTime;
   readonly view = signal<SettingsView>('synchronization');
   readonly preferenceSaved = signal(false);
+  readonly inventoryPreferenceSaved = signal(false);
   readonly selectedWorkflowKey = signal('');
   readonly selectedExecutionId = signal('');
   readonly selectedAttemptId = signal<number | null>(null);
@@ -898,6 +928,10 @@ export class SettingsPage {
 
   setDefaultCharacter(id: string | null): void {
     this.preferenceSaved.set(this.context.setDefaultCharacter(id));
+  }
+
+  setInventoryFreshnessInterval(value: unknown): void {
+    this.inventoryPreferenceSaved.set(this.context.setInventoryFreshnessInterval(value));
   }
 
   workflowKey(workflow: SyncWorkflowStatus): string {

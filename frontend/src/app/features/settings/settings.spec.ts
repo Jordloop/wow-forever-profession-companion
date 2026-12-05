@@ -343,6 +343,51 @@ describe('SettingsPage synchronization status', () => {
     expect(fixture.nativeElement.textContent).toContain('Default character preference saved.');
   });
 
+  it('persists the selected inventory freshness interval and offers supported choices', async () => {
+    const selectPreferences = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.workspace-tabs button',
+      ) as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Preferences'));
+    selectPreferences?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const select = fixture.nativeElement.querySelector(
+      'select[aria-label="Inventory freshness warning interval"]',
+    ) as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent?.trim())).toEqual([
+      '1 day',
+      '3 days',
+      '7 days',
+      '14 days',
+      '30 days',
+      'Disabled',
+    ]);
+    expect(select.selectedIndex).toBe(2);
+
+    select.selectedIndex = 3;
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(TestBed.inject(ApplicationContext).inventoryFreshnessInterval()).toBe(14);
+    expect(localStorage.getItem('profession-companion.inventory-freshness-interval-days')).toBe(
+      '14',
+    );
+    expect(new ApplicationContext().inventoryFreshnessInterval()).toBe(14);
+    expect(fixture.nativeElement.textContent).toContain('Inventory freshness preference saved.');
+
+    select.selectedIndex = 5;
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(TestBed.inject(ApplicationContext).inventoryFreshnessInterval()).toBe('disabled');
+    expect(localStorage.getItem('profession-companion.inventory-freshness-interval-days')).toBe(
+      'disabled',
+    );
+    expect(new ApplicationContext().inventoryFreshnessInterval()).toBe('disabled');
+  });
+
   it('shares a slow status refresh instead of starting competing requests', () => {
     const statusResponse = new Subject<SyncWorkflowStatus[]>();
     const executionResponse = new Subject<SyncExecution[]>();
