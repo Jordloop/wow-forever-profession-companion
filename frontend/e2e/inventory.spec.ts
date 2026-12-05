@@ -61,6 +61,32 @@ test('edits inventory per character, preserves drafts, and refreshes totals', as
 
     const holdingsTable = page.getByRole('table').first();
     const oreRow = page.getByRole('row', { name: /^Copper Ore / }).first();
+    const originalViewport = page.viewportSize();
+    for (const width of [1024, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      const itemHeader = await holdingsTable
+        .getByRole('columnheader', { name: 'Item' })
+        .boundingBox();
+      const quantityHeader = await holdingsTable
+        .getByRole('columnheader', { name: 'Quantity' })
+        .boundingBox();
+      expect(itemHeader).not.toBeNull();
+      expect(quantityHeader).not.toBeNull();
+      expect((quantityHeader?.x ?? 0) - (itemHeader?.x ?? 0)).toBeLessThanOrEqual(321);
+      await page.getByRole('button', { name: 'Edit Copper Ore quantity' }).click();
+      const input = page.getByLabel('Copper Ore quantity (blank means unknown)');
+      const editorCell = await oreRow.getByRole('cell').first().boundingBox();
+      const saveButton = await page
+        .getByRole('button', { name: 'Save', exact: true })
+        .boundingBox();
+      expect(editorCell).not.toBeNull();
+      expect(saveButton).not.toBeNull();
+      expect((saveButton?.x ?? 0) + (saveButton?.width ?? 0)).toBeLessThanOrEqual(
+        (editorCell?.x ?? 0) + (editorCell?.width ?? 0),
+      );
+      await input.press('Escape');
+    }
+    if (originalViewport) await page.setViewportSize(originalViewport);
     const tableTopBefore = (await holdingsTable.boundingBox())?.y;
     const rowTopBefore = (await oreRow.boundingBox())?.y;
     const rowHeightBefore = (await oreRow.boundingBox())?.height;

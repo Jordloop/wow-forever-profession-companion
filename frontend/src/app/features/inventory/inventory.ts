@@ -532,19 +532,20 @@ interface CatalogSearchResult {
       }
       .holdings-table {
         table-layout: fixed;
+        min-width: 700px;
       }
       .totals-table {
         width: max-content;
         min-width: 100%;
       }
       .item-column {
-        width: auto;
+        width: 320px;
       }
       .quantity-column {
         width: 180px;
       }
       .updated-column {
-        width: 230px;
+        width: auto;
       }
       th,
       td {
