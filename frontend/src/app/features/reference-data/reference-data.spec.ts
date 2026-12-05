@@ -8,7 +8,11 @@ import {
   type RecipeMaterial,
 } from '../../core/api.service';
 import { ReferenceDataPage } from './reference-data';
-import { sourceAttribution, sourceAttributionForValue } from '../../shared/source-attribution';
+import {
+  sourceAttribution,
+  sourceAttributionForSources,
+  sourceAttributionForValue,
+} from '../../shared/source-attribution';
 
 describe('ReferenceDataPage', () => {
   it('does not credit a provider for data explicitly marked synthetic', () => {
@@ -20,6 +24,12 @@ describe('ReferenceDataPage', () => {
     ];
     expect(sourceAttributionForValue(sources, 'Synthetic name')).toEqual([]);
     expect(sourceAttributionForValue(sources, 'Verified name')).toEqual(['foreverdb']);
+    expect(sourceAttribution('TK', 'Auction House TK')).toEqual(['tk']);
+    expect(sourceAttributionForSources([
+      { provider: 'FOREVERDB' },
+      { provider: 'TK' },
+      { provenance: 'Auction House TK' },
+    ])).toEqual(['foreverdb', 'tk']);
   });
 
   let fixture: ComponentFixture<ReferenceDataPage>;

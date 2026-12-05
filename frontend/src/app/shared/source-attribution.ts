@@ -10,17 +10,22 @@ export function sourceAttribution(
 ): readonly DataSource[] {
   const marker = provenance?.toUpperCase() ?? '';
   if (marker.includes('SYNTHETIC') || marker.includes('UX REVIEW FIXTURE')) return [];
-  return provider?.toUpperCase() === 'FOREVERDB' || provenance?.toUpperCase().includes('FOREVERDB')
-    ? ['foreverdb']
-    : [];
+  const result: DataSource[] = [];
+  if (provider?.toUpperCase() === 'FOREVERDB' || marker.includes('FOREVERDB')) {
+    result.push('foreverdb');
+  }
+  if (provider?.toUpperCase() === 'TK' || marker.includes('AUCTION HOUSE TK')) {
+    result.push('tk');
+  }
+  return result;
 }
 
 export function sourceAttributionForSources(
   sources: readonly SourceEvidence[],
 ): readonly DataSource[] {
-  return sources.some((source) => sourceAttribution(source.provider, source.provenance).length > 0)
-    ? ['foreverdb']
-    : [];
+  return [
+    ...new Set(sources.flatMap((source) => sourceAttribution(source.provider, source.provenance))),
+  ];
 }
 
 export function sourceAttributionForValue(

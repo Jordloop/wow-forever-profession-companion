@@ -155,15 +155,24 @@ const CHART_BOTTOM = 190;
         </p>
         <p>
           Available supply:
-          {{ market.supplyComplete && market.supply != null ? market.supply : 'Unknown' }} · Auction
-          listing records:
+          {{ market.supplyComplete && market.supply != null ? market.supply : 'Unknown' }} ·
+          {{ market.listingRecordsSupported ? 'Auction listing records' : 'Auction listings' }}:
           {{ market.listingCount ?? 'Unknown' }}
         </p>
         @if (market.quantityWeightedMedianCopper != null) {
-          <p>Quantity-weighted lower median: {{ money(market.quantityWeightedMedianCopper) }}</p>
+          <p>
+            {{
+              market.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN'
+                ? 'Provider quantity-weighted median'
+                : 'Quantity-weighted lower median'
+            }}:
+            {{ money(market.quantityWeightedMedianCopper) }}
+          </p>
         }
         @if (market.maximumVerified && market.maximumCopper != null) {
           <p>Verified maximum unit price: {{ money(market.maximumCopper) }}</p>
+        } @else if (market.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN') {
+          <p>Maximum asking price: Unknown</p>
         }
         <p class="muted">
           Observed {{ market.observedAt }} · Retrieved {{ market.retrievedAt }} · Source
@@ -173,6 +182,11 @@ const CHART_BOTTOM = 190;
           <p class="muted">Published {{ market.publishedAt }}</p>
         }
         <app-source-attribution [sources]="sourceNames(market.provenance)" />
+        @if (market.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN') {
+          <p class="muted">
+            TK data is derived from Blizzard data; TK is not affiliated with or endorsed by Blizzard.
+          </p>
+        }
         <button type="button" (click)="toggleWatch(market.id)">Toggle watchlist</button>
       </section>
       @if (market.listingRecordsSupported) {
@@ -236,10 +250,10 @@ const CHART_BOTTOM = 190;
     }
     @if (selected()) {
       <section class="panel">
-        <h2>Seven-day minimum and listing-record median history</h2>
+        <h2>Seven-day minimum and median history</h2>
         <p class="muted">
           The listing-record median is distinct from the quantity-weighted median. Times are UTC;
-          points show observations only, with no interpolation.
+          points show observations only, with no interpolation. Median methods are identified per point.
         </p>
         <div class="series-controls" role="group" aria-label="History series">
           <button
@@ -247,7 +261,7 @@ const CHART_BOTTOM = 190;
             [attr.aria-pressed]="historySeries() === 'both'"
             (click)="setHistorySeries('both')"
           >
-            Minimum and listing-record median
+            Minimum and median
           </button>
           <button
             type="button"
@@ -261,7 +275,7 @@ const CHART_BOTTOM = 190;
             [attr.aria-pressed]="historySeries() === 'median'"
             (click)="setHistorySeries('median')"
           >
-            Listing-record median
+            Median
           </button>
         </div>
         <app-source-attribution [sources]="historySourceNames()" />
@@ -477,14 +491,16 @@ export class MarketPage {
           value: point.minimumCopper,
         });
       }
-      if (series !== 'minimum' && point.medianCopper != null) {
+      const tkMedian = point.medianMethod === 'TK_UNIT_WEIGHTED_MEDIAN';
+      const median = tkMedian ? point.quantityWeightedMedianCopper : point.medianCopper;
+      if (series !== 'minimum' && median != null) {
         selected.push({
           key: `${point.observedAt}:median`,
           observedAt: point.observedAt,
           timestamp: point.timestamp,
           series: 'median',
-          label: 'Listing-record median',
-          value: point.medianCopper,
+          label: tkMedian ? 'Provider quantity-weighted median' : 'Listing-record median',
+          value: median,
         });
       }
       return selected;

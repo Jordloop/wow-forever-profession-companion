@@ -251,6 +251,38 @@ describe('MarketPage', () => {
     expect(chart.querySelectorAll('circle[data-series="median"]')).toHaveLength(3);
   });
 
+  it('plots TK quantity-weighted history with its provider method', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-08T00:00:00Z'));
+    api.history.mockReturnValue(of([
+      {
+        ...historyPoint('2026-01-07T12:00:00Z', 50, null, 300),
+        medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+        provenance: 'Auction House TK',
+      },
+    ]));
+    api.market.mockReturnValue(of(marketItem({
+      medianCopper: null,
+      quantityWeightedMedianCopper: 300,
+      medianMethod: 'TK_UNIT_WEIGHTED_MEDIAN',
+      provenance: 'Auction House TK',
+      listingRecordsSupported: false,
+    })));
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Provider quantity-weighted median');
+    expect(text).toContain('Maximum asking price: Unknown');
+    expect(text).toContain('not affiliated with or endorsed by Blizzard');
+    expect(text).not.toContain('Quantity-weighted lower median');
+    expect(fixture.componentInstance.chartModel().points)
+      .toEqual(expect.arrayContaining([expect.objectContaining({
+        label: 'Provider quantity-weighted median', value: 300,
+      })]));
+    expect(fixture.nativeElement.querySelector('a[href="https://auctionhouse.tk.gg/"]'))
+      .not.toBeNull();
+  });
+
   it('scales a single flat observation without clipping and omits null metrics', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-08T00:00:00Z'));
     api.history.mockReturnValue(of([historyPoint('2026-01-04T00:00:00Z', 5000, 5000, 9000)]));
