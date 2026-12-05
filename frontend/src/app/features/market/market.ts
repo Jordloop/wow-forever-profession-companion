@@ -37,6 +37,7 @@ interface ChartPoint {
 
 const HISTORY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const SEARCH_DEBOUNCE_MS = 100;
+const CATALOG_PAGE_SIZE = 50;
 const LISTING_PAGE_SIZE = 100;
 const CHART_LEFT = 70;
 const CHART_RIGHT = 700;
@@ -86,9 +87,31 @@ const CHART_BOTTOM = 190;
           </div>
         }
       </div>
+      @if (items().length > 0 || catalogOffset() > 0) {
+        <div class="catalog-pages">
+          <button
+            type="button"
+            (click)="previousCatalogPage()"
+            [disabled]="searchLoading() || catalogOffset() === 0"
+          >
+            Previous items
+          </button>
+          <span>Page {{ catalogOffset() / CATALOG_PAGE_SIZE + 1 }}</span>
+          <button
+            type="button"
+            (click)="nextCatalogPage()"
+            [disabled]="searchLoading() || !hasMoreItems()"
+          >
+            Next items
+          </button>
+        </div>
+      }
     </section>
     <section class="panel">
       <h2>Watchlist</h2>
+      @if (catalogLookupError()) {
+        <p class="error" role="alert">{{ catalogLookupError() }}</p>
+      }
       @for (item of watched(); track item.itemId) {
         <div class="watch-row">
           <button type="button" (click)="selectById(item.itemId)">{{ item.name }}</button>
@@ -332,6 +355,12 @@ const CHART_BOTTOM = 190;
       .list button {
         border: 1px solid var(--border);
       }
+      .catalog-pages {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 10px;
+      }
       .selected {
         border-color: var(--accent) !important;
       }
@@ -405,7 +434,11 @@ export class MarketPage {
   readonly CHART_RIGHT = CHART_RIGHT;
   readonly CHART_TOP = CHART_TOP;
   readonly CHART_BOTTOM = CHART_BOTTOM;
+  readonly CATALOG_PAGE_SIZE = CATALOG_PAGE_SIZE;
   readonly items = signal<CatalogItem[]>([]);
+  readonly catalogOffset = signal(0);
+  readonly hasMoreItems = signal(false);
+  readonly catalogLookupError = signal<string | null>(null);
   readonly searchLoading = signal(false);
   readonly searchError = signal<string | null>(null);
   readonly selected = signal<CatalogItem | null>(null);
@@ -498,7 +531,11 @@ export class MarketPage {
   >([]);
   query = '';
 
-  private readonly searchRequests = new Subject<{ requestId: number; query: string }>();
+  private readonly searchRequests = new Subject<{
+    requestId: number;
+    query: string;
+    offset: number;
+  }>();
   private searchRequestId = 0;
   private previousSearchQuery: string | null = null;
   private catalogLookupId = 0;
@@ -523,9 +560,9 @@ export class MarketPage {
     this.currentMarketKey = this.marketKey(this.context.market());
     this.searchRequests
       .pipe(
-        switchMap(({ requestId, query }) =>
+        switchMap(({ requestId, query, offset }) =>
           timer(SEARCH_DEBOUNCE_MS).pipe(
-            switchMap(() => this.api.items(query)),
+            switchMap(() => this.api.items(query, CATALOG_PAGE_SIZE + 1, offset)),
             map((items) => ({ requestId, items })),
             catchError(() => of({ requestId, error: true as const })),
           ),
@@ -539,7 +576,8 @@ export class MarketPage {
           this.searchError.set('Could not search the item catalog. Retry the search.');
           return;
         }
-        this.items.set(result.items);
+        this.items.set(result.items.slice(0, CATALOG_PAGE_SIZE));
+        this.hasMoreItems.set(result.items.length > CATALOG_PAGE_SIZE);
         this.searchError.set(null);
       });
     effect(() => {
@@ -557,7 +595,20 @@ export class MarketPage {
     const query = this.query.trim();
     if (query === this.previousSearchQuery) return;
     this.previousSearchQuery = query;
+    this.catalogOffset.set(0);
     this.enqueueSearch(query);
+  }
+
+  nextCatalogPage() {
+    if (this.searchLoading() || !this.hasMoreItems()) return;
+    this.catalogOffset.update((offset) => offset + CATALOG_PAGE_SIZE);
+    this.enqueueSearch(this.query.trim());
+  }
+
+  previousCatalogPage() {
+    if (this.searchLoading() || this.catalogOffset() === 0) return;
+    this.catalogOffset.update((offset) => Math.max(0, offset - CATALOG_PAGE_SIZE));
+    this.enqueueSearch(this.query.trim());
   }
 
   retrySearch() {
@@ -568,11 +619,12 @@ export class MarketPage {
     const requestId = ++this.searchRequestId;
     this.searchLoading.set(true);
     this.searchError.set(null);
-    this.searchRequests.next({ requestId, query });
+    this.searchRequests.next({ requestId, query, offset: this.catalogOffset() });
   }
 
   select(item: CatalogItem) {
     this.catalogLookupId++;
+    this.catalogLookupError.set(null);
     const generation = ++this.selectionGeneration;
     const marketKey = this.marketKey(this.context.market());
     this.activeSelection = { itemId: item.id, generation, marketKey };
@@ -644,18 +696,45 @@ export class MarketPage {
     }
     const requestId = ++this.catalogLookupId;
     const marketKey = this.marketKey(this.context.market());
-    this.api.items().subscribe({
-      next: (values) => {
-        if (
-          requestId !== this.catalogLookupId ||
-          marketKey !== this.marketKey(this.context.market())
-        ) {
-          return;
-        }
-        const match = values.find((candidate) => candidate.id === itemId);
-        if (match) this.select(match);
-      },
-    });
+    this.catalogLookupError.set(null);
+    this.api
+      .item(itemId)
+      .pipe(
+        catchError((error: unknown) => {
+          const watchedItem = this.watched().find((candidate) => candidate.itemId === itemId);
+          if (!(error instanceof HttpErrorResponse) || error.status !== 404 || !watchedItem?.name) {
+            throw error;
+          }
+          return this.api.items(watchedItem.name).pipe(
+            map((items) => {
+              const match = items.find((candidate) => candidate.id === itemId);
+              if (!match) throw error;
+              return match;
+            }),
+          );
+        }),
+      )
+      .subscribe({
+        next: (match) => {
+          if (
+            requestId !== this.catalogLookupId ||
+            marketKey !== this.marketKey(this.context.market())
+          ) {
+            return;
+          }
+          this.select(match);
+        },
+        error: () => {
+          if (
+            requestId === this.catalogLookupId &&
+            marketKey === this.marketKey(this.context.market())
+          ) {
+            this.catalogLookupError.set(
+              'Could not load the watched catalog item. Select it again to retry.',
+            );
+          }
+        },
+      });
   }
 
   loadWatchlist() {

@@ -37,6 +37,7 @@ let fixture: ComponentFixture<MarketPage> | undefined;
 describe('MarketPage', () => {
   let api: {
     items: ReturnType<typeof vi.fn>;
+    item: ReturnType<typeof vi.fn>;
     market: ReturnType<typeof vi.fn>;
     marketListings: ReturnType<typeof vi.fn>;
     history: ReturnType<typeof vi.fn>;
@@ -48,6 +49,7 @@ describe('MarketPage', () => {
   beforeEach(async () => {
     api = {
       items: vi.fn(() => of([catalogItem])),
+      item: vi.fn(() => of(catalogItem)),
       market: vi.fn(() => of(marketItem({ listingRecordsSupported: false }))),
       marketListings: vi.fn(() => of([])),
       history: vi.fn(() => of([])),
@@ -402,7 +404,59 @@ describe('MarketPage', () => {
     await delay(130);
     await fixture.whenStable();
 
-    expect(api.items).toHaveBeenLastCalledWith('Copper Bar');
+    expect(api.items).toHaveBeenLastCalledWith('Copper Bar', 51, 0);
+  });
+
+  it('browses and searches a large catalog in bounded server pages', async () => {
+    const catalog = Array.from({ length: 25_000 }, (_, index) => ({
+      ...catalogItem,
+      id: index + 1,
+      name: `Item ${String(index + 1).padStart(5, '0')}`,
+    }));
+    api.items.mockImplementation((query: string, limit: number, offset: number) => {
+      const matches = catalog.filter((item) => item.name.includes(query));
+      return of(matches.slice(offset, offset + limit));
+    });
+    fixture = await mount();
+    const component = fixture.componentInstance;
+    expect(api.items).toHaveBeenLastCalledWith('', 51, 0);
+    expect(component.items()).toHaveLength(50);
+    expect(component.hasMoreItems()).toBe(true);
+    expect(fixture.nativeElement.querySelectorAll('.list button')).toHaveLength(50);
+
+    component.nextCatalogPage();
+    await delay(130);
+    fixture.detectChanges();
+    expect(api.items).toHaveBeenLastCalledWith('', 51, 50);
+    expect(component.items()[0].name).toBe('Item 00051');
+    component.query = 'Item 25000';
+    component.search();
+    await delay(130);
+    fixture.detectChanges();
+    expect(api.items).toHaveBeenLastCalledWith('Item 25000', 51, 0);
+    expect(component.items().map((item) => item.name)).toEqual(['Item 25000']);
+    expect(component.hasMoreItems()).toBe(false);
+  });
+
+  it('loads a watched item directly when it is outside the visible catalog page', async () => {
+    fixture = await mount();
+    const watched = { ...catalogItem, id: 4321, name: 'Watched item' };
+    api.item.mockReturnValue(of(watched));
+    fixture.componentInstance.selectById(watched.id);
+    expect(api.item).toHaveBeenCalledWith(watched.id);
+    expect(fixture.componentInstance.selected()).toEqual(watched);
+  });
+
+  it('finds an off-page watched item by identity when an older backend lacks item lookup', async () => {
+    const watched = { ...catalogItem, id: 4321, name: 'Watched item' };
+    api.watchlist.mockReturnValue(of([{ itemId: watched.id, name: watched.name }]));
+    api.item.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    fixture = await mount();
+    api.items.mockReturnValue(of([{ ...watched, id: 9999 }, watched]));
+
+    fixture.componentInstance.selectById(watched.id);
+    expect(api.items).toHaveBeenLastCalledWith(watched.name);
+    expect(fixture.componentInstance.selected()).toEqual(watched);
   });
 
   it('distinguishes a failed catalog search from a valid empty result and retries', async () => {

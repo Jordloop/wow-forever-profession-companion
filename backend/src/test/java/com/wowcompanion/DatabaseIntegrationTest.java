@@ -283,6 +283,44 @@ class DatabaseIntegrationTest {
     }
 
     @Test
+    void pagesAndSearchesLargeCatalogWithoutLosingStableOrder() throws Exception {
+        jdbcTemplate.update("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status)
+                SELECT 950000000 + n, 'Synthetic Catalog ' || lpad(n::text, 5, '0'), 'UNVERIFIED'
+                FROM generate_series(1, 25000) AS n
+                """);
+        try {
+            tools.jackson.databind.ObjectMapper mapper = new tools.jackson.databind.ObjectMapper();
+            String base = "http://127.0.0.1:" + serverPort + "/api/v1/catalog/items";
+            HttpResponse<String> first = httpClient.send(HttpRequest.newBuilder(URI.create(
+                    base + "?q=Synthetic&limit=51&offset=0")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> second = httpClient.send(HttpRequest.newBuilder(URI.create(
+                    base + "?q=Synthetic&limit=51&offset=50")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, first.statusCode());
+            assertEquals("true", first.headers().firstValue("X-Catalog-Paginated").orElse(null));
+            assertEquals(51, mapper.readTree(first.body()).size());
+            assertEquals("Synthetic Catalog 00001", mapper.readTree(first.body()).get(0).get("name").stringValue());
+            assertEquals("Synthetic Catalog 00051", mapper.readTree(second.body()).get(0).get("name").stringValue());
+            HttpResponse<String> last = httpClient.send(HttpRequest.newBuilder(URI.create(
+                    base + "?q=25000&limit=51&offset=0")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(1, mapper.readTree(last.body()).size());
+            assertEquals("Synthetic Catalog 25000", mapper.readTree(last.body()).get(0).get("name").stringValue());
+            HttpResponse<String> detail = httpClient.send(HttpRequest.newBuilder(URI.create(
+                    base + "/950025000")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, detail.statusCode());
+            assertEquals("Synthetic Catalog 25000", mapper.readTree(detail.body()).get("name").stringValue());
+            HttpResponse<String> invalid = httpClient.send(HttpRequest.newBuilder(URI.create(
+                    base + "?limit=101")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, invalid.statusCode());
+        } finally {
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE canonical_id BETWEEN 950000001 AND 950025000");
+        }
+    }
+
+    @Test
     @org.springframework.transaction.annotation.Transactional
     void foreverDbCatalogPublicationHandlesFullCatalogInOneTransaction() {
         int size = 24_000;

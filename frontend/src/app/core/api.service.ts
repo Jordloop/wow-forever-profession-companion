@@ -1,5 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
+import { map } from 'rxjs';
 
 export interface ProviderSource {
   key: string;
@@ -271,8 +272,23 @@ export interface MarketScopeRequest {
 export class ApiService {
   private readonly http = inject(HttpClient);
 
-  items(query = '') {
-    return this.http.get<CatalogItem[]>(`/api/v1/catalog/items?q=${encodeURIComponent(query)}`);
+  items(query = '', limit?: number, offset = 0) {
+    const url = `/api/v1/catalog/items?q=${encodeURIComponent(query)}`;
+    if (limit == null) return this.http.get<CatalogItem[]>(url);
+    return this.http
+      .get<CatalogItem[]>(`${url}&limit=${limit}&offset=${offset}`, { observe: 'response' })
+      .pipe(
+        map((response) => {
+          if (response.body == null) throw new Error('The catalog response is empty.');
+          return response.headers.get('X-Catalog-Paginated') === 'true'
+            ? response.body
+            : response.body.slice(offset, offset + limit);
+        }),
+      );
+  }
+
+  item(itemId: number) {
+    return this.http.get<CatalogItem>(`/api/v1/catalog/items/${itemId}`);
   }
 
   market(itemId: number) {

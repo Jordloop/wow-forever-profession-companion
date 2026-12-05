@@ -13,6 +13,7 @@ import java.util.stream.Collectors;
 import com.wowcompanion.reference.application.CanonicalReferenceIdentity;
 import com.wowcompanion.reference.application.ReferenceEffectiveRead;
 import com.wowcompanion.shared.application.InvalidRequestException;
+import com.wowcompanion.shared.application.ResourceNotFoundException;
 import com.wowcompanion.catalog.persistence.CatalogRepository;
 import com.wowcompanion.shared.application.ProviderSourceMetadata;
 import org.springframework.stereotype.Service;
@@ -35,16 +36,31 @@ public class CatalogService implements CatalogPublication {
     }
 
     public List<Map<String, Object>> items(String query) {
-        return repository.searchItems(query).stream()
-                .map(record -> {
-                    Map<String, Object> result = new LinkedHashMap<>(record);
-                    result.put("sources", ProviderSourceMetadata.fromJson(
-                            stringValue(result.remove("sourceLicenseMetadata"))));
-                    result.put("vendorSellSources", ProviderSourceMetadata.fromJson(
-                            stringValue(result.remove("vendorSellLicenseMetadata"))));
-                    return java.util.Collections.unmodifiableMap(result);
-                })
-                .toList();
+        return repository.searchItems(query).stream().map(CatalogService::itemView).toList();
+    }
+
+    public List<Map<String, Object>> items(String query, int limit, int offset) {
+        if (limit < 1 || limit > 100 || offset < 0) {
+            throw new InvalidRequestException("CATALOG_PAGE_INVALID",
+                    "Catalog pages must use a limit from 1 to 100 and a non-negative offset.");
+        }
+        return repository.searchItems(query, limit, offset).stream().map(CatalogService::itemView).toList();
+    }
+
+    public Map<String, Object> item(long canonicalId) {
+        return repository.findItem(canonicalId).stream().findFirst()
+                .map(CatalogService::itemView)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "CATALOG_ITEM_NOT_FOUND", "The catalog item was not found."));
+    }
+
+    private static Map<String, Object> itemView(Map<String, Object> record) {
+        Map<String, Object> result = new LinkedHashMap<>(record);
+        result.put("sources", ProviderSourceMetadata.fromJson(
+                stringValue(result.remove("sourceLicenseMetadata"))));
+        result.put("vendorSellSources", ProviderSourceMetadata.fromJson(
+                stringValue(result.remove("vendorSellLicenseMetadata"))));
+        return java.util.Collections.unmodifiableMap(result);
     }
 
     public List<Map<String, Object>> recipes(String profession) {

@@ -26,7 +26,30 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
 
     @Override
     public List<Map<String, Object>> searchItems(String query) {
-        return jdbc.queryForList("""
+        return jdbc.queryForList(itemSelect() + """
+            WHERE LOWER(name) LIKE LOWER(?)
+            ORDER BY name, canonical_id
+            """, "%" + query + "%");
+    }
+
+    @Override
+    public List<Map<String, Object>> searchItems(String query, int limit, int offset) {
+        return jdbc.queryForList(itemSelect() + """
+            WHERE LOWER(name) LIKE LOWER(?)
+            ORDER BY name, canonical_id
+            LIMIT ? OFFSET ?
+            """, "%" + query + "%", limit, offset);
+    }
+
+    @Override
+    public List<Map<String, Object>> findItem(long canonicalId) {
+        return jdbc.queryForList(itemSelect() + """
+            WHERE canonical_id = ?
+            """, canonicalId);
+    }
+
+    private static String itemSelect() {
+        return """
             SELECT canonical_id AS "id", name, vendor_sell_copper AS "vendorSellCopper",
                    retrieved_at AS "retrievedAt", verification_status AS "verificationStatus",
                    source_provider AS "sourceProvider",
@@ -37,9 +60,7 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
                    vendor_sell_retrieved_at AS "vendorSellRetrievedAt",
                    vendor_sell_license_metadata::text AS "vendorSellLicenseMetadata"
             FROM catalog_item
-            WHERE LOWER(name) LIKE LOWER(?)
-            ORDER BY name
-            """, "%" + query + "%");
+            """;
     }
 
     @Override
