@@ -1,0 +1,1671 @@
+<h1>{{ workspace.title }}</h1>
+<p class="muted">
+  Review, browse and correct profession references while keeping provider observations and user
+  evidence distinct.
+</p>
+
+@if (!loaded() && loading()) {
+  <section class="panel" role="status">Loading reference data…</section>
+}
+@if (error()) {
+  <section class="panel error" role="alert">
+    {{ error() }}
+    <button type="button" (click)="retryLoad()" [disabled]="loading()">Retry reference data</button>
+  </section>
+}
+@if (loading() && loaded()) {
+  <section class="panel" role="status">Refreshing reference data…</section>
+}
+@if (notice()) {
+  <section class="panel notice" role="status">{{ notice() }}</section>
+}
+
+<nav class="workspace-tabs" aria-label="Reference Data views">
+  <button
+    type="button"
+    [class.active]="view() === 'review'"
+    [attr.aria-current]="view() === 'review' ? 'page' : null"
+    (click)="view.set('review')"
+  >
+    Review
+  </button>
+  <button
+    type="button"
+    [class.active]="view() === 'browse'"
+    [attr.aria-current]="view() === 'browse' ? 'page' : null"
+    (click)="view.set('browse')"
+  >
+    Browse
+  </button>
+  <button
+    type="button"
+    [class.active]="view() === 'corrections'"
+    [attr.aria-current]="view() === 'corrections' ? 'page' : null"
+    (click)="view.set('corrections')"
+  >
+    Corrections
+  </button>
+  <button
+    type="button"
+    [class.active]="view() === 'gathering'"
+    [attr.aria-current]="view() === 'gathering' ? 'page' : null"
+    (click)="view.set('gathering')"
+  >
+    Gathering
+  </button>
+</nav>
+
+@if (view() === 'review') {
+  <div class="filter-bar">
+    <label
+      >Profession
+      <select
+        [ngModel]="profession"
+        (ngModelChange)="onProfessionChange($event)"
+        [disabled]="saving()"
+      >
+        <option value="Mining">Mining</option>
+        <option value="Herbalism">Herbalism</option>
+      </select>
+    </label>
+    <label
+      >Issue type
+      <select [ngModel]="issueTypeFilter()" (ngModelChange)="setIssueTypeFilter($event)">
+        <option value="ALL">All issues</option>
+        <option value="MISSING">Missing</option>
+        <option value="UNRESOLVED">Unresolved</option>
+        <option value="CONFLICTING">Conflicting</option>
+      </select>
+    </label>
+    <label class="search-filter"
+      >Record name
+      <input
+        type="search"
+        [ngModel]="reviewSearch()"
+        (ngModelChange)="setReviewSearch($event)"
+        placeholder="Filter records…"
+      />
+    </label>
+  </div>
+
+  <div class="master-detail review-layout">
+    <section class="panel list-panel">
+      <h2>Reference issues</h2>
+      @if (loaded() && !error() && filteredGaps().length === 0) {
+        <p class="empty-state">
+          {{
+            reviewSearch().trim() || issueTypeFilter() !== 'ALL'
+              ? 'No reference issues match these filters.'
+              : 'No missing or conflicting fields found in the loaded records.'
+          }}
+        </p>
+      } @else if (visibleGaps().length > 0) {
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Record</th>
+                <th scope="col">Field</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (gap of visibleGaps(); track gapKey(gap)) {
+                <tr [class.selected-row]="selectedGapKey() === gapKey(gap)">
+                  <th scope="row">
+                    <button
+                      type="button"
+                      class="row-select"
+                      [attr.aria-pressed]="selectedGapKey() === gapKey(gap)"
+                      (click)="selectedGap.set(gap)"
+                    >
+                      {{ gap.name }}
+                    </button>
+                  </th>
+                  <td>{{ fieldLabel(gap.fieldName) }}</td>
+                  <td>{{ gapStatusLabel(gap.status) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <nav class="pagination" aria-label="Reference issues pagination">
+          <span>{{ filteredGaps().length }} issues</span>
+          <div class="page-controls">
+            <button type="button" (click)="previousReviewPage()" [disabled]="reviewPage() === 0">
+              ‹
+            </button>
+            <span
+              >Page {{ reviewPage() + 1 }} of
+              {{ pageCount(filteredGaps().length, REVIEW_PAGE_SIZE) }}</span
+            >
+            <button
+              type="button"
+              (click)="nextReviewPage()"
+              [disabled]="reviewPage() + 1 >= pageCount(filteredGaps().length, REVIEW_PAGE_SIZE)"
+            >
+              ›
+            </button>
+          </div>
+        </nav>
+      }
+      <div class="loaded-count">Loaded records are assessed; coverage is not implied.</div>
+    </section>
+
+    <section class="panel detail-panel" aria-live="polite">
+      @if (selectedGapForDetails(); as gap) {
+        <h2>{{ gap.name }}</h2>
+        <p class="muted">{{ gap.record.profession }} · {{ recordTypeLabel(gap.record) }}</p>
+        <div class="detail-summary">
+          <div>
+            <span class="detail-label">Field</span>
+            <strong>{{ fieldLabel(gap.fieldName) }}</strong>
+          </div>
+          <div>
+            <span class="detail-label">Status</span>
+            <strong>{{ gapStatusLabel(gap.status) }}</strong>
+          </div>
+          <div>
+            <span class="detail-label">Effective value</span>
+            <strong>{{
+              fieldValue(
+                gap.fieldName,
+                gap.field ? gap.field.effectiveValue : recordFieldValue(gap.record, gap.fieldName)
+              )
+            }}</strong>
+          </div>
+          <div>
+            <span class="detail-label">Underlying source value</span>
+            <strong>{{ fieldValue(gap.fieldName, gap.field?.sourceValue ?? null) }}</strong>
+          </div>
+        </div>
+        <section class="issue-explanation">
+          <h3>Selected issue</h3>
+          <p>{{ gap.reason }}</p>
+          @if (gap.field?.precedence === 'MANUAL') {
+            <p>A manual override is effective; the provider value remains available below.</p>
+          }
+          @if (gap.field?.unresolved) {
+            <p>The existing correction or reference identity remains unresolved.</p>
+          }
+        </section>
+        @if (canCorrect(gap.record, gap.fieldName)) {
+          <button type="button" class="primary" (click)="correctGap(gap)" [disabled]="saving()">
+            Add manual correction
+          </button>
+        }
+        <details class="data-details">
+          <summary>Data details</summary>
+          <dl class="data-grid">
+            <dt>Record type</dt>
+            <dd>{{ recordTypeLabel(gap.record) }}</dd>
+            <dt>Canonical identity</dt>
+            <dd>{{ recordIdentity(gap.record) }}</dd>
+            <dt>Field key</dt>
+            <dd>{{ gap.fieldName }}</dd>
+            @if (gap.field) {
+              <dt>Precedence</dt>
+              <dd>{{ precedenceLabel(gap.field.precedence) }}</dd>
+              <dt>Verification</dt>
+              <dd>{{ verificationLabel(gap.field.verificationStatus) }}</dd>
+              <dt>Source provider</dt>
+              <dd>{{ providerLabel(gap.field.sourceProvider) }}</dd>
+              <dt>Provenance</dt>
+              <dd>{{ formatMissing(gap.field.provenance) }}</dd>
+            }
+          </dl>
+          @if (gap.field; as field) {
+            @for (source of field.sources; track sourceKey(source)) {
+              <div class="source-observation">
+                <strong>Source observation:</strong> {{ fieldValue(gap.fieldName, source.value) }} ·
+                {{ providerLabel(source.provider) }} ·
+                {{ verificationLabel(source.verificationStatus) }} ·
+                {{ source.eligible ? 'Eligible' : 'Not eligible' }}
+                · Observed
+                <time [attr.datetime]="source.sourceObservedAt" [title]="source.sourceObservedAt">
+                  {{ dateTime(source.sourceObservedAt) }}
+                </time>
+                · Retrieved
+                <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
+                  {{ dateTime(source.retrievedAt) }}
+                </time>
+                @if (source.provenance) {
+                  · {{ source.provenance }}
+                }
+                <app-source-attribution
+                  [sources]="attributionForSources([source])"
+                  [providerSources]="source.sources ?? []"
+                />
+              </div>
+            }
+            @for (assertion of field.assertions; track assertionKey(assertion)) {
+              <div class="source-observation">
+                <strong>Manual assertion:</strong>
+                {{ fieldValue(gap.fieldName, assertion.value) }} ·
+                {{ verificationLabel(assertion.verificationStatus) }} ·
+                {{ evidenceLabel(assertion.evidenceKind) }} ·
+                {{ assertion.evidenceNote || 'No evidence note' }}
+                @if (assertion.evidenceUrl) {
+                  ·
+                  <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer">
+                    Open evidence
+                  </a>
+                }
+              </div>
+            }
+            @if (field.correctionEvidenceUrl) {
+              <a [href]="field.correctionEvidenceUrl" target="_blank" rel="noopener noreferrer">
+                Open correction evidence
+              </a>
+            }
+            @if (field.correctionEvidenceNote) {
+              <p>Correction evidence: {{ field.correctionEvidenceNote }}</p>
+            }
+          }
+          @if (gapNameSources(gap).length > 0) {
+            <app-source-attribution
+              label="Record name source:"
+              [sources]="gapNameSources(gap)"
+              [providerSources]="gap.field ? providerSourcesForSources(gap.field.sources) : []"
+            />
+          }
+        </details>
+      } @else {
+        <p class="empty-state">Select a reference issue to inspect its values and evidence.</p>
+      }
+    </section>
+  </div>
+  <p class="coverage-note">
+    Review covers loaded records only. It does not establish complete reference coverage.
+  </p>
+}
+
+@if (view() === 'browse') {
+  <div class="filter-bar">
+    <label
+      >Profession
+      <select
+        [ngModel]="profession"
+        (ngModelChange)="onProfessionChange($event)"
+        [disabled]="saving()"
+      >
+        <option value="Mining">Mining</option>
+        <option value="Herbalism">Herbalism</option>
+      </select>
+    </label>
+    <label
+      >Record type
+      <select [ngModel]="browseTypeFilter()" (ngModelChange)="setBrowseTypeFilter($event)">
+        <option value="ALL">All records</option>
+        <option value="training">Training ranks</option>
+        <option value="gathering">Gathering resources</option>
+        <option value="recipe">Recipes</option>
+        <option value="recipe_material">Recipe materials</option>
+      </select>
+    </label>
+    <label class="search-filter"
+      >Record name
+      <input
+        type="search"
+        [ngModel]="browseSearch()"
+        (ngModelChange)="setBrowseSearch($event)"
+        placeholder="Filter records…"
+      />
+    </label>
+  </div>
+
+  <div class="master-detail browse-layout">
+    <section class="panel list-panel">
+      <h2>Records</h2>
+      @if (loaded() && !error() && filteredBrowseRecords().length === 0) {
+        <p class="empty-state">No reference records match these filters.</p>
+      } @else if (visibleBrowseRecords().length > 0) {
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Type</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (entry of visibleBrowseRecords(); track entry.key) {
+                <tr [class.selected-row]="selectedBrowseRecordKey() === entry.key">
+                  <th scope="row">
+                    <button
+                      type="button"
+                      class="row-select"
+                      [attr.aria-pressed]="selectedBrowseRecordKey() === entry.key"
+                      (click)="selectBrowseRecord(entry)"
+                    >
+                      {{ entry.name }}
+                    </button>
+                  </th>
+                  <td>{{ entry.typeLabel }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <nav class="pagination" aria-label="Reference records pagination">
+          <span>{{ filteredBrowseRecords().length }} records</span>
+          <div class="page-controls">
+            <button type="button" (click)="previousBrowsePage()" [disabled]="browsePage() === 0">
+              ‹
+            </button>
+            <span
+              >Page {{ browsePage() + 1 }} of
+              {{ pageCount(filteredBrowseRecords().length, BROWSE_PAGE_SIZE) }}</span
+            >
+            <button
+              type="button"
+              (click)="nextBrowsePage()"
+              [disabled]="
+                browsePage() + 1 >= pageCount(filteredBrowseRecords().length, BROWSE_PAGE_SIZE)
+              "
+            >
+              ›
+            </button>
+          </div>
+        </nav>
+      }
+    </section>
+
+    <section class="panel detail-panel" aria-live="polite">
+      @if (selectedBrowseForDetails(); as entry) {
+        @if (entry.kind === 'reference') {
+          <h2>{{ entry.name }}</h2>
+          <p class="muted">{{ entry.record.profession }} · {{ recordTypeLabel(entry.record) }}</p>
+          @if (!entry.record.displayName && entry.record.sourceDisplayName) {
+            @if (entry.record.sourceDisplayNameFromCatalog) {
+              <app-source-attribution
+                label="Catalog name source:"
+                [sources]="attributionForProvider(entry.record.itemSourceProvider)"
+              />
+            } @else {
+              <app-source-attribution
+                label="Record name source:"
+                [sources]="
+                  attributionForValue(
+                    entry.record.fields['displayName']?.sources ?? [],
+                    entry.record.sourceDisplayName
+                  )
+                "
+                [providerSources]="
+                  providerSourcesForSources(entry.record.fields['displayName']?.sources ?? [])
+                "
+              />
+            }
+          }
+          <h3>Reference values</h3>
+          <div class="table-scroll detail-table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Field</th>
+                  <th scope="col">Effective value</th>
+                  <th scope="col">Source</th>
+                  <th scope="col"><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (field of browseFieldRows(entry.record); track field.name) {
+                  <tr>
+                    <th scope="row">{{ field.label }}</th>
+                    <td>{{ fieldValue(field.name, field.value) }}</td>
+                    <td>
+                      {{ fieldSourceLabel(field.field, entry.record, field.name) }}
+                      @if (browseFieldAttribution(field.field, entry.record).length > 0) {
+                        <app-source-attribution
+                          [sources]="browseFieldAttribution(field.field, entry.record)"
+                          [providerSources]="providerSourcesForField(field.field)"
+                        />
+                      }
+                    </td>
+                    <td>
+                      @if (canCorrect(entry.record, field.name)) {
+                        <button
+                          type="button"
+                          class="secondary"
+                          (click)="beginCorrection(entry.record, field.name)"
+                          [disabled]="saving()"
+                        >
+                          Correct
+                        </button>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+          <details class="data-details">
+            <summary>Data details</summary>
+            <dl class="data-grid">
+              <dt>Canonical identity</dt>
+              <dd>{{ entry.record.subjectKey }}</dd>
+              <dt>Context key</dt>
+              <dd>{{ formatMissing(entry.record.contextKey) }}</dd>
+              <dt>Record verification</dt>
+              <dd>{{ verificationLabel(entry.record.verificationStatus) }}</dd>
+              <dt>Record provenance</dt>
+              <dd>{{ formatMissing(entry.record.provenance) }}</dd>
+            </dl>
+            @for (field of browseFieldRows(entry.record); track field.name) {
+              @if (field.field; as observation) {
+                <h4>{{ field.label }} · {{ precedenceLabel(observation.precedence) }}</h4>
+                <p>Underlying value: {{ fieldValue(field.name, observation.sourceValue) }}</p>
+                @for (source of observation.sources; track sourceKey(source)) {
+                  <div class="source-observation">
+                    {{ fieldValue(field.name, source.value) }} ·
+                    {{ providerLabel(source.provider) }} ·
+                    {{ verificationLabel(source.verificationStatus) }} ·
+                    {{ source.eligible ? 'Eligible' : 'Not eligible' }} · Observed
+                    <time
+                      [attr.datetime]="source.sourceObservedAt"
+                      [title]="source.sourceObservedAt"
+                    >
+                      {{ dateTime(source.sourceObservedAt) }}
+                    </time>
+                    · Retrieved
+                    <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
+                      {{ dateTime(source.retrievedAt) }}
+                    </time>
+                    @if (source.provenance) {
+                      · {{ source.provenance }}
+                    }
+                    <app-source-attribution
+                      [sources]="attributionForSources([source])"
+                      [providerSources]="source.sources ?? []"
+                    />
+                  </div>
+                }
+                @for (assertion of observation.assertions; track assertionKey(assertion)) {
+                  <div class="source-observation">
+                    Manual assertion: {{ fieldValue(field.name, assertion.value) }} ·
+                    {{ verificationLabel(assertion.verificationStatus) }} ·
+                    {{ evidenceLabel(assertion.evidenceKind) }} ·
+                    {{ assertion.confirmedAt || 'Not confirmed' }} ·
+                    {{ assertion.evidenceNote || 'No evidence note' }}
+                    @if (assertion.evidenceUrl) {
+                      ·
+                      <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer">
+                        Open evidence
+                      </a>
+                    }
+                  </div>
+                }
+                @if (observation.correctionEvidenceUrl) {
+                  <a
+                    [href]="observation.correctionEvidenceUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open correction evidence
+                  </a>
+                }
+                @if (observation.correctionEvidenceNote) {
+                  <p>Correction evidence: {{ observation.correctionEvidenceNote }}</p>
+                }
+              }
+            }
+          </details>
+        } @else if (entry.kind === 'recipe') {
+          <h2>{{ displayValue(entry.record.name) }}</h2>
+          <p class="muted">{{ entry.record.profession }} · Recipe</p>
+          <div class="recipe-summary">
+            <span>Output: {{ displayValue(entry.record.outputItemName) }}</span>
+            <span>Quantity: {{ recipeOutput(entry.record) }}</span>
+            <span>Skill thresholds: {{ recipeThresholds(entry.record) }}</span>
+            <span>
+              Training:
+              {{
+                entry.record.trainingRequirements?.length
+                  ? entry.record.trainingRequirements.join(', ')
+                  : '--'
+              }}
+            </span>
+          </div>
+          <h3>Reference values</h3>
+          <div class="table-scroll detail-table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Field</th>
+                  <th scope="col">Effective value</th>
+                  <th scope="col">Source</th>
+                  <th scope="col"><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (field of browseFieldRows(entry.record); track field.name) {
+                  <tr>
+                    <th scope="row">{{ field.label }}</th>
+                    <td>{{ fieldValue(field.name, field.value) }}</td>
+                    <td>
+                      {{ fieldSourceLabel(field.field, entry.record, field.name) }}
+                      @if (browseFieldAttribution(field.field, entry.record).length > 0) {
+                        <app-source-attribution
+                          [sources]="browseFieldAttribution(field.field, entry.record)"
+                          [providerSources]="providerSourcesForField(field.field)"
+                        />
+                      }
+                    </td>
+                    <td>
+                      @if (canCorrect(entry.record, field.name)) {
+                        <button
+                          type="button"
+                          class="secondary"
+                          (click)="beginRecipeCorrection(entry.record, field.name)"
+                          [disabled]="saving()"
+                        >
+                          Correct
+                        </button>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+          <section class="materials-section">
+            <h3>Materials</h3>
+            @if (selectedRecipeId() === entry.record.id && loadingMaterials()) {
+              <p role="status">Loading recipe materials…</p>
+            } @else if (selectedRecipeId() !== entry.record.id) {
+              <p>Select the recipe in the record list to load its materials.</p>
+            } @else if (error() && materialsForRecipeId() !== entry.record.id) {
+              <p class="error" role="alert">
+                Recipe materials could not be loaded.
+                <button
+                  type="button"
+                  (click)="selectRecipe(entry.record)"
+                  [disabled]="loadingMaterials()"
+                >
+                  Retry materials
+                </button>
+              </p>
+            } @else if (materialsForRecipeId() === entry.record.id && materials().length === 0) {
+              <p>No material references are recorded for this recipe.</p>
+            } @else if (materialsForRecipeId() === entry.record.id) {
+              <div class="table-scroll detail-table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Material</th>
+                      <th scope="col">Effective quantity</th>
+                      <th scope="col">Source</th>
+                      <th scope="col"><span class="sr-only">Actions</span></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (
+                      material of materials();
+                      track material.recipeId + ':' + material.itemId
+                    ) {
+                      <tr>
+                        <th scope="row">
+                          <button
+                            type="button"
+                            class="row-select"
+                            (click)="selectBrowseMaterial(material)"
+                          >
+                            {{ material.name }}
+                          </button>
+                        </th>
+                        <td>
+                          {{
+                            fieldValue(
+                              'quantity',
+                              material.effectiveFields['quantity']
+                                ? material.effectiveFields['quantity'].effectiveValue
+                                : material.quantity
+                            )
+                          }}
+                        </td>
+                        <td>
+                          {{
+                            fieldSourceLabel(
+                              material.effectiveFields['quantity'] ?? null,
+                              material,
+                              'quantity'
+                            )
+                          }}
+                          @if (attributionForProvider(material.itemSourceProvider).length > 0) {
+                            <app-source-attribution
+                              [sources]="attributionForProvider(material.itemSourceProvider)"
+                              [providerSources]="material.sources ?? []"
+                            />
+                          }
+                        </td>
+                        <td>
+                          @if (canCorrect(material, 'quantity')) {
+                            <button
+                              type="button"
+                              class="secondary"
+                              (click)="beginMaterialCorrection(material, 'quantity')"
+                              [disabled]="saving()"
+                            >
+                              Correct
+                            </button>
+                          }
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+              @for (material of materials(); track material.recipeId + ':' + material.itemId) {
+                <details class="data-details compact-details">
+                  <summary>{{ material.name }} · Data details</summary>
+                  <dl class="data-grid">
+                    <dt>Canonical item ID</dt>
+                    <dd>{{ material.itemId }}</dd>
+                    <dt>Item provider</dt>
+                    <dd>{{ providerLabel(material.itemSourceProvider) }}</dd>
+                    <dt>Source observed</dt>
+                    <dd>
+                      <time
+                        [attr.datetime]="material.itemSourceObservedAt"
+                        [title]="material.itemSourceObservedAt"
+                      >
+                        {{ dateTime(material.itemSourceObservedAt) }}
+                      </time>
+                    </dd>
+                    <dt>Retrieved</dt>
+                    <dd>
+                      <time
+                        [attr.datetime]="material.itemRetrievedAt"
+                        [title]="material.itemRetrievedAt"
+                      >
+                        {{ dateTime(material.itemRetrievedAt) }}
+                      </time>
+                    </dd>
+                    <dt>Provenance</dt>
+                    <dd>{{ formatMissing(material.provenance) }}</dd>
+                  </dl>
+                  @for (field of browseFieldRows(material); track field.name) {
+                    @if (field.field; as observation) {
+                      <p>
+                        {{ field.label }} underlying value:
+                        {{ fieldValue(field.name, observation.sourceValue) }}
+                      </p>
+                      @for (source of observation.sources; track sourceKey(source)) {
+                        <div class="source-observation">
+                          {{ fieldValue(field.name, source.value) }} ·
+                          {{ providerLabel(source.provider) }} · {{ source.provenance }} · Observed
+                          {{ dateTime(source.sourceObservedAt) }} · Retrieved
+                          {{ dateTime(source.retrievedAt) }}
+                          <app-source-attribution
+                            [sources]="attributionForSources([source])"
+                            [providerSources]="source.sources ?? []"
+                          />
+                        </div>
+                      }
+                    }
+                  }
+                </details>
+              }
+            }
+          </section>
+          <details class="data-details">
+            <summary>Data details</summary>
+            <dl class="data-grid">
+              <dt>Canonical recipe ID</dt>
+              <dd>{{ entry.record.id }}</dd>
+              <dt>Source classification</dt>
+              <dd>{{ formatMissing(entry.record.sourceClassification) }}</dd>
+              <dt>Category</dt>
+              <dd>{{ formatMissing(entry.record.category) }}</dd>
+              <dt>Parent category</dt>
+              <dd>{{ formatMissing(entry.record.categoryParent) }}</dd>
+              <dt>Output item ID</dt>
+              <dd>{{ formatMissing(entry.record.outputItemId) }}</dd>
+              <dt>Output item provider</dt>
+              <dd>{{ providerLabel(entry.record.outputItemSourceProvider) }}</dd>
+              <dt>Output observed</dt>
+              <dd>
+                <time
+                  [attr.datetime]="entry.record.outputItemSourceObservedAt"
+                  [title]="entry.record.outputItemSourceObservedAt"
+                >
+                  {{ dateTime(entry.record.outputItemSourceObservedAt) }}
+                </time>
+              </dd>
+              <dt>Output retrieved</dt>
+              <dd>
+                <time
+                  [attr.datetime]="entry.record.outputItemRetrievedAt"
+                  [title]="entry.record.outputItemRetrievedAt"
+                >
+                  {{ dateTime(entry.record.outputItemRetrievedAt) }}
+                </time>
+              </dd>
+              <dt>Recipe provider</dt>
+              <dd>{{ providerLabel(entry.record.sourceProvider) }}</dd>
+              <dt>Recipe provenance</dt>
+              <dd>{{ formatMissing(entry.record.provenance) }}</dd>
+            </dl>
+            @if (
+              attributionForProvider(entry.record.sourceProvider, entry.record.provenance).length >
+              0
+            ) {
+              <app-source-attribution
+                [sources]="
+                  attributionForProvider(entry.record.sourceProvider, entry.record.provenance)
+                "
+                [providerSources]="entry.record.sources ?? []"
+              />
+            }
+            @for (field of browseFieldRows(entry.record); track field.name) {
+              @if (field.field; as observation) {
+                <h4>{{ field.label }} · {{ precedenceLabel(observation.precedence) }}</h4>
+                <p>Underlying value: {{ fieldValue(field.name, observation.sourceValue) }}</p>
+                @for (source of observation.sources; track sourceKey(source)) {
+                  <div class="source-observation">
+                    {{ fieldValue(field.name, source.value) }} ·
+                    {{ providerLabel(source.provider) }} ·
+                    {{ verificationLabel(source.verificationStatus) }} ·
+                    {{ source.eligible ? 'Eligible' : 'Not eligible' }} · Observed
+                    <time
+                      [attr.datetime]="source.sourceObservedAt"
+                      [title]="source.sourceObservedAt"
+                    >
+                      {{ dateTime(source.sourceObservedAt) }}
+                    </time>
+                    · Retrieved
+                    <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
+                      {{ dateTime(source.retrievedAt) }}
+                    </time>
+                    @if (source.provenance) {
+                      · {{ source.provenance }}
+                    }
+                    <app-source-attribution
+                      [sources]="attributionForSources([source])"
+                      [providerSources]="source.sources ?? []"
+                    />
+                  </div>
+                }
+                @for (assertion of observation.assertions; track assertionKey(assertion)) {
+                  <div class="source-observation">
+                    Manual assertion: {{ fieldValue(field.name, assertion.value) }} ·
+                    {{ verificationLabel(assertion.verificationStatus) }} ·
+                    {{ evidenceLabel(assertion.evidenceKind) }} ·
+                    {{ assertion.confirmedAt || 'Not confirmed' }} ·
+                    {{ assertion.evidenceNote || 'No evidence note' }}
+                    @if (assertion.evidenceUrl) {
+                      ·
+                      <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer">
+                        Open evidence
+                      </a>
+                    }
+                  </div>
+                }
+                @if (observation.correctionEvidenceUrl) {
+                  <a
+                    [href]="observation.correctionEvidenceUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open correction evidence
+                  </a>
+                }
+                @if (observation.correctionEvidenceNote) {
+                  <p>Correction evidence: {{ observation.correctionEvidenceNote }}</p>
+                }
+              }
+            }
+          </details>
+        } @else {
+          <h2>{{ entry.record.name }}</h2>
+          <p class="muted">{{ entry.record.profession }} · Recipe material</p>
+          <table>
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>Effective value</th>
+                <th>Source</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (field of browseFieldRows(entry.record); track field.name) {
+                <tr>
+                  <th>{{ field.label }}</th>
+                  <td>{{ fieldValue(field.name, field.value) }}</td>
+                  <td>
+                    {{ fieldSourceLabel(field.field, entry.record, field.name) }}
+                    @if (browseFieldAttribution(field.field, entry.record).length > 0) {
+                      <app-source-attribution
+                        [sources]="browseFieldAttribution(field.field, entry.record)"
+                        [providerSources]="providerSourcesForField(field.field)"
+                      />
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+          @if (canCorrect(entry.record, 'quantity')) {
+            <button
+              type="button"
+              class="secondary"
+              (click)="beginMaterialCorrection(entry.record, 'quantity')"
+              [disabled]="saving()"
+            >
+              Correct material quantity
+            </button>
+          }
+          <details class="data-details">
+            <summary>Data details</summary>
+            <dl class="data-grid">
+              <dt>Canonical item ID</dt>
+              <dd>{{ entry.record.itemId }}</dd>
+              <dt>Recipe ID</dt>
+              <dd>{{ entry.record.recipeId }}</dd>
+              <dt>Provider</dt>
+              <dd>{{ providerLabel(entry.record.itemSourceProvider) }}</dd>
+              <dt>Provenance</dt>
+              <dd>{{ formatMissing(entry.record.provenance) }}</dd>
+            </dl>
+          </details>
+        }
+      } @else {
+        <p class="empty-state">Select a record to inspect its effective values and provenance.</p>
+      }
+    </section>
+  </div>
+}
+
+@if (view() === 'corrections') {
+  <div class="section-heading">
+    <div>
+      <h2>Manual corrections and review items</h2>
+      <p class="muted">
+        Overrides remain separate from provider values and retain their review lifecycle.
+      </p>
+    </div>
+    <button type="button" class="primary" (click)="openNewCorrection()">Add correction</button>
+  </div>
+  <div class="filter-bar">
+    <label
+      >Profession
+      <select
+        [ngModel]="correctionProfessionFilter()"
+        (ngModelChange)="setCorrectionProfessionFilter($event)"
+      >
+        <option value="ALL">All professions</option>
+        <option value="Mining">Mining</option>
+        <option value="Herbalism">Herbalism</option>
+        <option value="UNRESOLVED">Unresolved</option>
+      </select>
+    </label>
+    <label class="search-filter"
+      >Record name
+      <input
+        type="search"
+        [ngModel]="correctionSearch()"
+        (ngModelChange)="setCorrectionSearch($event)"
+        placeholder="Filter corrections…"
+      />
+    </label>
+  </div>
+  <div class="master-detail corrections-layout">
+    <section class="panel list-panel">
+      <h2>Corrections</h2>
+      @if (loaded() && !error() && filteredCorrections().length === 0) {
+        <p class="empty-state">
+          {{
+            corrections().length === 0
+              ? 'No manual corrections or legacy review items.'
+              : 'No corrections match these filters.'
+          }}
+        </p>
+      } @else if (visibleCorrections().length > 0) {
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Record</th>
+                <th scope="col">Field</th>
+                <th scope="col">Source value</th>
+                <th scope="col">Override</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (correction of visibleCorrections(); track correction.id) {
+                <tr [class.selected-row]="selectedCorrectionId() === correction.id">
+                  <th scope="row">
+                    <button
+                      type="button"
+                      class="row-select"
+                      [attr.aria-pressed]="selectedCorrectionId() === correction.id"
+                      (click)="selectedCorrection.set(correction)"
+                    >
+                      {{ correctionRecordName(correction) }}
+                    </button>
+                  </th>
+                  <td>{{ fieldLabel(correction.fieldName) }}</td>
+                  <td>{{ fieldValue(correction.fieldName, correctionSourceValue(correction)) }}</td>
+                  <td>{{ fieldValue(correction.fieldName, correction.correctedValue) }}</td>
+                  <td>{{ correctionStatusLabel(correction) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <nav class="pagination" aria-label="Corrections pagination">
+          <span>{{ filteredCorrections().length }} corrections</span>
+          <div class="page-controls">
+            <button
+              type="button"
+              (click)="previousCorrectionPage()"
+              [disabled]="correctionPage() === 0"
+            >
+              ‹
+            </button>
+            <span
+              >Page {{ correctionPage() + 1 }} of
+              {{ pageCount(filteredCorrections().length, CORRECTION_PAGE_SIZE) }}</span
+            >
+            <button
+              type="button"
+              (click)="nextCorrectionPage()"
+              [disabled]="
+                correctionPage() + 1 >=
+                pageCount(filteredCorrections().length, CORRECTION_PAGE_SIZE)
+              "
+            >
+              ›
+            </button>
+          </div>
+        </nav>
+      }
+    </section>
+    <section class="panel detail-panel" aria-live="polite">
+      @if (selectedCorrectionForDetails(); as correction) {
+        <h2>{{ correctionRecordName(correction) }}</h2>
+        <p class="muted">
+          {{ correction.profession || 'Profession unresolved' }} ·
+          {{ subjectTypeLabel(correction.subjectType) }} · {{ fieldLabel(correction.fieldName) }}
+        </p>
+        @if (correction.resolutionIssue) {
+          <p class="error" role="alert">{{ correction.resolutionIssue }}</p>
+        }
+        <div class="detail-summary">
+          <div>
+            <span class="detail-label">Source value</span>
+            <strong>{{
+              fieldValue(correction.fieldName, correctionSourceValue(correction))
+            }}</strong>
+          </div>
+          <div>
+            <span class="detail-label">Override</span>
+            <strong>{{ fieldValue(correction.fieldName, correction.correctedValue) }}</strong>
+          </div>
+          <div>
+            <span class="detail-label">Status</span>
+            <strong>{{ correctionStatusLabel(correction) }}</strong>
+          </div>
+          <div>
+            <span class="detail-label">Verification</span>
+            <strong>{{ verificationLabel(correction.verificationStatus) }}</strong>
+          </div>
+        </div>
+        @if (correction.verificationStatus === 'USER_CONFIRMED') {
+          <p>User-confirmed; this is not independent or provider verification.</p>
+        }
+        @if (correction.evidenceKind || correction.evidenceNote || correction.evidenceUrl) {
+          <section class="issue-explanation">
+            <h3>Evidence</h3>
+            <p>{{ evidenceLabel(correction.evidenceKind) }}</p>
+            @if (correction.evidenceNote) {
+              <p>{{ correction.evidenceNote }}</p>
+            }
+            @if (correction.evidenceUrl) {
+              <a [href]="correction.evidenceUrl" target="_blank" rel="noopener noreferrer">
+                Open evidence
+              </a>
+            }
+          </section>
+        }
+        <div class="actions">
+          @if (correction.state === 'ACTIVE') {
+            <button
+              type="button"
+              class="secondary"
+              (click)="editCorrection(correction)"
+              [disabled]="saving()"
+            >
+              Edit
+            </button>
+            @if (correction.verificationStatus === 'UNVERIFIED') {
+              <button
+                type="button"
+                class="secondary"
+                (click)="confirmCorrection(correction)"
+                [disabled]="saving()"
+              >
+                Confirm as user
+              </button>
+            }
+          } @else {
+            <button
+              type="button"
+              class="secondary"
+              (click)="reviewCorrection(correction)"
+              [disabled]="saving()"
+            >
+              Resolve review item
+            </button>
+          }
+          <button
+            type="button"
+            class="danger"
+            (click)="removeCorrection(correction)"
+            [disabled]="saving()"
+          >
+            Remove
+          </button>
+        </div>
+        <details class="data-details">
+          <summary>Data details</summary>
+          <dl class="data-grid">
+            <dt>Correction ID</dt>
+            <dd>{{ correction.id }}</dd>
+            <dt>Subject type</dt>
+            <dd>{{ correction.subjectType }}</dd>
+            <dt>Subject key</dt>
+            <dd>{{ correction.subjectKey }}</dd>
+            <dt>Context key</dt>
+            <dd>{{ formatMissing(correction.contextKey) }}</dd>
+            <dt>Precedence</dt>
+            <dd>{{ precedenceLabel(correction.precedence) }}</dd>
+            <dt>Evidence type</dt>
+            <dd>{{ evidenceLabel(correction.evidenceKind) }}</dd>
+            <dt>Confirmed</dt>
+            <dd>{{ correction.confirmedAt || 'Not confirmed' }}</dd>
+          </dl>
+        </details>
+      } @else {
+        <p class="empty-state">Select a correction or legacy review item.</p>
+      }
+    </section>
+  </div>
+}
+
+@if (view() === 'gathering') {
+  <div class="section-heading">
+    <div>
+      <h2>Manual gathering references</h2>
+      <p class="muted">
+        User-entered assertions stay distinct from effective provider reference records.
+      </p>
+    </div>
+    <button type="button" class="primary" (click)="openAssertionForm()" [disabled]="saving()">
+      Add reference
+    </button>
+  </div>
+  <div class="filter-bar">
+    <label
+      >Profession
+      <select
+        [ngModel]="profession"
+        (ngModelChange)="onProfessionChange($event)"
+        [disabled]="saving()"
+      >
+        <option value="Mining">Mining</option>
+        <option value="Herbalism">Herbalism</option>
+      </select>
+    </label>
+    <label class="search-filter"
+      >Resource name
+      <input
+        type="search"
+        [ngModel]="gatheringSearch()"
+        (ngModelChange)="setGatheringSearch($event)"
+        placeholder="Filter resources…"
+      />
+    </label>
+  </div>
+  <section class="panel">
+    <h2>Manual assertions</h2>
+    @if (loaded() && !error() && filteredAssertions().length === 0) {
+      <p class="empty-state">
+        {{
+          gatheringSearch().trim()
+            ? 'No manual assertions match this filter.'
+            : 'No manual gathering references are recorded.'
+        }}
+      </p>
+    } @else if (visibleAssertions().length > 0) {
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Resource</th>
+              <th scope="col">Profession</th>
+              <th scope="col">Min. skill</th>
+              <th scope="col">Eligibility</th>
+              <th scope="col">Evidence</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (assertion of visibleAssertions(); track assertion.id) {
+              <tr [class.selected-row]="selectedAssertionId() === assertion.id">
+                <th scope="row">
+                  <button
+                    type="button"
+                    class="row-select"
+                    [attr.aria-pressed]="selectedAssertionId() === assertion.id"
+                    (click)="selectedGatheringAssertion.set(assertion)"
+                  >
+                    {{ assertion.displayName }}
+                  </button>
+                </th>
+                <td>{{ assertion.profession }}</td>
+                <td>{{ formatMissing(assertion.minimumSkill) }}</td>
+                <td>{{ eligibilityLabel(assertion.eligibilityStatus) }}</td>
+                <td>{{ evidenceLabel(assertion.evidenceKind) }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+      <nav class="pagination" aria-label="Gathering assertions pagination">
+        <span>{{ filteredAssertions().length }} references</span>
+        <div class="page-controls">
+          <button
+            type="button"
+            (click)="previousGatheringPage()"
+            [disabled]="gatheringPage() === 0"
+          >
+            ‹
+          </button>
+          <span
+            >Page {{ gatheringPage() + 1 }} of
+            {{ pageCount(filteredAssertions().length, GATHERING_PAGE_SIZE) }}</span
+          >
+          <button
+            type="button"
+            (click)="nextGatheringPage()"
+            [disabled]="
+              gatheringPage() + 1 >= pageCount(filteredAssertions().length, GATHERING_PAGE_SIZE)
+            "
+          >
+            ›
+          </button>
+        </div>
+      </nav>
+    }
+    @if (selectedAssertionForDetails(); as assertion) {
+      <div class="selected-details">
+        <h3>{{ assertion.displayName }}</h3>
+        <p>
+          {{ assertion.profession }} · {{ eligibilityLabel(assertion.eligibilityStatus) }} · Min.
+          skill {{ formatMissing(assertion.minimumSkill) }}
+        </p>
+        <p>{{ verificationLabel(assertion.verificationStatus) }} · {{ assertion.provenance }}</p>
+        @if (assertion.verificationStatus === 'USER_CONFIRMED') {
+          <p>User-confirmed; not independently or provider verified.</p>
+        }
+        @if (assertion.evidenceNote) {
+          <p>{{ assertion.evidenceNote }}</p>
+        }
+        @if (assertion.evidenceUrl) {
+          <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer"
+            >Open evidence</a
+          >
+        }
+        <div class="actions">
+          <button
+            type="button"
+            class="secondary"
+            (click)="beginAssertionCorrection(assertion, 'eligibilityStatus')"
+            [disabled]="saving()"
+          >
+            Correct eligibility
+          </button>
+          @if (assertion.verificationStatus === 'UNVERIFIED') {
+            <button
+              type="button"
+              class="secondary"
+              (click)="confirmAssertion(assertion)"
+              [disabled]="saving()"
+            >
+              Confirm as user
+            </button>
+          }
+          <button
+            type="button"
+            class="danger"
+            (click)="removeAssertion(assertion)"
+            [disabled]="saving()"
+          >
+            Remove
+          </button>
+        </div>
+        <details class="data-details">
+          <summary>Data details</summary>
+          <dl class="data-grid">
+            <dt>Assertion ID</dt>
+            <dd>{{ assertion.id }}</dd>
+            <dt>Canonical item ID</dt>
+            <dd>{{ assertion.subjectKey }}</dd>
+            <dt>Evidence type</dt>
+            <dd>{{ evidenceLabel(assertion.evidenceKind) }}</dd>
+            <dt>Confirmed</dt>
+            <dd>{{ assertion.confirmedAt || 'Not confirmed' }}</dd>
+            <dt>Catalog item source</dt>
+            <dd>{{ providerLabel(assertion.itemSourceProvider) }}</dd>
+          </dl>
+          @if (attributionForProvider(assertion.itemSourceProvider).length > 0) {
+            <app-source-attribution
+              [sources]="attributionForProvider(assertion.itemSourceProvider)"
+            />
+          }
+        </details>
+      </div>
+    }
+  </section>
+
+  <section class="panel">
+    <h2>Effective gathering references</h2>
+    <p class="muted">
+      Provider and effective values are shown separately from manual assertions above.
+    </p>
+    @if (filteredGatheringReferences().length === 0) {
+      <p class="empty-state">No effective gathering references match this filter.</p>
+    } @else {
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Resource</th>
+              <th scope="col">Profession</th>
+              <th scope="col">Min. skill</th>
+              <th scope="col">Eligibility</th>
+              <th scope="col">Source</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (
+              reference of visibleGatheringReferences();
+              track reference.contextKey + ':' + reference.subjectKey
+            ) {
+              <tr>
+                <th scope="row">
+                  <button
+                    type="button"
+                    class="row-select"
+                    (click)="inspectGatheringReference(reference)"
+                  >
+                    {{ referenceName(reference) }}
+                  </button>
+                </th>
+                <td>{{ reference.profession }}</td>
+                <td>
+                  {{
+                    formatMissing(
+                      reference.fields['minimumSkill']?.effectiveValue ?? reference.minimumSkill
+                    )
+                  }}
+                </td>
+                <td>
+                  {{
+                    eligibilityLabel(
+                      reference.fields['eligibilityStatus']?.effectiveValue ??
+                        reference.eligibilityStatus
+                    )
+                  }}
+                </td>
+                <td>
+                  {{
+                    fieldSourceLabel(
+                      reference.fields['minimumSkill'] ?? null,
+                      reference,
+                      'minimumSkill'
+                    )
+                  }}
+                  @if (
+                    attributionForProvider(
+                      reference.fields['minimumSkill']?.sourceProvider ??
+                        reference.itemSourceProvider,
+                      reference.fields['minimumSkill']?.provenance ?? reference.provenance
+                    ).length > 0
+                  ) {
+                    <app-source-attribution
+                      [sources]="
+                        attributionForProvider(
+                          reference.fields['minimumSkill']?.sourceProvider ??
+                            reference.itemSourceProvider,
+                          reference.fields['minimumSkill']?.provenance ?? reference.provenance
+                        )
+                      "
+                      [providerSources]="
+                        providerSourcesForField(reference.fields['minimumSkill'] ?? null)
+                      "
+                    />
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+      <nav class="pagination" aria-label="Effective gathering references pagination">
+        <span>{{ filteredGatheringReferences().length }} records</span>
+        <div class="page-controls">
+          <button
+            type="button"
+            (click)="previousEffectiveGatheringPage()"
+            [disabled]="effectiveGatheringPage() === 0"
+          >
+            ‹
+          </button>
+          <span>
+            Page {{ effectiveGatheringPage() + 1 }} of
+            {{ pageCount(filteredGatheringReferences().length, GATHERING_PAGE_SIZE) }}
+          </span>
+          <button
+            type="button"
+            (click)="nextEffectiveGatheringPage()"
+            [disabled]="
+              effectiveGatheringPage() + 1 >=
+              pageCount(filteredGatheringReferences().length, GATHERING_PAGE_SIZE)
+            "
+          >
+            ›
+          </button>
+        </div>
+      </nav>
+    }
+  </section>
+
+  @if (assertionOpen()) {
+    <section class="panel form-panel" aria-labelledby="gathering-form-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="gathering-form-title">Add gathering reference</h2>
+          <p class="muted">
+            Record an existing catalog item and the generic GATHERING activity. Eligibility defaults
+            to unknown; no rates or unsupported activity types are inferred.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="secondary"
+          (click)="closeAssertionForm()"
+          [disabled]="saving()"
+        >
+          Cancel
+        </button>
+      </div>
+      <div class="form-grid">
+        <label
+          >Profession
+          <select [(ngModel)]="assertionProfession" [disabled]="saving()">
+            <option value="Mining">Mining</option>
+            <option value="Herbalism">Herbalism</option>
+          </select>
+        </label>
+        <div class="autocomplete">
+          <label for="gathering-catalog-search">Resource</label>
+          <input
+            id="gathering-catalog-search"
+            type="search"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="gathering-catalog-suggestions"
+            [attr.aria-expanded]="showCatalogSearchPanel()"
+            [attr.aria-activedescendant]="activeSuggestionId()"
+            [value]="catalogSearchTerm()"
+            [disabled]="saving()"
+            (input)="onCatalogSearchInput($event)"
+            (keydown)="onCatalogSearchKeydown($event)"
+            autocomplete="off"
+            placeholder="Search catalog items…"
+          />
+          @if (showCatalogSearchPanel()) {
+            <div id="gathering-catalog-suggestions" class="suggestions">
+              @if (catalogSearchLoading()) {
+                <p role="status">Searching catalog…</p>
+              } @else if (catalogSearchError()) {
+                <p role="alert">
+                  Catalog search failed.
+                  <button type="button" (click)="retryCatalogSearch()">Try again</button>
+                </p>
+              } @else if (catalogSuggestions().length === 0) {
+                <p role="status">No matching items.</p>
+              } @else {
+                <div role="listbox" aria-label="Catalog item suggestions">
+                  @for (item of catalogSuggestions(); track item.id; let index = $index) {
+                    <button
+                      type="button"
+                      role="option"
+                      [id]="catalogSuggestionId(index)"
+                      [attr.aria-selected]="activeSuggestionIndex() === index"
+                      [class.active]="activeSuggestionIndex() === index"
+                      (mouseenter)="setActiveSuggestion(index)"
+                      (click)="selectCatalogItem(item)"
+                    >
+                      <span>{{ item.name }}</span>
+                    </button>
+                  }
+                </div>
+              }
+            </div>
+          }
+          @if (assertionItem(); as item) {
+            <small>Selected catalog item: {{ item.name }}</small>
+          }
+        </div>
+        <label
+          >Minimum skill (optional)
+          <input
+            [(ngModel)]="assertionMinimumSkill"
+            type="number"
+            min="0"
+            step="1"
+            [disabled]="saving()"
+            placeholder="--"
+          />
+        </label>
+        <label
+          >Eligibility
+          <select [(ngModel)]="assertionEligibility" [disabled]="saving()">
+            <option value="UNKNOWN">Unknown</option>
+            <option value="ELIGIBLE">Eligible</option>
+            <option value="INELIGIBLE">Ineligible</option>
+          </select>
+        </label>
+        <label
+          >Evidence type
+          <select [(ngModel)]="assertionEvidenceKind" [disabled]="saving()">
+            <option value="">No evidence recorded</option>
+            <option value="IN_GAME_OBSERVATION">In-game observation</option>
+            <option value="EXTERNAL_REFERENCE">External reference</option>
+            <option value="MANUAL_NOTE">Manual note</option>
+          </select>
+        </label>
+        @if (assertionEvidenceKind === 'EXTERNAL_REFERENCE') {
+          <label
+            >Evidence URL
+            <input
+              [(ngModel)]="assertionEvidenceUrl"
+              type="url"
+              autocomplete="url"
+              [disabled]="saving()"
+            />
+          </label>
+        }
+        @if (
+          assertionEvidenceKind === 'IN_GAME_OBSERVATION' || assertionEvidenceKind === 'MANUAL_NOTE'
+        ) {
+          <label
+            >Evidence note
+            <textarea [(ngModel)]="assertionEvidenceNote" [disabled]="saving()"></textarea>
+          </label>
+        }
+      </div>
+      <div class="actions">
+        <button
+          type="button"
+          class="primary"
+          (click)="saveAssertion()"
+          [disabled]="saving() || !assertionItem()"
+        >
+          Save reference
+        </button>
+      </div>
+    </section>
+  }
+}
+
+@if (correctionOpen()) {
+  <div class="dialog-backdrop" (keydown.escape)="closeCorrectionForm()">
+    <section
+      class="panel correction-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="correction-form-title"
+    >
+      <div class="section-heading">
+        <div>
+          <h2 id="correction-form-title">
+            {{
+              reviewingCorrectionId()
+                ? 'Resolve manual correction review'
+                : editingCorrectionId()
+                  ? 'Update manual correction'
+                  : 'Add manual correction'
+            }}
+          </h2>
+          <p class="muted">
+            Corrections are unverified by default. User confirmation records your attestation; it is
+            not independent or provider verification.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="secondary"
+          (click)="closeCorrectionForm()"
+          [disabled]="saving()"
+        >
+          Close
+        </button>
+      </div>
+      @if (reviewingCorrectionId()) {
+        <p>Resolving preserved legacy review item #{{ reviewingCorrectionId() }}.</p>
+      }
+      <div class="form-grid">
+        <label
+          >Profession
+          <select
+            [(ngModel)]="profession"
+            (ngModelChange)="onProfessionChange($event)"
+            [disabled]="saving() || !!editingCorrectionId()"
+          >
+            <option value="">Choose profession…</option>
+            <option value="Mining">Mining</option>
+            <option value="Herbalism">Herbalism</option>
+          </select>
+        </label>
+        <label
+          >Subject
+          <select
+            [(ngModel)]="subjectType"
+            (ngModelChange)="onSubjectTypeChange()"
+            [disabled]="saving() || !!editingCorrectionId()"
+          >
+            <option value="">Choose subject type…</option>
+            <option value="training">Training rank</option>
+            <option value="recipe">Recipe</option>
+            <option value="recipe_material">Recipe material</option>
+            <option value="gathering">Gathering resource</option>
+          </select>
+        </label>
+        @if (subjectType === 'recipe_material') {
+          <label
+            >Canonical recipe ID
+            <input
+              [(ngModel)]="recipeContextId"
+              autocomplete="off"
+              [disabled]="saving() || !!editingCorrectionId()"
+            />
+          </label>
+        }
+        <label
+          >{{ subjectKeyLabel() }}
+          <input
+            [(ngModel)]="subjectKey"
+            autocomplete="off"
+            [disabled]="saving() || !!editingCorrectionId()"
+          />
+        </label>
+        <label
+          >Field
+          <select [(ngModel)]="fieldName" [disabled]="saving() || !!editingCorrectionId()">
+            @for (field of supportedFields(); track field.value) {
+              <option [value]="field.value">{{ field.label }}</option>
+            }
+          </select>
+        </label>
+        <label
+          >Corrected value
+          @if (fieldName === 'eligibilityStatus') {
+            <select [(ngModel)]="correctedValue" [disabled]="saving()">
+              <option value="UNKNOWN">Unknown</option>
+              <option value="ELIGIBLE">Eligible</option>
+              <option value="INELIGIBLE">Ineligible</option>
+            </select>
+          } @else {
+            <input
+              [(ngModel)]="correctedValue"
+              [disabled]="saving()"
+              [attr.inputmode]="
+                fieldName === 'name' || fieldName === 'displayName' ? null : 'numeric'
+              "
+            />
+          }
+        </label>
+        <label
+          >Evidence type
+          <select [(ngModel)]="evidenceKind" [disabled]="saving()">
+            <option value="">No evidence recorded</option>
+            <option value="IN_GAME_OBSERVATION">In-game observation</option>
+            <option value="EXTERNAL_REFERENCE">External reference</option>
+            <option value="MANUAL_NOTE">Manual note</option>
+          </select>
+        </label>
+        @if (evidenceKind === 'EXTERNAL_REFERENCE') {
+          <label
+            >Evidence URL
+            <input [(ngModel)]="evidenceUrl" type="url" autocomplete="url" [disabled]="saving()" />
+          </label>
+        }
+        @if (evidenceKind === 'IN_GAME_OBSERVATION' || evidenceKind === 'MANUAL_NOTE') {
+          <label
+            >Evidence note
+            <textarea [(ngModel)]="evidenceNote" [disabled]="saving()"></textarea>
+          </label>
+        }
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" (click)="saveCorrection()" [disabled]="saving()">
+          Save correction
+        </button>
+        @if (editingCorrectionId() || reviewingCorrectionId()) {
+          <button
+            type="button"
+            class="secondary"
+            (click)="cancelCorrectionEdit()"
+            [disabled]="saving()"
+          >
+            {{ reviewingCorrectionId() ? 'Cancel review' : 'Cancel edit' }}
+          </button>
+        }
+      </div>
+    </section>
+  </div>
+}

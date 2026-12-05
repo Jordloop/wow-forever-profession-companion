@@ -1,9 +1,21 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { forkJoin, type Observable } from 'rxjs';
+import {
+  catchError,
+  finalize,
+  forkJoin,
+  map,
+  of,
+  Subject,
+  switchMap,
+  timer,
+  type Observable,
+} from 'rxjs';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   ApiService,
+  type CatalogItem,
   type EffectiveReferenceField,
   type ProfessionRecipe,
   type ProfessionReference,
@@ -21,6 +33,15 @@ import {
 } from '../../shared/source-attribution';
 import { formatDateTime, formatMissing } from '../../shared/formatting';
 
+const REVIEW_PAGE_SIZE = 12;
+const BROWSE_PAGE_SIZE = 15;
+const CORRECTION_PAGE_SIZE = 15;
+const GATHERING_PAGE_SIZE = 12;
+const CATALOG_SUGGESTION_LIMIT = 20;
+
+type ReferenceView = 'review' | 'browse' | 'corrections' | 'gathering';
+type GapStatus = 'MISSING' | 'UNRESOLVED' | 'CONFLICTING';
+
 type GatheringAssertion = {
   id: number;
   profession: string;
@@ -37,916 +58,354 @@ type GatheringAssertion = {
   provenance: string;
 };
 
+type BrowseRecord =
+  | {
+      kind: 'reference';
+      key: string;
+      name: string;
+      typeLabel: string;
+      record: ProfessionReference;
+    }
+  | {
+      kind: 'recipe';
+      key: string;
+      name: string;
+      typeLabel: string;
+      record: ProfessionRecipe;
+    }
+  | {
+      kind: 'material';
+      key: string;
+      name: string;
+      typeLabel: string;
+      record: RecipeMaterial;
+    };
+
+type BrowseField = {
+  name: string;
+  label: string;
+  value: unknown;
+  field: EffectiveReferenceField | null;
+};
+
+type CatalogSearchRequest = {
+  query: string;
+  request: number;
+};
+
+type CatalogSearchResult = {
+  request: number;
+  items: CatalogItem[];
+  error: boolean;
+};
+
 type ReferenceGap = {
   record: ProfessionReference | ProfessionRecipe | RecipeMaterial;
   name: string;
   fieldName: string;
   field: EffectiveReferenceField | null;
+  status: GapStatus;
   reason: string;
 };
 
 @Component({
   selector: 'app-reference-data-page',
   imports: [CommonModule, FormsModule, SourceAttribution],
-  template: `
-    <h1>{{ workspace.title }}</h1>
-    <p>
-      Review source reference values, manage manual corrections, and record gathering observations.
-    </p>
-
-    @if (!loaded() && loading()) {
-      <section class="panel" role="status">Loading reference data…</section>
-    }
-    @if (error()) {
-      <section class="panel error" role="alert">
-        {{ error() }}
-        <button type="button" (click)="load()" [disabled]="loading()">Retry reference data</button>
-      </section>
-    }
-    @if (loading() && loaded()) {
-      <section class="panel" role="status">Refreshing reference data…</section>
-    }
-    @if (notice()) {
-      <section class="panel notice" role="status">{{ notice() }}</section>
-    }
-
-    <section class="panel">
-      <div class="line">
-        <h2>Missing and conflicting reference information</h2>
-        <label
-          >Profession
-          <select
-            [ngModel]="profession"
-            (ngModelChange)="onProfessionChange($event)"
-            [disabled]="saving()"
-          >
-            <option value="Mining">Mining</option>
-            <option value="Herbalism">Herbalism</option>
-          </select>
-        </label>
-      </div>
-      <p class="muted">
-        Based on loaded records only. Recipe materials are reviewed after selecting a recipe;
-        absence from this list does not establish complete coverage.
-      </p>
-      @if (loaded() && gaps().length === 0) {
-        <p>No missing or conflicting fields found in the loaded records.</p>
-      }
-      @if (gaps().length) {
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Record</th>
-                <th scope="col">Field</th>
-                <th scope="col">Source result</th>
-                <th scope="col">Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              @for (gap of gaps(); track gapKey(gap)) {
-                <tr>
-                  <th scope="row">
-                    {{ gap.name }}
-                    <app-source-attribution
-                      label="Record name source:"
-                      [sources]="gapNameSources(gap)"
-                    />
-                  </th>
-                  <td>{{ gap.fieldName }}</td>
-                  <td>
-                    {{ gap.reason }}
-                    @if (gap.reason === 'Conflicting source observations' && gap.field) {
-                      <app-source-attribution
-                        [sources]="attributionForSources(gap.field.sources)"
-                        [providerSources]="providerSourcesForSources(gap.field.sources)"
-                      />
-                    }
-                  </td>
-                  <td><button type="button" (click)="selectedGap.set(gap)">Inspect</button></td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        </div>
-      }
-    </section>
-    @if (selectedGap(); as gap) {
-      <section class="panel">
-        <h2>{{ gap.name }} · {{ gap.fieldName }}</h2>
-        <app-source-attribution
-          label="Record name source:"
-          [sources]="gapNameSources(gap)"
-          [providerSources]="gap.field ? providerSourcesForSources(gap.field.sources) : []"
-        />
-        <p>
-          {{ gap.reason }} · Effective: {{ displayValue(gap.field?.effectiveValue) }}
-          @if (gap.field) {
-            · {{ gap.field.precedence }} · {{ gap.field.verificationStatus }}
-          }
-        </p>
-        @if (gap.field?.precedence === 'PRIMARY_SOURCE') {
-          <app-source-attribution
-            [sources]="attributionForProvider(gap.field?.sourceProvider, gap.field?.provenance)"
-            [providerSources]="gap.field ? providerSourcesForSources(gap.field.sources) : []"
-          />
-        }
-        <button type="button" (click)="correctGap(gap)" [disabled]="saving()">
-          Correct this field
-        </button>
-        @if (gap.field; as field) {
-          <details>
-            <summary>Source observations and evidence</summary>
-            @for (source of field.sources; track sourceKey(source)) {
-              <div class="source-observation">
-                {{ displayValue(source.value) }} · {{ formatMissing(source.provider) }} ·
-                {{ source.eligible ? 'Eligible' : 'Not eligible' }} ·
-                {{ formatMissing(source.verificationStatus) }} · Observed
-                <time [attr.datetime]="source.sourceObservedAt" [title]="source.sourceObservedAt">
-                  {{ dateTime(source.sourceObservedAt) }}
-                </time>
-                · Retrieved
-                <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
-                  {{ dateTime(source.retrievedAt) }}
-                </time>
-                @if (source.provenance) {
-                  · {{ source.provenance }}
-                }
-                <app-source-attribution
-                  [sources]="attributionForSources([source])"
-                  [providerSources]="source.sources ?? []"
-                />
-              </div>
-            }
-            @for (assertion of field.assertions; track assertionKey(assertion)) {
-              <div class="source-observation">
-                Manual assertion: {{ displayValue(assertion.value) }} ·
-                {{ assertion.verificationStatus }} · {{ assertion.evidenceKind || 'No evidence' }} ·
-                {{ assertion.evidenceNote || '' }}
-                @if (assertion.evidenceUrl) {
-                  <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer"
-                    >Open evidence</a
-                  >
-                }
-              </div>
-            }
-            @if (field.correctionEvidenceUrl) {
-              <a [href]="field.correctionEvidenceUrl" target="_blank" rel="noopener noreferrer"
-                >Open correction evidence</a
-              >
-            }
-            @if (field.correctionEvidenceNote) {
-              <p>Correction evidence: {{ field.correctionEvidenceNote }}</p>
-            }
-          </details>
-        }
-      </section>
-    }
-
-    <button
-      type="button"
-      (click)="correctionOpen.set(!correctionOpen())"
-      [attr.aria-expanded]="correctionOpen()"
-    >
-      {{ correctionOpen() ? 'Close correction form' : 'Add manual correction' }}
-    </button>
-    @if (correctionOpen()) {
-      <section class="panel">
-        <h2>
-          {{
-            reviewingCorrectionId()
-              ? 'Resolve manual correction review'
-              : editingCorrectionId()
-                ? 'Update manual correction'
-                : 'Add manual correction'
-          }}
-        </h2>
-        <p>
-          Corrections are UNVERIFIED by default. User confirmation records your attestation; it is
-          not independent or provider verification.
-        </p>
-        @if (reviewingCorrectionId()) {
-          <p>Resolving preserved legacy review item #{{ reviewingCorrectionId() }}.</p>
-        }
-        <div class="form-grid">
-          <label
-            >Profession
-            <select
-              [(ngModel)]="profession"
-              (ngModelChange)="onProfessionChange($event)"
-              [disabled]="saving() || !!editingCorrectionId()"
-            >
-              <option value="">Choose profession…</option>
-              <option value="Mining">Mining</option>
-              <option value="Herbalism">Herbalism</option>
-            </select>
-          </label>
-          <label
-            >Subject
-            <select
-              [(ngModel)]="subjectType"
-              (ngModelChange)="onSubjectTypeChange()"
-              [disabled]="saving() || !!editingCorrectionId()"
-            >
-              <option value="">Choose subject type…</option>
-              <option value="training">Training</option>
-              <option value="recipe">Recipe</option>
-              <option value="recipe_material">Recipe material</option>
-              <option value="gathering">Gathering item</option>
-            </select>
-          </label>
-          @if (subjectType === 'recipe_material') {
-            <label
-              >Canonical recipe ID
-              <input
-                [(ngModel)]="recipeContextId"
-                autocomplete="off"
-                [disabled]="saving() || !!editingCorrectionId()"
-              />
-            </label>
-          }
-          <label
-            >{{ subjectKeyLabel() }}
-            <input
-              [(ngModel)]="subjectKey"
-              autocomplete="off"
-              [disabled]="saving() || !!editingCorrectionId()"
-            />
-          </label>
-          <label
-            >Field
-            <select [(ngModel)]="fieldName" [disabled]="saving() || !!editingCorrectionId()">
-              @for (field of supportedFields(); track field.value) {
-                <option [value]="field.value">{{ field.label }}</option>
-              }
-            </select>
-          </label>
-          <label
-            >Corrected value
-            @if (fieldName === 'eligibilityStatus') {
-              <select [(ngModel)]="correctedValue" [disabled]="saving()">
-                <option value="UNKNOWN">UNKNOWN</option>
-                <option value="ELIGIBLE">ELIGIBLE</option>
-                <option value="INELIGIBLE">INELIGIBLE</option>
-              </select>
-            } @else {
-              <input
-                [(ngModel)]="correctedValue"
-                [disabled]="saving()"
-                [attr.inputmode]="
-                  fieldName === 'name' || fieldName === 'displayName' ? null : 'numeric'
-                "
-              />
-            }
-          </label>
-          <label
-            >Evidence type
-            <select [(ngModel)]="evidenceKind" [disabled]="saving()">
-              <option value="">No evidence recorded</option>
-              <option value="IN_GAME_OBSERVATION">In-game observation</option>
-              <option value="EXTERNAL_REFERENCE">External reference</option>
-              <option value="MANUAL_NOTE">Manual note</option>
-            </select>
-          </label>
-          @if (evidenceKind === 'EXTERNAL_REFERENCE') {
-            <label
-              >Evidence URL
-              <input
-                [(ngModel)]="evidenceUrl"
-                type="url"
-                autocomplete="url"
-                [disabled]="saving()"
-              />
-            </label>
-          }
-          @if (evidenceKind === 'IN_GAME_OBSERVATION' || evidenceKind === 'MANUAL_NOTE') {
-            <label
-              >Evidence note
-              <textarea [(ngModel)]="evidenceNote" [disabled]="saving()"></textarea>
-            </label>
-          }
-        </div>
-        <div class="actions">
-          <button (click)="saveCorrection()" [disabled]="saving()">Save correction</button>
-          @if (editingCorrectionId() || reviewingCorrectionId()) {
-            <button class="secondary" (click)="resetCorrectionForm()" [disabled]="saving()">
-              {{ reviewingCorrectionId() ? 'Cancel review' : 'Cancel edit' }}
-            </button>
-          }
-        </div>
-      </section>
-    }
-
-    <details>
-      <summary>Manual gathering reference</summary>
-      <section class="panel">
-        <h2>Manual gathering reference</h2>
-        <p>
-          Record only an existing canonical catalog item and the generic GATHERING activity.
-          Eligibility defaults to UNKNOWN; no gathering rates or unsupported activity types are
-          inferred.
-        </p>
-        <div class="form-grid">
-          <label
-            >Profession
-            <select
-              [(ngModel)]="assertionProfession"
-              (ngModelChange)="onProfessionChange($event)"
-              [disabled]="saving()"
-            >
-              <option value="Mining">Mining</option>
-              <option value="Herbalism">Herbalism</option>
-            </select>
-          </label>
-          <label
-            >Canonical item ID
-            <input [(ngModel)]="assertionItemId" inputmode="numeric" [disabled]="saving()" />
-          </label>
-          <label
-            >Minimum skill (optional)
-            <input [(ngModel)]="assertionMinimumSkill" inputmode="numeric" [disabled]="saving()" />
-          </label>
-          <label
-            >Eligibility
-            <select [(ngModel)]="assertionEligibility" [disabled]="saving()">
-              <option value="UNKNOWN">UNKNOWN</option>
-              <option value="ELIGIBLE">ELIGIBLE</option>
-              <option value="INELIGIBLE">INELIGIBLE</option>
-            </select>
-          </label>
-          <label
-            >Evidence type
-            <select [(ngModel)]="assertionEvidenceKind" [disabled]="saving()">
-              <option value="">No evidence recorded</option>
-              <option value="IN_GAME_OBSERVATION">In-game observation</option>
-              <option value="EXTERNAL_REFERENCE">External reference</option>
-              <option value="MANUAL_NOTE">Manual note</option>
-            </select>
-          </label>
-          @if (assertionEvidenceKind === 'EXTERNAL_REFERENCE') {
-            <label
-              >Evidence URL
-              <input
-                [(ngModel)]="assertionEvidenceUrl"
-                type="url"
-                autocomplete="url"
-                [disabled]="saving()"
-              />
-            </label>
-          }
-          @if (
-            assertionEvidenceKind === 'IN_GAME_OBSERVATION' ||
-            assertionEvidenceKind === 'MANUAL_NOTE'
-          ) {
-            <label
-              >Evidence note
-              <textarea [(ngModel)]="assertionEvidenceNote" [disabled]="saving()"></textarea>
-            </label>
-          }
-        </div>
-        <button (click)="saveAssertion()" [disabled]="saving()">Save gathering reference</button>
-      </section>
-    </details>
-
-    <details>
-      <summary>Browse effective reference values</summary>
-      <h2>Effective reference values</h2>
-      @if (loaded() && !error() && referenceRows().length === 0) {
-        <section class="panel">
-          <p>No provider or manual reference data is currently available.</p>
-        </section>
-      }
-      @for (
-        reference of referenceRows();
-        track reference.profession +
-          reference.subjectType +
-          reference.contextKey +
-          reference.subjectKey
-      ) {
-        <section class="panel">
-          <strong>{{
-            reference.displayName || reference.sourceDisplayName || reference.subjectKey
-          }}</strong>
-          <small
-            >{{ reference.profession }} · {{ reference.subjectType }} ·
-            {{ reference.subjectKey }}</small
-          >
-          @if (!reference.displayName && reference.sourceDisplayName) {
-            @if (reference.sourceDisplayNameFromCatalog) {
-              <app-source-attribution
-                label="Catalog name source:"
-                [sources]="attributionForProvider(reference.itemSourceProvider)"
-              />
-            } @else {
-              <app-source-attribution
-                label="Record name source:"
-                [sources]="
-                  attributionForValue(
-                    reference.fields['displayName']?.sources ?? [],
-                    reference.sourceDisplayName
-                  )
-                "
-                [providerSources]="
-                  providerSourcesForSources(reference.fields['displayName']?.sources ?? [])
-                "
-              />
-            }
-            <p>Source label is retained as evidence and is not selected as an effective value.</p>
-          }
-          <p>
-            Minimum skill: {{ formatMissing(reference.minimumSkill) }} · Rank cap:
-            {{ formatMissing(reference.rankCap) }} · Gathering eligibility:
-            {{ reference.eligibilityStatus }}
-          </p>
-          @for (field of fieldEntries(reference.fields); track field.name) {
-            <div class="field-detail">
-              <strong>{{ field.name }}:</strong>
-              Effective {{ displayValue(field.value.effectiveValue) }}
-              <span>({{ field.value.precedence }} · {{ field.value.verificationStatus }})</span>
-              @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
-                <div>Underlying source: {{ displayValue(field.value.sourceValue) }}</div>
-              }
-              @if (
-                field.value.precedence === 'PRIMARY_SOURCE' ||
-                (field.value.sourceValue !== null && field.value.sourceValue !== undefined)
-              ) {
-                <app-source-attribution
-                  [sources]="
-                    attributionForProvider(field.value.sourceProvider, field.value.provenance)
-                  "
-                  [providerSources]="providerSourcesForSources(field.value.sources)"
-                />
-              }
-              @for (source of field.value.sources; track sourceKey(source)) {
-                <div class="source-observation">
-                  Source observation: {{ displayValue(source.value) }} ·
-                  {{ formatMissing(source.provider) }} ·
-                  {{ source.eligible ? 'Eligible' : 'Not eligible' }}
-                  · Observed
-                  <time [attr.datetime]="source.sourceObservedAt" [title]="source.sourceObservedAt">
-                    {{ dateTime(source.sourceObservedAt) }}
-                  </time>
-                  · Retrieved
-                  <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
-                    {{ dateTime(source.retrievedAt) }}
-                  </time>
-                  @if (source.provenance) {
-                    · {{ source.provenance }}
-                  }
-                  <app-source-attribution
-                    [sources]="attributionForSources([source])"
-                    [providerSources]="source.sources ?? []"
-                  />
-                </div>
-              }
-              @for (assertion of field.value.assertions; track assertionKey(assertion)) {
-                <div class="source-observation">
-                  Manual assertion: {{ displayValue(assertion.value) }} ·
-                  {{ assertion.verificationStatus }} ·
-                  {{ assertion.evidenceKind || 'No evidence' }} · Confirmed
-                  {{ assertion.confirmedAt || 'not confirmed' }}
-                  @if (assertion.provenance) {
-                    · {{ assertion.provenance }}
-                  }
-                  @if (assertion.evidenceUrl) {
-                    ·
-                    <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer"
-                      >Open evidence</a
-                    >
-                  }
-                  @if (assertion.evidenceNote) {
-                    · {{ assertion.evidenceNote }}
-                  }
-                </div>
-              }
-              @if (field.value.correctionEvidenceUrl) {
-                <a
-                  [href]="field.value.correctionEvidenceUrl"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Open correction evidence
-                </a>
-              }
-              @if (field.value.correctionEvidenceNote) {
-                <div>{{ field.value.correctionEvidenceNote }}</div>
-              }
-              @if (canCorrect(reference, field.name)) {
-                <button
-                  class="secondary"
-                  (click)="beginCorrection(reference, field.name)"
-                  [disabled]="saving()"
-                >
-                  Correct this field
-                </button>
-              }
-            </div>
-          }
-        </section>
-      }
-    </details>
-    <details>
-      <summary>Browse recipes and materials</summary>
-      <h2>Recipe and material references</h2>
-      @if (loaded() && !error() && recipes().length === 0) {
-        <section class="panel"><p>No recipe reference data is currently available.</p></section>
-      }
-      @for (recipe of recipes(); track recipe.id) {
-        <section class="panel">
-          <strong>{{ formatMissing(recipe.name) }}</strong>
-          <small>{{ recipe.profession }} · Recipe {{ recipe.id }}</small>
-          <small>
-            Source classification {{ formatMissing(recipe.sourceClassification) }} · Skill
-            thresholds {{ formatMissing(recipe.skillOrange) }} /
-            {{ formatMissing(recipe.skillYellow) }} / {{ formatMissing(recipe.skillGreen) }} /
-            {{ formatMissing(recipe.skillGrey) }} · Output
-            {{ formatMissing(recipe.outputQuantityMin) }}–{{
-              formatMissing(recipe.outputQuantityMax)
-            }}
-            · Training
-            {{
-              recipe.trainingRequirements?.length ? recipe.trainingRequirements.join(', ') : '--'
-            }}
-          </small>
-          <app-source-attribution
-            [sources]="attributionForProvider(recipe.sourceProvider, recipe.provenance)"
-            [providerSources]="recipe.sources ?? []"
-          />
-          @if (recipe.outputItemName) {
-            <div>
-              Output item: {{ recipe.outputItemName }}
-              <app-source-attribution
-                [sources]="attributionForProvider(recipe.outputItemSourceProvider)"
-                [providerSources]="recipe.sources ?? []"
-              />
-            </div>
-            <small>
-              Item source {{ formatMissing(recipe.outputItemSourceProvider) }} · Observed
-              <time
-                [attr.datetime]="recipe.outputItemSourceObservedAt"
-                [title]="recipe.outputItemSourceObservedAt"
-              >
-                {{ dateTime(recipe.outputItemSourceObservedAt) }}
-              </time>
-              · Retrieved
-              <time
-                [attr.datetime]="recipe.outputItemRetrievedAt"
-                [title]="recipe.outputItemRetrievedAt"
-              >
-                {{ dateTime(recipe.outputItemRetrievedAt) }}
-              </time>
-            </small>
-          }
-          @for (field of fieldEntries(recipe.effectiveFields); track field.name) {
-            <div class="field-detail">
-              <strong>{{ field.name }}:</strong>
-              Effective {{ displayValue(field.value.effectiveValue) }}
-              <span>({{ field.value.precedence }} · {{ field.value.verificationStatus }})</span>
-              @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
-                <div>Underlying source: {{ displayValue(field.value.sourceValue) }}</div>
-              }
-              @if (
-                field.value.precedence === 'PRIMARY_SOURCE' ||
-                (field.value.sourceValue !== null && field.value.sourceValue !== undefined)
-              ) {
-                <app-source-attribution
-                  [sources]="
-                    attributionForProvider(field.value.sourceProvider, field.value.provenance)
-                  "
-                  [providerSources]="providerSourcesForSources(field.value.sources)"
-                />
-              }
-              @for (source of field.value.sources; track sourceKey(source)) {
-                <div class="source-observation">
-                  Source observation: {{ displayValue(source.value) }} ·
-                  {{ formatMissing(source.provider) }} ·
-                  {{ source.eligible ? 'Eligible' : 'Not eligible' }}
-                  · Observed
-                  <time [attr.datetime]="source.sourceObservedAt" [title]="source.sourceObservedAt">
-                    {{ dateTime(source.sourceObservedAt) }}
-                  </time>
-                  · Retrieved
-                  <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
-                    {{ dateTime(source.retrievedAt) }}
-                  </time>
-                  @if (source.provenance) {
-                    · {{ source.provenance }}
-                  }
-                  <app-source-attribution
-                    [sources]="attributionForSources([source])"
-                    [providerSources]="source.sources ?? []"
-                  />
-                </div>
-              }
-              @if (field.value.correctionEvidenceUrl) {
-                <a
-                  [href]="field.value.correctionEvidenceUrl"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Open correction evidence</a
-                >
-              }
-              @if (field.value.correctionEvidenceNote) {
-                <div>{{ field.value.correctionEvidenceNote }}</div>
-              }
-              @if (canCorrect(recipe, field.name)) {
-                <button
-                  class="secondary"
-                  (click)="beginRecipeCorrection(recipe, field.name)"
-                  [disabled]="saving()"
-                >
-                  Correct this field
-                </button>
-              }
-            </div>
-          }
-          <button
-            class="secondary"
-            (click)="selectRecipe(recipe)"
-            [disabled]="saving() || loadingMaterials()"
-          >
-            {{
-              selectedRecipeId() === recipe.id ? 'Selected for material review' : 'Review materials'
-            }}
-          </button>
-        </section>
-      }
-      @if (loadingMaterials()) {
-        <section class="panel" role="status">Loading recipe materials…</section>
-      }
-      @if (
-        selectedRecipeId() &&
-        materialsForRecipeId() === selectedRecipeId() &&
-        !loadingMaterials() &&
-        materials().length === 0
-      ) {
-        <section class="panel"><p>No material references are recorded for this recipe.</p></section>
-      }
-      @if (materialsForRecipeId() === selectedRecipeId()) {
-        @for (material of materials(); track material.recipeId + ':' + material.itemId) {
-          <section class="panel">
-            <strong>{{ material.name }} ({{ material.itemId }})</strong>
-            <small>Recipe {{ material.recipeId }} · {{ material.profession }}</small>
-            <app-source-attribution
-              [sources]="attributionForProvider(material.itemSourceProvider)"
-              [providerSources]="material.sources ?? []"
-            />
-            <small>
-              Item source {{ formatMissing(material.itemSourceProvider) }} · Observed
-              <time
-                [attr.datetime]="material.itemSourceObservedAt"
-                [title]="material.itemSourceObservedAt"
-              >
-                {{ dateTime(material.itemSourceObservedAt) }}
-              </time>
-              · Retrieved
-              <time [attr.datetime]="material.itemRetrievedAt" [title]="material.itemRetrievedAt">
-                {{ dateTime(material.itemRetrievedAt) }}
-              </time>
-            </small>
-            @for (field of fieldEntries(material.effectiveFields); track field.name) {
-              <div class="field-detail">
-                <strong>{{ field.name }}:</strong>
-                Effective {{ displayValue(field.value.effectiveValue) }}
-                <span>({{ field.value.precedence }} · {{ field.value.verificationStatus }})</span>
-                @if (field.value.sourceValue !== null && field.value.sourceValue !== undefined) {
-                  <div>Underlying source: {{ displayValue(field.value.sourceValue) }}</div>
-                }
-                @if (
-                  field.value.precedence === 'PRIMARY_SOURCE' ||
-                  (field.value.sourceValue !== null && field.value.sourceValue !== undefined)
-                ) {
-                  <app-source-attribution
-                    [sources]="
-                      attributionForProvider(field.value.sourceProvider, field.value.provenance)
-                    "
-                    [providerSources]="providerSourcesForSources(field.value.sources)"
-                  />
-                }
-                @for (source of field.value.sources; track sourceKey(source)) {
-                  <div class="source-observation">
-                    Source observation: {{ displayValue(source.value) }} ·
-                    {{ formatMissing(source.provider) }} ·
-                    {{ source.eligible ? 'Eligible' : 'Not eligible' }}
-                    · Observed
-                    <time
-                      [attr.datetime]="source.sourceObservedAt"
-                      [title]="source.sourceObservedAt"
-                    >
-                      {{ dateTime(source.sourceObservedAt) }}
-                    </time>
-                    · Retrieved
-                    <time [attr.datetime]="source.retrievedAt" [title]="source.retrievedAt">
-                      {{ dateTime(source.retrievedAt) }}
-                    </time>
-                    @if (source.provenance) {
-                      · {{ source.provenance }}
-                    }
-                    <app-source-attribution
-                      [sources]="attributionForSources([source])"
-                      [providerSources]="source.sources ?? []"
-                    />
-                  </div>
-                }
-                @if (field.value.correctionEvidenceUrl) {
-                  <a
-                    [href]="field.value.correctionEvidenceUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >Open correction evidence</a
-                  >
-                }
-                @if (field.value.correctionEvidenceNote) {
-                  <div>{{ field.value.correctionEvidenceNote }}</div>
-                }
-                @if (canCorrect(material, field.name)) {
-                  <button
-                    class="secondary"
-                    (click)="beginMaterialCorrection(material, field.name)"
-                    [disabled]="saving()"
-                  >
-                    Correct this field
-                  </button>
-                }
-              </div>
-            }
-          </section>
-        }
-      }
-    </details>
-    <details>
-      <summary>Manual corrections and review items</summary>
-      <h2>Manual corrections and review items</h2>
-      @if (loaded() && !error() && corrections().length === 0) {
-        <section class="panel"><p>No manual corrections or legacy review items.</p></section>
-      }
-      @for (correction of corrections(); track correction.id) {
-        <section class="panel">
-          <strong>
-            {{ correction.profession || 'Profession unresolved' }} · {{ correction.subjectType }} ·
-            {{ correction.subjectKey }} · {{ correction.fieldName }}
-          </strong>
-          <p>Value: {{ correction.correctedValue ?? 'Invalid or missing legacy value' }}</p>
-          <small
-            >{{ correction.state }} · {{ correction.precedence }} ·
-            {{ correction.verificationStatus }} · Evidence:
-            {{ correction.evidenceKind || 'none recorded' }}</small
-          >
-          @if (correction.resolutionIssue) {
-            <p role="alert">{{ correction.resolutionIssue }}</p>
-          }
-          @if (correction.verificationStatus === 'USER_CONFIRMED') {
-            <p>User-confirmed; not independently or provider verified.</p>
-          }
-          @if (correction.evidenceUrl) {
-            <a [href]="correction.evidenceUrl" target="_blank" rel="noopener noreferrer"
-              >Open evidence</a
-            >
-          }
-          @if (correction.evidenceNote) {
-            <p>{{ correction.evidenceNote }}</p>
-          }
-          <div class="actions">
-            @if (correction.state === 'ACTIVE') {
-              <button class="secondary" (click)="editCorrection(correction)" [disabled]="saving()">
-                Edit
-              </button>
-              @if (correction.verificationStatus === 'UNVERIFIED') {
-                <button
-                  class="secondary"
-                  (click)="confirmCorrection(correction)"
-                  [disabled]="saving()"
-                >
-                  Confirm as user
-                </button>
-              }
-            } @else {
-              <button
-                class="secondary"
-                (click)="reviewCorrection(correction)"
-                [disabled]="saving()"
-              >
-                Resolve review item
-              </button>
-            }
-            <button class="danger" (click)="removeCorrection(correction)" [disabled]="saving()">
-              Remove
-            </button>
-          </div>
-        </section>
-      }
-    </details>
-    <details>
-      <summary>Gathering assertions</summary>
-      <h2>Gathering assertions</h2>
-      @if (loaded() && !error() && assertions().length === 0) {
-        <section class="panel"><p>No manual gathering assertions are recorded.</p></section>
-      }
-      @for (assertion of assertions(); track assertion.id) {
-        <section class="panel">
-          <strong
-            >{{ assertion.profession }} · {{ assertion.displayName }} ({{
-              assertion.subjectKey
-            }})</strong
-          >
-          <app-source-attribution
-            label="Catalog name source:"
-            [sources]="attributionForProvider(assertion.itemSourceProvider)"
-          />
-          <p>
-            Eligibility: {{ assertion.eligibilityStatus }} · Minimum skill:
-            {{ formatMissing(assertion.minimumSkill) }}
-          </p>
-          <small>{{ assertion.verificationStatus }} · Gap-filling reference</small>
-          <small>
-            Evidence: {{ assertion.evidenceKind || 'none recorded' }} · Confirmed:
-            {{ assertion.confirmedAt || 'not confirmed' }} · {{ assertion.provenance }}
-          </small>
-          @if (assertion.verificationStatus === 'USER_CONFIRMED') {
-            <p>User-confirmed; not independently or provider verified.</p>
-          }
-          @if (assertion.evidenceUrl) {
-            <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer"
-              >Open evidence</a
-            >
-          }
-          @if (assertion.evidenceNote) {
-            <p>{{ assertion.evidenceNote }}</p>
-          }
-          <div class="actions">
-            <button
-              class="secondary"
-              (click)="beginAssertionCorrection(assertion, 'eligibilityStatus')"
-              [disabled]="saving()"
-            >
-              Correct eligibility
-            </button>
-            @if (assertion.verificationStatus === 'UNVERIFIED') {
-              <button class="secondary" (click)="confirmAssertion(assertion)" [disabled]="saving()">
-                Confirm as user
-              </button>
-            }
-            <button class="danger" (click)="removeAssertion(assertion)" [disabled]="saving()">
-              Remove
-            </button>
-          </div>
-        </section>
-      }
-    </details>
-  `,
+  templateUrl: './reference-data.html',
   styles: [
     `
+      :host {
+        display: block;
+        min-width: 0;
+      }
       .panel {
         background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 6px;
-        padding: 12px;
-        margin: 10px 0;
+        padding: 10px 12px;
+        margin: 8px 0;
+        min-width: 0;
       }
-      .form-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-        gap: 12px;
-      }
-      .line {
+      .workspace-tabs {
         display: flex;
+        gap: 5px;
+        margin: 8px 0;
+        padding-bottom: 6px;
+        border-bottom: 1px solid var(--border);
+      }
+      .workspace-tabs button {
+        padding: 4px 7px;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
+        background: transparent;
+      }
+      .workspace-tabs button.active {
+        color: var(--accent);
+        border-bottom-color: var(--accent);
+      }
+      .filter-bar {
+        display: flex;
+        align-items: end;
         flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 6px;
+      }
+      .filter-bar label {
+        display: grid;
+        gap: 3px;
+        min-width: 120px;
+        font-size: 12px;
+      }
+      .filter-bar .search-filter {
+        flex: 1 1 200px;
+      }
+      .filter-bar input,
+      .filter-bar select {
+        width: 100%;
+      }
+      .master-detail {
+        display: grid;
+        gap: 8px;
+        min-width: 0;
+      }
+      .review-layout {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      }
+      .browse-layout {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+      }
+      .corrections-layout {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      }
+      .list-panel,
+      .detail-panel {
+        min-width: 0;
+      }
+      h2 {
+        margin: 0 0 6px;
+        font-size: 15px;
+      }
+      h3 {
+        margin: 10px 0 6px;
+        font-size: 13px;
+      }
+      h4 {
+        margin: 10px 0 4px;
+        font-size: 12px;
+      }
+      .section-heading {
+        display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
+        margin: 10px 0 6px;
+      }
+      .section-heading h2,
+      .section-heading p {
+        margin-bottom: 3px;
+      }
+      .form-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 12px;
       }
       .table-scroll {
-        overflow-x: auto;
+        max-height: min(42vh, 360px);
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      .detail-table-scroll {
+        max-height: min(30vh, 250px);
       }
       table {
         width: 100%;
-        border-collapse: collapse;
+        border-collapse: separate;
+        border-spacing: 0;
         text-align: left;
+        table-layout: fixed;
+        font-size: 12px;
       }
       th,
       td {
-        padding: 8px;
+        height: 31px;
+        padding: 3px 5px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+        vertical-align: middle;
+        overflow-wrap: anywhere;
+      }
+      tbody th {
+        font-weight: normal;
+      }
+      thead th {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        background: var(--surface);
+      }
+      tbody tr:hover,
+      tbody tr:focus-within {
+        background: var(--control);
+      }
+      tbody tr.selected-row {
+        background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+      }
+      .row-select {
+        width: 100%;
+        min-height: 25px;
+        padding: 2px 3px;
+        border: 0;
+        background: transparent;
+        text-align: left;
+        cursor: pointer;
+      }
+      .row-select:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: -2px;
+      }
+      .pagination,
+      .page-controls {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .pagination {
+        justify-content: space-between;
+        margin-top: 6px;
+        font-size: 12px;
+      }
+      .pagination button {
+        min-width: 28px;
+        padding: 2px 6px;
+      }
+      .loaded-count,
+      .coverage-note {
+        margin-top: 8px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .detail-summary {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        padding: 8px 0;
+        border-top: 1px solid var(--border);
         border-bottom: 1px solid var(--border);
       }
-      summary {
-        cursor: pointer;
-        margin: 10px 0;
+      .detail-summary > div {
+        min-width: 0;
       }
-      label {
+      .detail-label {
+        display: block;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .detail-summary strong {
+        display: block;
+        overflow-wrap: anywhere;
+      }
+      .issue-explanation,
+      .selected-details,
+      .recipe-summary {
+        margin: 8px 0;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      .recipe-summary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .data-details {
+        margin-top: 8px;
+      }
+      .data-details > summary {
+        cursor: pointer;
+        padding: 6px 0;
+        color: var(--muted);
+      }
+      .data-grid {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: 4px 10px;
+        margin: 6px 0;
+        font-size: 12px;
+      }
+      .data-grid dt {
+        color: var(--muted);
+      }
+      .data-grid dd {
+        min-width: 0;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .source-observation {
+        margin: 6px 0;
+        padding-left: 8px;
+        border-left: 2px solid var(--border);
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      .compact-details {
+        border-top: 1px solid var(--border);
+      }
+      .materials-section {
+        margin-top: 10px;
+        padding-top: 8px;
+        border-top: 1px solid var(--border);
+      }
+      .autocomplete {
+        position: relative;
+        min-width: 0;
+      }
+      .autocomplete label,
+      .form-grid label {
         display: grid;
         gap: 4px;
+        font-size: 12px;
       }
-      input,
-      select,
-      textarea {
-        background: var(--surface);
-        color: var(--text);
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        padding: 7px;
+      .autocomplete input,
+      .form-grid input,
+      .form-grid select,
+      .form-grid textarea {
+        width: 100%;
+        min-width: 0;
       }
       textarea {
         min-height: 70px;
+      }
+      .suggestions {
+        position: absolute;
+        z-index: 5;
+        top: calc(100% + 4px);
+        right: 0;
+        left: 0;
+        max-height: 240px;
+        overflow: auto;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--surface);
+        box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
+      }
+      .suggestions p {
+        margin: 0;
+        padding: 8px;
+      }
+      .suggestions button {
+        display: flex;
+        width: 100%;
+        padding: 7px 9px;
+        border: 0;
+        border-bottom: 1px solid var(--border);
+        background: transparent;
+        text-align: left;
+      }
+      .suggestions button.active,
+      .suggestions button:hover {
+        background: var(--control);
       }
       .actions {
         display: flex;
@@ -954,31 +413,56 @@ type ReferenceGap = {
         gap: 8px;
         margin-top: 10px;
       }
-      .field-detail {
-        border-top: 1px solid var(--border);
-        padding: 8px 0;
-      }
-      .source-observation {
-        margin: 6px 0;
-        padding-left: 8px;
-        border-left: 2px solid var(--border);
-      }
-      .field-detail span,
-      small {
-        color: var(--muted);
-        display: block;
-      }
-      .error,
-      .danger {
-        color: var(--danger, #f88);
-      }
-      .notice {
-        color: var(--success, #8d8);
-      }
       .secondary {
         background: transparent;
-        color: var(--text);
-        border: 1px solid var(--border);
+      }
+      .danger,
+      .error {
+        color: var(--negative, #f88);
+      }
+      .notice {
+        color: var(--positive);
+      }
+      .empty-state {
+        color: var(--muted);
+      }
+      .dialog-backdrop {
+        position: fixed;
+        z-index: 20;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        padding: 16px;
+        background: rgb(0 0 0 / 60%);
+      }
+      .correction-dialog {
+        width: min(640px, 100%);
+        max-height: min(90vh, 760px);
+        overflow: auto;
+        margin: 0;
+        box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+      }
+      @media (max-width: 800px) {
+        .review-layout,
+        .browse-layout,
+        .corrections-layout {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      @media (max-width: 520px) {
+        .form-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .workspace-tabs {
+          gap: 0;
+        }
+        .workspace-tabs button {
+          padding: 4px 6px;
+          font-size: 12px;
+        }
+        .section-heading {
+          align-items: flex-start;
+        }
       }
     `,
   ],
@@ -986,10 +470,16 @@ type ReferenceGap = {
 export class ReferenceDataPage {
   readonly workspace = workspaces.find((workspace) => workspace.path === 'reference-data')!;
   readonly dateTime = formatDateTime;
+  readonly REVIEW_PAGE_SIZE = REVIEW_PAGE_SIZE;
+  readonly BROWSE_PAGE_SIZE = BROWSE_PAGE_SIZE;
+  readonly CORRECTION_PAGE_SIZE = CORRECTION_PAGE_SIZE;
+  readonly GATHERING_PAGE_SIZE = GATHERING_PAGE_SIZE;
+  private readonly destroyRef = inject(DestroyRef);
   private readonly api = inject(ApiService);
   readonly attributionForProvider = sourceAttribution;
   readonly attributionForValue = sourceAttributionForValue;
   readonly attributionForSources = sourceAttributionForSources;
+  readonly view = signal<ReferenceView>('review');
   readonly loading = signal(false);
   readonly loaded = signal(false);
   readonly saving = signal(false);
@@ -1006,9 +496,60 @@ export class ReferenceDataPage {
   readonly gaps = computed(() => this.computeGaps());
   readonly selectedGap = signal<ReferenceGap | null>(null);
   readonly correctionOpen = signal(false);
+  readonly assertionOpen = signal(false);
+  readonly issueTypeFilter = signal<GapStatus | 'ALL'>('ALL');
+  readonly reviewSearch = signal('');
+  readonly reviewPage = signal(0);
+  readonly filteredGaps = computed(() => this.computeFilteredGaps());
+  readonly visibleGaps = computed(() =>
+    this.pageSlice(this.filteredGaps(), this.reviewPage(), REVIEW_PAGE_SIZE),
+  );
+  readonly browseTypeFilter = signal('ALL');
+  readonly browseSearch = signal('');
+  readonly browsePage = signal(0);
+  readonly browseRecords = computed(() => this.computeBrowseRecords());
+  readonly filteredBrowseRecords = computed(() => this.computeFilteredBrowseRecords());
+  readonly visibleBrowseRecords = computed(() =>
+    this.pageSlice(this.filteredBrowseRecords(), this.browsePage(), BROWSE_PAGE_SIZE),
+  );
+  readonly selectedBrowseRecord = signal<BrowseRecord | null>(null);
+  readonly correctionProfessionFilter = signal('ALL');
+  readonly correctionSearch = signal('');
+  readonly correctionPage = signal(0);
+  readonly filteredCorrections = computed(() => this.computeFilteredCorrections());
+  readonly visibleCorrections = computed(() =>
+    this.pageSlice(this.filteredCorrections(), this.correctionPage(), CORRECTION_PAGE_SIZE),
+  );
+  readonly selectedCorrection = signal<ReferenceCorrection | null>(null);
+  readonly gatheringSearch = signal('');
+  readonly gatheringPage = signal(0);
+  readonly effectiveGatheringPage = signal(0);
+  readonly filteredAssertions = computed(() => this.computeFilteredAssertions());
+  readonly visibleAssertions = computed(() =>
+    this.pageSlice(this.filteredAssertions(), this.gatheringPage(), GATHERING_PAGE_SIZE),
+  );
+  readonly filteredGatheringReferences = computed(() => this.computeFilteredGatheringReferences());
+  readonly visibleGatheringReferences = computed(() =>
+    this.pageSlice(
+      this.filteredGatheringReferences(),
+      this.effectiveGatheringPage(),
+      GATHERING_PAGE_SIZE,
+    ),
+  );
+  readonly selectedGatheringAssertion = signal<GatheringAssertion | null>(null);
+  readonly assertionItem = signal<CatalogItem | null>(null);
+  readonly catalogSearchTerm = signal('');
+  readonly catalogSuggestions = signal<CatalogItem[]>([]);
+  readonly catalogSearchLoading = signal(false);
+  readonly catalogSearchCompleted = signal(false);
+  readonly catalogSearchError = signal(false);
+  readonly catalogSearchDismissed = signal(false);
+  readonly activeSuggestionIndex = signal(-1);
+  private readonly catalogSearchRequests = new Subject<CatalogSearchRequest>();
   private loadRequest = 0;
   private materialsRequest = 0;
   private mutationRequest = 0;
+  private catalogSearchRequest = 0;
 
   profession = 'Mining';
   subjectType = 'training';
@@ -1021,7 +562,6 @@ export class ReferenceDataPage {
   evidenceUrl = '';
   evidenceNote = '';
   assertionProfession = 'Mining';
-  assertionItemId = '';
   assertionMinimumSkill = '';
   assertionEligibility = 'UNKNOWN';
   assertionEvidenceKind = '';
@@ -1031,7 +571,441 @@ export class ReferenceDataPage {
   readonly reviewingCorrectionId = signal<number | null>(null);
 
   constructor() {
+    this.catalogSearchRequests
+      .pipe(
+        switchMap(({ query, request }) => {
+          if (query.length < 3) {
+            return of<CatalogSearchResult>({ request, items: [], error: false });
+          }
+          return timer(250).pipe(
+            switchMap(() =>
+              this.api.items(query, CATALOG_SUGGESTION_LIMIT, 0).pipe(
+                map((items): CatalogSearchResult => ({ request, items, error: false })),
+                catchError(() => of<CatalogSearchResult>({ request, items: [], error: true })),
+              ),
+            ),
+            finalize(() => {
+              if (request === this.catalogSearchRequest) this.catalogSearchLoading.set(false);
+            }),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((result) => {
+        if (result.request !== this.catalogSearchRequest) return;
+        this.catalogSuggestions.set(result.items);
+        this.catalogSearchError.set(result.error);
+        this.catalogSearchCompleted.set(true);
+        this.catalogSearchLoading.set(false);
+        this.activeSuggestionIndex.set(-1);
+      });
     this.load();
+  }
+
+  retryLoad() {
+    this.load();
+  }
+
+  pageCount(total: number, pageSize: number) {
+    return Math.max(1, Math.ceil(total / pageSize));
+  }
+
+  private pageSlice<T>(items: T[], page: number, pageSize: number) {
+    const start = page * pageSize;
+    return items.slice(start, start + pageSize);
+  }
+
+  previousReviewPage() {
+    this.reviewPage.update((page) => Math.max(0, page - 1));
+  }
+
+  nextReviewPage() {
+    this.reviewPage.update((page) =>
+      Math.min(this.pageCount(this.filteredGaps().length, REVIEW_PAGE_SIZE) - 1, page + 1),
+    );
+  }
+
+  setIssueTypeFilter(value: GapStatus | 'ALL') {
+    this.issueTypeFilter.set(value);
+    this.reviewPage.set(0);
+  }
+
+  setReviewSearch(value: string) {
+    this.reviewSearch.set(value);
+    this.reviewPage.set(0);
+  }
+
+  private computeFilteredGaps() {
+    const search = this.reviewSearch().trim().toLocaleLowerCase();
+    return this.gaps().filter(
+      (gap) =>
+        (this.issueTypeFilter() === 'ALL' || gap.status === this.issueTypeFilter()) &&
+        (!search || gap.name.toLocaleLowerCase().includes(search)),
+    );
+  }
+
+  selectedGapKey() {
+    const visible = this.visibleGaps();
+    const selected = this.selectedGap();
+    const selectedKey = selected ? this.gapKey(selected) : null;
+    return visible.some((gap) => this.gapKey(gap) === selectedKey)
+      ? selectedKey
+      : visible[0]
+        ? this.gapKey(visible[0])
+        : null;
+  }
+
+  selectedGapForDetails() {
+    const visible = this.visibleGaps();
+    const selectedKey = this.selectedGapKey();
+    return visible.find((gap) => this.gapKey(gap) === selectedKey) ?? visible[0] ?? null;
+  }
+
+  previousBrowsePage() {
+    this.browsePage.update((page) => Math.max(0, page - 1));
+  }
+
+  nextBrowsePage() {
+    this.browsePage.update((page) =>
+      Math.min(this.pageCount(this.filteredBrowseRecords().length, BROWSE_PAGE_SIZE) - 1, page + 1),
+    );
+  }
+
+  setBrowseTypeFilter(value: string) {
+    this.browseTypeFilter.set(value);
+    this.browsePage.set(0);
+  }
+
+  setBrowseSearch(value: string) {
+    this.browseSearch.set(value);
+    this.browsePage.set(0);
+  }
+
+  private computeBrowseRecords(): BrowseRecord[] {
+    return [
+      ...this.referenceRows().map((record): BrowseRecord => ({
+        kind: 'reference',
+        key: `reference:${record.subjectType}:${record.contextKey}:${record.subjectKey}`,
+        name: this.referenceName(record),
+        typeLabel: this.recordTypeLabel(record),
+        record,
+      })),
+      ...this.recipes().map((record): BrowseRecord => ({
+        kind: 'recipe',
+        key: `recipe:${record.id}`,
+        name: formatMissing(record.name),
+        typeLabel: 'Recipe',
+        record,
+      })),
+      ...(this.materialsForRecipeId() === this.selectedRecipeId()
+        ? this.materials().map((record): BrowseRecord => ({
+            kind: 'material',
+            key: `material:${record.recipeId}:${record.itemId}`,
+            name: record.name,
+            typeLabel: 'Recipe material',
+            record,
+          }))
+        : []),
+    ];
+  }
+
+  private computeFilteredBrowseRecords() {
+    const type = this.browseTypeFilter();
+    const search = this.browseSearch().trim().toLocaleLowerCase();
+    return this.browseRecords().filter((entry) => {
+      const entryType =
+        entry.kind === 'reference'
+          ? entry.record.subjectType
+          : entry.kind === 'material'
+            ? 'recipe_material'
+            : entry.kind;
+      return (
+        (type === 'ALL' || type === entryType) &&
+        (!search || entry.name.toLocaleLowerCase().includes(search))
+      );
+    });
+  }
+
+  selectedBrowseRecordKey() {
+    const visible = this.visibleBrowseRecords();
+    const selectedKey = this.selectedBrowseRecord()?.key ?? null;
+    return visible.some((entry) => entry.key === selectedKey)
+      ? selectedKey
+      : (visible[0]?.key ?? null);
+  }
+
+  selectedBrowseForDetails() {
+    const visible = this.visibleBrowseRecords();
+    const selectedKey = this.selectedBrowseRecordKey();
+    return visible.find((entry) => entry.key === selectedKey) ?? visible[0] ?? null;
+  }
+
+  selectBrowseRecord(entry: BrowseRecord) {
+    this.selectedBrowseRecord.set(entry);
+    if (entry.kind === 'recipe') this.selectRecipe(entry.record);
+  }
+
+  selectBrowseMaterial(material: RecipeMaterial) {
+    const entry = this.browseRecords().find(
+      (candidate) =>
+        candidate.kind === 'material' &&
+        candidate.record.recipeId === material.recipeId &&
+        candidate.record.itemId === material.itemId,
+    );
+    if (entry) this.selectedBrowseRecord.set(entry);
+  }
+
+  inspectGatheringReference(reference: ProfessionReference) {
+    const entry = this.browseRecords().find(
+      (candidate) =>
+        candidate.kind === 'reference' &&
+        candidate.record.subjectType === reference.subjectType &&
+        candidate.record.contextKey === reference.contextKey &&
+        candidate.record.subjectKey === reference.subjectKey,
+    );
+    if (entry) {
+      this.view.set('browse');
+      this.browseTypeFilter.set('ALL');
+      this.browseSearch.set('');
+      this.browsePage.set(0);
+      this.selectedBrowseRecord.set(entry);
+    }
+  }
+
+  previousCorrectionPage() {
+    this.correctionPage.update((page) => Math.max(0, page - 1));
+  }
+
+  nextCorrectionPage() {
+    this.correctionPage.update((page) =>
+      Math.min(
+        this.pageCount(this.filteredCorrections().length, CORRECTION_PAGE_SIZE) - 1,
+        page + 1,
+      ),
+    );
+  }
+
+  setCorrectionProfessionFilter(value: string) {
+    this.correctionProfessionFilter.set(value);
+    this.correctionPage.set(0);
+  }
+
+  setCorrectionSearch(value: string) {
+    this.correctionSearch.set(value);
+    this.correctionPage.set(0);
+  }
+
+  private computeFilteredCorrections() {
+    const profession = this.correctionProfessionFilter();
+    const search = this.correctionSearch().trim().toLocaleLowerCase();
+    return this.corrections().filter((correction) => {
+      const name = this.correctionRecordName(correction);
+      return (
+        (profession === 'ALL' ||
+          (profession === 'UNRESOLVED'
+            ? !correction.profession
+            : correction.profession === profession)) &&
+        (!search ||
+          `${name} ${this.fieldLabel(correction.fieldName)} ${correction.correctedValue ?? ''}`
+            .toLocaleLowerCase()
+            .includes(search))
+      );
+    });
+  }
+
+  selectedCorrectionId() {
+    const visible = this.visibleCorrections();
+    const selectedId = this.selectedCorrection()?.id ?? null;
+    return visible.some((correction) => correction.id === selectedId)
+      ? selectedId
+      : (visible[0]?.id ?? null);
+  }
+
+  selectedCorrectionForDetails() {
+    const visible = this.visibleCorrections();
+    const selectedId = this.selectedCorrectionId();
+    return visible.find((correction) => correction.id === selectedId) ?? visible[0] ?? null;
+  }
+
+  previousGatheringPage() {
+    this.gatheringPage.update((page) => Math.max(0, page - 1));
+  }
+
+  nextGatheringPage() {
+    this.gatheringPage.update((page) =>
+      Math.min(this.pageCount(this.filteredAssertions().length, GATHERING_PAGE_SIZE) - 1, page + 1),
+    );
+  }
+
+  previousEffectiveGatheringPage() {
+    this.effectiveGatheringPage.update((page) => Math.max(0, page - 1));
+  }
+
+  nextEffectiveGatheringPage() {
+    this.effectiveGatheringPage.update((page) =>
+      Math.min(
+        this.pageCount(this.filteredGatheringReferences().length, GATHERING_PAGE_SIZE) - 1,
+        page + 1,
+      ),
+    );
+  }
+
+  setGatheringSearch(value: string) {
+    this.gatheringSearch.set(value);
+    this.gatheringPage.set(0);
+    this.effectiveGatheringPage.set(0);
+  }
+
+  private computeFilteredAssertions() {
+    const search = this.gatheringSearch().trim().toLocaleLowerCase();
+    return this.assertions().filter(
+      (assertion) => !search || assertion.displayName.toLocaleLowerCase().includes(search),
+    );
+  }
+
+  selectedAssertionId() {
+    const visible = this.visibleAssertions();
+    const selectedId = this.selectedGatheringAssertion()?.id ?? null;
+    return visible.some((assertion) => assertion.id === selectedId)
+      ? selectedId
+      : (visible[0]?.id ?? null);
+  }
+
+  selectedAssertionForDetails() {
+    const visible = this.visibleAssertions();
+    const selectedId = this.selectedAssertionId();
+    return visible.find((assertion) => assertion.id === selectedId) ?? visible[0] ?? null;
+  }
+
+  private computeFilteredGatheringReferences() {
+    const search = this.gatheringSearch().trim().toLocaleLowerCase();
+    return this.referenceRows().filter(
+      (reference) =>
+        reference.subjectType === 'gathering' &&
+        (!search || this.referenceName(reference).toLocaleLowerCase().includes(search)),
+    );
+  }
+
+  openNewCorrection() {
+    if (!this.editingCorrectionId() && !this.reviewingCorrectionId()) {
+      this.resetCorrectionForm();
+    }
+    this.correctionOpen.set(true);
+  }
+
+  closeCorrectionForm() {
+    if (this.saving()) return;
+    this.correctionOpen.set(false);
+  }
+
+  cancelCorrectionEdit() {
+    this.resetCorrectionForm();
+    this.correctionOpen.set(false);
+  }
+
+  openAssertionForm() {
+    this.assertionOpen.set(true);
+  }
+
+  closeAssertionForm() {
+    if (this.saving()) return;
+    this.assertionOpen.set(false);
+  }
+
+  onCatalogSearchInput(event: Event): void {
+    const target = event.currentTarget;
+    if (!(target instanceof HTMLInputElement)) return;
+    const query = target.value.trim();
+    const request = ++this.catalogSearchRequest;
+    this.catalogSearchTerm.set(target.value);
+    this.assertionItem.set(null);
+    this.catalogSearchDismissed.set(false);
+    this.catalogSearchCompleted.set(false);
+    this.catalogSearchError.set(false);
+    this.catalogSuggestions.set([]);
+    this.activeSuggestionIndex.set(-1);
+    this.catalogSearchLoading.set(query.length >= 3);
+    this.catalogSearchRequests.next({ query, request });
+  }
+
+  retryCatalogSearch() {
+    const query = this.catalogSearchTerm().trim();
+    if (query.length < 3) return;
+    const request = ++this.catalogSearchRequest;
+    this.catalogSearchError.set(false);
+    this.catalogSearchCompleted.set(false);
+    this.catalogSearchLoading.set(true);
+    this.catalogSearchRequests.next({ query, request });
+  }
+
+  showCatalogSearchPanel() {
+    return (
+      this.catalogSearchTerm().trim().length >= 3 &&
+      !this.catalogSearchDismissed() &&
+      (this.catalogSearchLoading() || this.catalogSearchError() || this.catalogSearchCompleted())
+    );
+  }
+
+  catalogSuggestionId(index: number) {
+    return `reference-data-catalog-option-${index}`;
+  }
+
+  activeSuggestionId() {
+    const index = this.activeSuggestionIndex();
+    return index >= 0 ? this.catalogSuggestionId(index) : null;
+  }
+
+  setActiveSuggestion(index: number) {
+    if (this.catalogSuggestions()[index]) this.activeSuggestionIndex.set(index);
+  }
+
+  onCatalogSearchKeydown(event: KeyboardEvent) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!this.showCatalogSearchPanel()) return;
+      event.preventDefault();
+      const increment = event.key === 'ArrowDown' ? 1 : -1;
+      const lastIndex = this.catalogSuggestions().length - 1;
+      this.activeSuggestionIndex.update((index) =>
+        index < 0
+          ? increment > 0
+            ? 0
+            : lastIndex
+          : Math.max(0, Math.min(lastIndex, index + increment)),
+      );
+      return;
+    }
+    if (event.key === 'Enter' && this.showCatalogSearchPanel()) {
+      const item = this.catalogSuggestions()[this.activeSuggestionIndex()];
+      if (!item) return;
+      event.preventDefault();
+      this.selectCatalogItem(item);
+      return;
+    }
+    if (event.key === 'Escape' && this.showCatalogSearchPanel()) {
+      event.preventDefault();
+      this.catalogSearchDismissed.set(true);
+      this.activeSuggestionIndex.set(-1);
+    }
+  }
+
+  selectCatalogItem(item: CatalogItem) {
+    this.assertionItem.set(item);
+    this.catalogSearchTerm.set(item.name);
+    this.catalogSearchDismissed.set(true);
+    this.activeSuggestionIndex.set(-1);
+  }
+
+  private clearCatalogSearch() {
+    const request = ++this.catalogSearchRequest;
+    this.catalogSearchRequests.next({ query: '', request });
+    this.assertionItem.set(null);
+    this.catalogSearchTerm.set('');
+    this.catalogSuggestions.set([]);
+    this.catalogSearchLoading.set(false);
+    this.catalogSearchCompleted.set(false);
+    this.catalogSearchError.set(false);
+    this.catalogSearchDismissed.set(true);
+    this.activeSuggestionIndex.set(-1);
   }
 
   supportedFields() {
@@ -1071,6 +1045,9 @@ export class ReferenceDataPage {
         this.assertions.set(value.assertions);
         this.recipes.set(value.recipes);
         this.selectedGap.set(null);
+        this.selectedBrowseRecord.set(null);
+        this.selectedCorrection.set(null);
+        this.selectedGatheringAssertion.set(null);
         this.loaded.set(true);
         this.loading.set(false);
       },
@@ -1102,6 +1079,14 @@ export class ReferenceDataPage {
     this.materialsRequest += 1;
     this.loaded.set(false);
     this.selectedGap.set(null);
+    this.selectedBrowseRecord.set(null);
+    this.selectedCorrection.set(null);
+    this.selectedGatheringAssertion.set(null);
+    this.reviewPage.set(0);
+    this.browsePage.set(0);
+    this.correctionPage.set(0);
+    this.gatheringPage.set(0);
+    this.effectiveGatheringPage.set(0);
     this.load();
   }
 
@@ -1145,12 +1130,15 @@ export class ReferenceDataPage {
       this.reviewingCorrectionId()
         ? 'Legacy correction resolved.'
         : 'Correction saved as unverified.',
-      () => this.resetCorrectionForm(),
+      () => {
+        this.resetCorrectionForm();
+        this.correctionOpen.set(false);
+      },
     );
   }
 
   saveAssertion() {
-    const canonicalItemId = Number(this.assertionItemId);
+    const canonicalItemId = this.assertionItem()?.id ?? Number.NaN;
     const minimumSkill = this.assertionMinimumSkill.trim()
       ? Number(this.assertionMinimumSkill)
       : null;
@@ -1160,7 +1148,7 @@ export class ReferenceDataPage {
       (minimumSkill !== null && (!Number.isInteger(minimumSkill) || minimumSkill < 0))
     ) {
       this.error.set(
-        'Enter an existing canonical item ID and a non-negative minimum skill or leave it blank.',
+        'Select an existing catalog item and enter a non-negative minimum skill or leave it blank.',
       );
       return;
     }
@@ -1176,12 +1164,13 @@ export class ReferenceDataPage {
       }),
       'Gathering reference saved as unverified.',
       () => {
-        this.assertionItemId = '';
+        this.clearCatalogSearch();
         this.assertionMinimumSkill = '';
         this.assertionEligibility = 'UNKNOWN';
         this.assertionEvidenceKind = '';
         this.assertionEvidenceUrl = '';
         this.assertionEvidenceNote = '';
+        this.assertionOpen.set(false);
       },
     );
   }
@@ -1234,7 +1223,7 @@ export class ReferenceDataPage {
   confirmCorrection(correction: ReferenceCorrection) {
     this.saveWith(
       this.api.confirmCorrection(correction.id),
-      'Correction marked USER_CONFIRMED by the user; this is not independent verification.',
+      'Correction marked as user-confirmed; this is not independent verification.',
     );
   }
 
@@ -1248,7 +1237,7 @@ export class ReferenceDataPage {
   confirmAssertion(assertion: GatheringAssertion) {
     this.saveWith(
       this.api.confirmGatheringAssertion(assertion.id),
-      'Assertion marked USER_CONFIRMED by the user; this is not independent verification.',
+      'Assertion marked as user-confirmed; this is not independent verification.',
     );
   }
 
@@ -1261,6 +1250,311 @@ export class ReferenceDataPage {
 
   fieldEntries(fields: Record<string, EffectiveReferenceField>) {
     return Object.entries(fields).map(([name, value]) => ({ name, value }));
+  }
+
+  fieldLabel(name: string) {
+    const labels: Record<string, string> = {
+      displayName: 'Display name',
+      minimumSkill: 'Minimum skill',
+      rankCap: 'Rank cap',
+      eligibilityStatus: 'Eligibility',
+      learnedSkill: 'Required skill',
+      outputQuantity: 'Output quantity',
+      outputItemId: 'Output item',
+      quantity: 'Material quantity',
+      name: 'Name',
+    };
+    return labels[name] ?? name.replace(/([a-z])([A-Z])/g, '$1 $2');
+  }
+
+  gapStatusLabel(status: GapStatus) {
+    switch (status) {
+      case 'MISSING':
+        return 'Missing';
+      case 'UNRESOLVED':
+        return 'Unresolved';
+      case 'CONFLICTING':
+        return 'Conflicting';
+    }
+  }
+
+  recordTypeLabel(record: ProfessionReference | ProfessionRecipe | RecipeMaterial) {
+    if ('subjectType' in record) return this.subjectTypeLabel(record.subjectType);
+    if ('outputQuantity' in record) return 'Recipe';
+    return 'Recipe material';
+  }
+
+  subjectTypeLabel(value: string) {
+    switch (value) {
+      case 'training':
+        return 'Training rank';
+      case 'gathering':
+        return 'Gathering resource';
+      case 'recipe':
+        return 'Recipe';
+      case 'recipe_material':
+        return 'Recipe material';
+      default:
+        return this.humanize(value);
+    }
+  }
+
+  precedenceLabel(value: string | null | undefined) {
+    switch (value) {
+      case 'MANUAL':
+        return 'Manual override';
+      case 'PRIMARY_SOURCE':
+        return 'Provider';
+      default:
+        return this.humanize(value);
+    }
+  }
+
+  verificationLabel(value: string | null | undefined) {
+    switch (value) {
+      case 'UNVERIFIED':
+        return 'Unverified';
+      case 'USER_CONFIRMED':
+        return 'User-confirmed';
+      case 'VERIFIED':
+        return 'Verified';
+      default:
+        return this.humanize(value);
+    }
+  }
+
+  eligibilityLabel(value: unknown) {
+    switch (value) {
+      case 'UNKNOWN':
+      case null:
+      case undefined:
+      case '':
+        return 'Unknown';
+      case 'ELIGIBLE':
+        return 'Eligible';
+      case 'INELIGIBLE':
+        return 'Ineligible';
+      default:
+        return this.humanize(String(value));
+    }
+  }
+
+  evidenceLabel(value: string | null | undefined) {
+    switch (value) {
+      case 'IN_GAME_OBSERVATION':
+        return 'In-game observation';
+      case 'EXTERNAL_REFERENCE':
+        return 'External reference';
+      case 'MANUAL_NOTE':
+        return 'Manual note';
+      default:
+        return value ? this.humanize(value) : 'No evidence recorded';
+    }
+  }
+
+  correctionStatusLabel(correction: ReferenceCorrection) {
+    if (correction.state === 'ORPHANED' || correction.resolutionIssue) {
+      return 'Orphaned · Needs review';
+    }
+    if (correction.state === 'ACTIVE') {
+      return correction.verificationStatus === 'USER_CONFIRMED'
+        ? 'Active · User-confirmed'
+        : 'Active · Unverified';
+    }
+    return this.humanize(correction.state);
+  }
+
+  providerLabel(value: string | null | undefined) {
+    switch (value) {
+      case 'FOREVERDB':
+        return 'ForeverDB';
+      case 'TK':
+        return 'Auction House TK';
+      case 'BLIZZARD':
+        return 'Blizzard';
+      default:
+        return this.humanize(value);
+    }
+  }
+
+  private humanize(value: string | null | undefined) {
+    if (!value) return '--';
+    return value
+      .toLocaleLowerCase()
+      .split('_')
+      .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
+      .join(' ');
+  }
+
+  referenceName(reference: ProfessionReference) {
+    return reference.displayName || reference.sourceDisplayName || reference.subjectKey;
+  }
+
+  recordIdentity(record: ProfessionReference | ProfessionRecipe | RecipeMaterial) {
+    if ('subjectType' in record) return record.subjectKey;
+    if ('outputQuantity' in record) return record.id;
+    return `${record.recipeId} · ${record.itemId}`;
+  }
+
+  browseFieldRows(record: ProfessionReference | ProfessionRecipe | RecipeMaterial): BrowseField[] {
+    if ('subjectType' in record) {
+      const standardFields = ['displayName', 'minimumSkill', 'rankCap', 'eligibilityStatus'];
+      const names = [...new Set([...standardFields, ...Object.keys(record.fields)])];
+      return names.map((name) => ({
+        name,
+        label: this.fieldLabel(name),
+        value: record.fields[name]
+          ? record.fields[name].effectiveValue
+          : this.recordFieldValue(record, name),
+        field: record.fields[name] ?? null,
+      }));
+    }
+    if ('outputQuantity' in record) {
+      const standardFields = ['name', 'learnedSkill', 'outputQuantity', 'outputItemId'];
+      const names = [...new Set([...standardFields, ...Object.keys(record.effectiveFields)])];
+      return names.map((name) => ({
+        name,
+        label: this.fieldLabel(name),
+        value: record.effectiveFields[name]
+          ? record.effectiveFields[name].effectiveValue
+          : this.recordFieldValue(record, name),
+        field: record.effectiveFields[name] ?? null,
+      }));
+    }
+    const names = [...new Set(['quantity', ...Object.keys(record.effectiveFields)])];
+    return names.map((name) => ({
+      name,
+      label: this.fieldLabel(name),
+      value: record.effectiveFields[name]
+        ? record.effectiveFields[name].effectiveValue
+        : this.recordFieldValue(record, name),
+      field: record.effectiveFields[name] ?? null,
+    }));
+  }
+
+  fieldSourceLabel(
+    field: EffectiveReferenceField | null,
+    record: ProfessionReference | ProfessionRecipe | RecipeMaterial,
+    fieldName: string,
+  ) {
+    if (field?.unresolved) return 'Unresolved';
+    if (field?.precedence === 'MANUAL') return 'Manual override';
+    const value = field ? field.effectiveValue : this.recordFieldValue(record, fieldName);
+    if (fieldName === 'eligibilityStatus' && value === 'UNKNOWN') return 'Unresolved';
+    if (value === null || value === undefined || value === '' || value === 'UNKNOWN') {
+      return 'Missing';
+    }
+    if (field?.precedence === 'PRIMARY_SOURCE') return 'Provider';
+    if ('subjectType' in record) {
+      return field?.sourceProvider || record.itemSourceProvider || record.provenance
+        ? 'Provider'
+        : 'Unresolved';
+    }
+    if ('outputQuantity' in record) {
+      return field?.sourceProvider || record.sourceProvider || record.provenance
+        ? 'Provider'
+        : 'Unresolved';
+    }
+    return field?.sourceProvider || record.itemSourceProvider || record.provenance
+      ? 'Provider'
+      : 'Unresolved';
+  }
+
+  browseFieldAttribution(
+    field: EffectiveReferenceField | null,
+    record: ProfessionReference | ProfessionRecipe | RecipeMaterial,
+  ): readonly DataSource[] {
+    if (field?.precedence === 'MANUAL') return [];
+    if (field?.sourceProvider || field?.provenance) {
+      return this.attributionForProvider(field.sourceProvider, field.provenance);
+    }
+    if (field?.sources.length) return this.attributionForSources(field.sources);
+    if ('subjectType' in record) {
+      if (field) return [];
+      return this.attributionForProvider(record.itemSourceProvider, record.provenance);
+    }
+    if ('outputQuantity' in record) {
+      return this.attributionForProvider(record.sourceProvider, record.provenance);
+    }
+    return this.attributionForProvider(record.itemSourceProvider, record.provenance);
+  }
+
+  providerSourcesForField(field: EffectiveReferenceField | null) {
+    return field ? this.providerSourcesForSources(field.sources) : [];
+  }
+
+  recipeOutput(recipe: ProfessionRecipe) {
+    if (recipe.outputQuantityMin != null || recipe.outputQuantityMax != null) {
+      return `${formatMissing(recipe.outputQuantityMin)}–${formatMissing(recipe.outputQuantityMax)}`;
+    }
+    return formatMissing(recipe.outputQuantity);
+  }
+
+  recipeThresholds(recipe: ProfessionRecipe) {
+    const thresholds = [
+      recipe.skillOrange,
+      recipe.skillYellow,
+      recipe.skillGreen,
+      recipe.skillGrey,
+    ];
+    return thresholds.some((value) => value != null)
+      ? thresholds.map((value) => formatMissing(value)).join(' / ')
+      : formatMissing(recipe.learnedSkill);
+  }
+
+  correctionRecordName(correction: ReferenceCorrection) {
+    const reference = this.referenceRows().find(
+      (record) =>
+        record.profession === correction.profession &&
+        record.subjectType === correction.subjectType &&
+        record.contextKey === correction.contextKey &&
+        record.subjectKey === correction.subjectKey,
+    );
+    if (reference) return this.referenceName(reference);
+    if (correction.subjectType === 'recipe') {
+      const recipe = this.recipes().find((record) => record.id === correction.subjectKey);
+      if (recipe) return formatMissing(recipe.name);
+    }
+    if (correction.subjectType === 'recipe_material') {
+      const recipeId = this.recipeIdFromContext(correction.contextKey);
+      const material = this.materials().find(
+        (record) => record.recipeId === recipeId && String(record.itemId) === correction.subjectKey,
+      );
+      if (material) return material.name;
+    }
+    return correction.profession ? correction.subjectKey : 'Profession unresolved';
+  }
+
+  correctionSourceValue(correction: ReferenceCorrection) {
+    const reference = this.referenceRows().find(
+      (record) =>
+        record.profession === correction.profession &&
+        record.subjectType === correction.subjectType &&
+        record.contextKey === correction.contextKey &&
+        record.subjectKey === correction.subjectKey,
+    );
+    if (reference) {
+      const field = reference.fields[correction.fieldName];
+      return field ? field.sourceValue : this.recordFieldValue(reference, correction.fieldName);
+    }
+    if (correction.subjectType === 'recipe') {
+      const recipe = this.recipes().find((record) => record.id === correction.subjectKey);
+      if (recipe) {
+        const field = recipe.effectiveFields[correction.fieldName];
+        return field ? field.sourceValue : this.recordFieldValue(recipe, correction.fieldName);
+      }
+    }
+    if (correction.subjectType === 'recipe_material') {
+      const recipeId = this.recipeIdFromContext(correction.contextKey);
+      const material = this.materials().find(
+        (record) => record.recipeId === recipeId && String(record.itemId) === correction.subjectKey,
+      );
+      if (material) {
+        const field = material.effectiveFields[correction.fieldName];
+        return field ? field.sourceValue : this.recordFieldValue(material, correction.fieldName);
+      }
+    }
+    return null;
   }
 
   providerSourcesForSources(sources: EffectiveReferenceField['sources']) {
@@ -1305,15 +1599,23 @@ export class ReferenceDataPage {
           effectiveValue === null ||
           effectiveValue === undefined ||
           effectiveValue === '' ||
-          effectiveValue === 'UNKNOWN' ||
-          !!field?.unresolved;
-        const reason =
+          effectiveValue === 'UNKNOWN';
+        const status: GapStatus | null =
           values.size > 1
+            ? 'CONFLICTING'
+            : field?.unresolved
+              ? 'UNRESOLVED'
+              : missing
+                ? 'MISSING'
+                : null;
+        if (!status) return [];
+        const reason =
+          status === 'CONFLICTING'
             ? 'Conflicting source observations'
-            : missing
-              ? 'Missing or unresolved'
-              : '';
-        return reason ? [{ record, name, fieldName, field, reason }] : [];
+            : status === 'UNRESOLVED'
+              ? 'The existing value or correction is unresolved.'
+              : 'The source value is missing.';
+        return [{ record, name, fieldName, field, status, reason }];
       });
     });
   }
@@ -1394,7 +1696,13 @@ export class ReferenceDataPage {
   }
 
   displayValue(value: unknown) {
-    return formatMissing(value);
+    return value === 'UNKNOWN' ? '--' : formatMissing(value);
+  }
+
+  fieldValue(fieldName: string, value: unknown) {
+    return fieldName === 'eligibilityStatus'
+      ? this.eligibilityLabel(value)
+      : this.displayValue(value);
   }
 
   readonly formatMissing = formatMissing;

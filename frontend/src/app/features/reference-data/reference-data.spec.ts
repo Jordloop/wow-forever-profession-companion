@@ -3,6 +3,7 @@ import { of, Subject, throwError } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiService,
+  type EffectiveReferenceField,
   type ProfessionRecipe,
   type ProfessionReference,
   type RecipeMaterial,
@@ -26,15 +27,18 @@ describe('ReferenceDataPage', () => {
     expect(sourceAttributionForValue(sources, 'Synthetic name')).toEqual([]);
     expect(sourceAttributionForValue(sources, 'Verified name')).toEqual(['foreverdb']);
     expect(sourceAttribution('TK', 'Auction House TK')).toEqual(['tk']);
-    expect(sourceAttributionForSources([
-      { provider: 'FOREVERDB' },
-      { provider: 'TK' },
-      { provenance: 'Auction House TK' },
-    ])).toEqual(['foreverdb', 'tk']);
+    expect(
+      sourceAttributionForSources([
+        { provider: 'FOREVERDB' },
+        { provider: 'TK' },
+        { provenance: 'Auction House TK' },
+      ]),
+    ).toEqual(['foreverdb', 'tk']);
   });
 
   let fixture: ComponentFixture<ReferenceDataPage>;
   let api: {
+    items: ReturnType<typeof vi.fn>;
     professionReference: ReturnType<typeof vi.fn>;
     corrections: ReturnType<typeof vi.fn>;
     gatheringAssertions: ReturnType<typeof vi.fn>;
@@ -95,8 +99,32 @@ describe('ReferenceDataPage', () => {
     effectiveFields: {},
   });
 
+  const effectiveField = (
+    effectiveValue: unknown,
+    sourceValue: unknown,
+    overrides: Partial<EffectiveReferenceField> = {},
+  ): EffectiveReferenceField => ({
+    sourceValue,
+    sources: [],
+    assertions: [],
+    effectiveValue,
+    precedence: 'PRIMARY_SOURCE',
+    verificationStatus: 'UNVERIFIED',
+    sourceProvider: 'FOREVERDB',
+    provenance: 'ForeverDB',
+    sourceObservedAt: null,
+    retrievedAt: null,
+    correctionId: null,
+    correctionEvidenceKind: null,
+    correctionEvidenceUrl: null,
+    correctionEvidenceNote: null,
+    unresolved: false,
+    ...overrides,
+  });
+
   beforeEach(async () => {
     api = {
+      items: vi.fn(() => of([])),
       professionReference: vi.fn(() => of([])),
       corrections: vi.fn(() => of([])),
       gatheringAssertions: vi.fn(() => of([])),
@@ -123,7 +151,7 @@ describe('ReferenceDataPage', () => {
 
   it('distinguishes successful empty data from refresh failure without clearing prior state', () => {
     expect(fixture.nativeElement.textContent).toContain(
-      'No provider or manual reference data is currently available.',
+      'No missing or conflicting fields found in the loaded records.',
     );
     api.professionReference.mockReturnValue(throwError(() => new Error('unavailable')));
     fixture.componentInstance.load();
@@ -132,7 +160,7 @@ describe('ReferenceDataPage', () => {
       'Refresh failed. Showing the last successfully loaded reference data.',
     );
     expect(fixture.nativeElement.textContent).not.toContain(
-      'No provider or manual reference data is currently available.',
+      'No missing or conflicting fields found in the loaded records.',
     );
     expect(fixture.componentInstance.loaded()).toBe(true);
   });
@@ -148,7 +176,7 @@ describe('ReferenceDataPage', () => {
       'Reference data could not be loaded. Try again.',
     );
     expect(failedFixture.nativeElement.textContent).not.toContain(
-      'No provider or manual reference data is currently available.',
+      'No missing or conflicting fields found in the loaded records.',
     );
     api.professionReference.mockReturnValue(of([]));
     const retry = Array.from(
@@ -168,15 +196,18 @@ describe('ReferenceDataPage', () => {
         sources: [],
       },
     ]);
-    const browseRecipes = Array.from(
-      fixture.nativeElement.querySelectorAll('summary') as NodeListOf<HTMLElement>,
-    ).find((summary) => summary.textContent?.includes('Browse recipes and materials'));
-    browseRecipes?.click();
+    const browseTab = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.workspace-tabs button',
+      ) as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.trim() === 'Browse');
+    browseTab?.click();
     fixture.detectChanges();
 
     expect(
-      fixture.nativeElement
-        .querySelector('section.panel app-source-attribution a[href="https://foreverdb.net"]'),
+      fixture.nativeElement.querySelector(
+        'section.panel app-source-attribution a[href="https://foreverdb.net"]',
+      ),
     ).not.toBeNull();
   });
 
@@ -299,7 +330,13 @@ describe('ReferenceDataPage', () => {
   });
 
   it('saves explicit unknown gathering eligibility for a canonical item', () => {
-    fixture.componentInstance.assertionItemId = '2771';
+    fixture.componentInstance.assertionItem.set({
+      id: 2771,
+      name: 'Silverleaf',
+      vendorSellCopper: null,
+      retrievedAt: null,
+      verificationStatus: 'UNVERIFIED',
+    });
     fixture.componentInstance.assertionMinimumSkill = '';
     fixture.componentInstance.assertionEligibility = 'UNKNOWN';
 
@@ -356,17 +393,23 @@ describe('ReferenceDataPage', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    const section = Array.from(
-      fixture.nativeElement.querySelectorAll('details') as NodeListOf<HTMLDetailsElement>,
-    ).find(
-      (detail) => detail.querySelector('summary')?.textContent?.trim() === 'Gathering assertions',
-    );
-    expect(section?.textContent).toContain('Catalog name source:');
-    expect(section?.querySelector('a[href="https://foreverdb.net"]')).not.toBeNull();
+    const gatheringTab = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.workspace-tabs button',
+      ) as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.trim() === 'Gathering');
+    gatheringTab?.click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Catalog item source');
+    expect(
+      fixture.nativeElement.querySelector(
+        '.selected-details app-source-attribution a[href="https://foreverdb.net"]',
+      ),
+    ).not.toBeNull();
     const gap = Array.from(
       fixture.nativeElement.querySelectorAll('tbody tr') as NodeListOf<HTMLTableRowElement>,
     ).find((row) => row.textContent?.includes('Copper Ore'));
-    expect(gap?.querySelector('a[href="https://foreverdb.net"]')).not.toBeNull();
+    expect(gap).toBeDefined();
   });
 
   it('renders the required linked ForeverDB attribution beside source values', async () => {
@@ -465,22 +508,28 @@ describe('ReferenceDataPage', () => {
     );
     fixture.componentInstance.load();
     await fixture.whenStable();
+    const reviewTab = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.workspace-tabs button',
+      ) as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.trim() === 'Review');
+    reviewTab?.click();
     fixture.detectChanges();
 
     const gapRow = Array.from(
       fixture.nativeElement.querySelectorAll('tbody tr') as NodeListOf<HTMLTableRowElement>,
-    ).find((row) => row.textContent?.includes('Conflicting source observations'));
+    ).find((row) => row.textContent?.includes('Conflicting'));
     expect(gapRow).toBeDefined();
     gapRow?.querySelector('button')?.click();
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Apprentice Mining · minimumSkill');
+    expect(fixture.nativeElement.textContent).toContain('Apprentice Mining');
+    expect(fixture.nativeElement.textContent).toContain('Minimum skill');
     const link = fixture.nativeElement.querySelector(
       'app-source-attribution a[href="https://foreverdb.net"]',
     ) as HTMLAnchorElement | null;
     expect(link?.textContent).toBe('ForeverDB.net');
     expect(fixture.nativeElement.textContent).toContain('Conflicting legacy observation');
     expect(fixture.nativeElement.textContent).toContain('Source observation: 2');
-    expect(fixture.nativeElement.textContent).toContain('Open evidence');
     const observedAt = '2025-01-01T00:00:00Z';
     const time = fixture.nativeElement.querySelector(
       `time[datetime="${observedAt}"]`,
@@ -492,27 +541,36 @@ describe('ReferenceDataPage', () => {
         'app-source-attribution a[href="https://foreverdb.net"]',
       ).length,
     ).toBeGreaterThan(1);
-    const manualSection = Array.from(
-      fixture.nativeElement.querySelectorAll('details') as NodeListOf<HTMLDetailsElement>,
-    ).find((section) =>
-      section.querySelector('summary')?.textContent?.includes('Manual corrections'),
-    );
+    const correctionsTab = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.workspace-tabs button',
+      ) as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.trim() === 'Corrections');
+    correctionsTab?.click();
+    fixture.detectChanges();
+    const manualSection = fixture.nativeElement.querySelector('.corrections-layout');
+    expect(manualSection?.textContent).toContain('Open evidence');
     expect(
       manualSection?.querySelector('a[href="https://foreverdb.net/reference"]'),
     ).not.toBeNull();
     expect(manualSection?.querySelector('app-source-attribution a')).toBeNull();
+    const browseTab = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.workspace-tabs button',
+      ) as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.trim() === 'Browse');
+    browseTab?.click();
+    fixture.detectChanges();
     const rankCap = Array.from(
-      fixture.nativeElement.querySelectorAll('.field-detail') as NodeListOf<HTMLElement>,
-    ).find((field) => field.textContent?.includes('rankCap:'));
+      fixture.nativeElement.querySelectorAll('tr') as NodeListOf<HTMLTableRowElement>,
+    ).find((row) => row.textContent?.includes('Rank cap'));
     expect(
       rankCap?.querySelector('app-source-attribution a[href="https://foreverdb.net"]'),
     ).not.toBeNull();
-    const buttons = fixture.nativeElement.querySelectorAll(
-      'button',
-    ) as NodeListOf<HTMLButtonElement>;
-    const correctionButton = Array.from(buttons).find((button) =>
-      button.textContent?.includes('Correct this field'),
-    );
+    const minimumSkillRow = Array.from(
+      fixture.nativeElement.querySelectorAll('tr') as NodeListOf<HTMLTableRowElement>,
+    ).find((row) => row.textContent?.includes('Minimum skill'));
+    const correctionButton = minimumSkillRow?.querySelector('button') as HTMLButtonElement | null;
     correctionButton?.click();
     fixture.detectChanges();
     expect(fixture.componentInstance.subjectKey).toBe('apprentice');
@@ -556,6 +614,8 @@ describe('ReferenceDataPage', () => {
     );
     fixture.componentInstance.load();
     await fixture.whenStable();
+    fixture.componentInstance.view.set('browse');
+    fixture.detectChanges();
     fixture.componentInstance.beginRecipeCorrection(recipe, 'name');
     expect(fixture.componentInstance.subjectType).toBe('recipe');
     expect(fixture.componentInstance.subjectKey).toBe('MINING_RECIPE');
@@ -567,6 +627,190 @@ describe('ReferenceDataPage', () => {
     expect(api.recipeMaterials).toHaveBeenCalledWith('MINING_RECIPE');
     expect(fixture.nativeElement.textContent).toContain('Copper Ore');
     expect(fixture.nativeElement.textContent).toContain('ForeverDB.net');
+  });
+
+  it('filters issues before pagination and distinguishes missing, unresolved and conflicting values', () => {
+    const missing = Array.from({ length: 13 }, (_, index) => ({
+      ...reference('Mining', `training-${index + 1}`),
+      displayName: `Record ${String(index + 1).padStart(2, '0')}`,
+      minimumSkill: null,
+    }));
+    const unresolved = {
+      ...reference('Mining', 'unresolved'),
+      displayName: 'Unresolved Record',
+      minimumSkill: null,
+      fields: {
+        minimumSkill: effectiveField(null, null, {
+          precedence: 'NONE',
+          sourceProvider: null,
+          provenance: null,
+          unresolved: true,
+        }),
+      },
+    };
+    const conflicting = {
+      ...reference('Mining', 'conflicting'),
+      displayName: 'Conflicting Record',
+      minimumSkill: 12,
+      fields: {
+        minimumSkill: effectiveField(12, 12, {
+          sources: [
+            {
+              value: 12,
+              provider: 'FOREVERDB',
+              provenance: 'Current observation',
+              sourceObservedAt: null,
+              retrievedAt: null,
+              verificationStatus: 'UNVERIFIED',
+              eligible: true,
+            },
+            {
+              value: 14,
+              provider: 'FOREVERDB',
+              provenance: 'Conflicting observation',
+              sourceObservedAt: null,
+              retrievedAt: null,
+              verificationStatus: 'UNVERIFIED',
+              eligible: false,
+            },
+          ],
+        }),
+      },
+    };
+    fixture.componentInstance.referenceRows.set([...missing, unresolved, conflicting]);
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.filteredGaps()).toHaveLength(15);
+    expect(fixture.componentInstance.visibleGaps()).toHaveLength(12);
+    fixture.componentInstance.nextReviewPage();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Record 13');
+
+    fixture.componentInstance.setReviewSearch('Record 01');
+    fixture.detectChanges();
+    expect(fixture.componentInstance.reviewPage()).toBe(0);
+    expect(fixture.componentInstance.filteredGaps().map((gap) => gap.name)).toEqual(['Record 01']);
+
+    fixture.componentInstance.setReviewSearch('');
+    fixture.componentInstance.setIssueTypeFilter('UNRESOLVED');
+    fixture.detectChanges();
+    expect(fixture.componentInstance.filteredGaps().map((gap) => gap.status)).toEqual([
+      'UNRESOLVED',
+    ]);
+    fixture.componentInstance.setIssueTypeFilter('CONFLICTING');
+    fixture.detectChanges();
+    expect(fixture.componentInstance.filteredGaps().map((gap) => gap.status)).toEqual([
+      'CONFLICTING',
+    ]);
+    expect(fixture.componentInstance.selectedGapForDetails()?.reason).toBe(
+      'Conflicting source observations',
+    );
+  });
+
+  it('filters and selects Browse records, and retains manual precedence and unknown-versus-zero values', () => {
+    const records = Array.from({ length: 16 }, (_, index) => ({
+      ...reference('Mining', `browse-${index + 1}`),
+      displayName: `Browse record ${String(index + 1).padStart(2, '0')}`,
+    }));
+    const overridden = {
+      ...reference('Mining', 'override'),
+      displayName: 'Copper Ore',
+      minimumSkill: 0,
+      fields: {
+        minimumSkill: effectiveField(0, 40, {
+          precedence: 'MANUAL',
+          sourceProvider: null,
+          sources: [
+            {
+              value: 40,
+              provider: 'FOREVERDB',
+              provenance: 'Provider value',
+              sourceObservedAt: null,
+              retrievedAt: null,
+              verificationStatus: 'UNVERIFIED',
+              eligible: true,
+            },
+          ],
+        }),
+      },
+    };
+    fixture.componentInstance.referenceRows.set([...records, overridden]);
+    fixture.componentInstance.view.set('browse');
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.filteredBrowseRecords()).toHaveLength(17);
+    expect(fixture.componentInstance.visibleBrowseRecords()).toHaveLength(15);
+    fixture.componentInstance.nextBrowsePage();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Browse record 16');
+
+    fixture.componentInstance.setBrowseSearch('Copper Ore');
+    fixture.detectChanges();
+    expect(fixture.componentInstance.filteredBrowseRecords()).toHaveLength(1);
+    expect(fixture.componentInstance.selectedBrowseForDetails()?.name).toBe('Copper Ore');
+    expect(fixture.nativeElement.textContent).toContain('Manual override');
+    expect(fixture.nativeElement.textContent).toContain('Underlying value: 40');
+    expect(fixture.componentInstance.fieldValue('minimumSkill', 0)).toBe('0');
+    expect(fixture.componentInstance.fieldValue('minimumSkill', null)).toBe('--');
+    expect(fixture.componentInstance.fieldValue('eligibilityStatus', 'UNKNOWN')).toBe('Unknown');
+  });
+
+  it('uses bounded debounced keyboard catalog search for gathering references', async () => {
+    const item = {
+      id: 2771,
+      name: 'Silverleaf',
+      vendorSellCopper: null,
+      retrievedAt: null,
+      verificationStatus: 'UNVERIFIED',
+    };
+    api.items.mockReturnValue(of([item]));
+    const gatheringTab = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.workspace-tabs button',
+      ) as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.trim() === 'Gathering');
+    gatheringTab?.click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('#gathering-catalog-search')).toBeNull();
+    fixture.componentInstance.openAssertionForm();
+    fixture.detectChanges();
+
+    const input = fixture.nativeElement.querySelector(
+      '#gathering-catalog-search',
+    ) as HTMLInputElement;
+    input.value = 'co';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 270));
+    expect(api.items).not.toHaveBeenCalled();
+
+    input.value = 'sil';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 270));
+    fixture.detectChanges();
+    expect(api.items).toHaveBeenCalledWith('sil', 20, 0);
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.assertionItem()?.id).toBe(2771);
+    expect(fixture.nativeElement.textContent).toContain('Selected catalog item: Silverleaf');
+
+    fixture.componentInstance.assertionMinimumSkill = '0';
+    const save = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Save reference'));
+    save?.click();
+    fixture.detectChanges();
+    expect(api.saveGatheringAssertion).toHaveBeenCalledWith({
+      profession: 'Mining',
+      canonicalItemId: 2771,
+      minimumSkill: 0,
+      eligibilityStatus: 'UNKNOWN',
+      evidenceKind: null,
+      evidenceUrl: '',
+      evidenceNote: '',
+    });
+    expect(fixture.componentInstance.assertionItem()).toBeNull();
   });
 
   it('preserves correction drafts when a save fails', () => {
