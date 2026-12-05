@@ -1,0 +1,121 @@
+package com.wowcompanion.synchronization.application;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import com.wowcompanion.catalog.application.CatalogLookup;
+import com.wowcompanion.market.application.MarketScope;
+import com.wowcompanion.shared.application.InvalidRequestException;
+import com.wowcompanion.shared.application.ExternalServiceException;
+import com.wowcompanion.synchronization.domain.FailureClassification;
+import com.wowcompanion.synchronization.domain.SyncProviderException;
+import com.wowcompanion.synchronization.persistence.TkHistoryCache;
+import com.wowcompanion.synchronization.provider.tk.TkApiClient;
+import com.wowcompanion.synchronization.provider.tk.TkHistoryNormalizer;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class TkHistoryLoaderTest {
+    private static final Instant NOW = Instant.parse("2026-01-08T00:00:00Z");
+    private static final MarketScope MARKET = new MarketScope("US", "Normal", "Alliance");
+    private final CatalogLookup catalog = mock(CatalogLookup.class);
+    private final TkApiClient client = mock(TkApiClient.class);
+    private final TkHistoryNormalizer normalizer = mock(TkHistoryNormalizer.class);
+    private final TkHistoryCache cache = mock(TkHistoryCache.class);
+    private final TkHistoryPublisher publisher = mock(TkHistoryPublisher.class);
+    private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+
+    @Test
+    void disabledProviderDoesNotAccessCacheOrNetwork() {
+        loader(false).ensureHistory(101, MARKET);
+        verifyNoInteractions(catalog, cache, client, normalizer, publisher);
+    }
+
+    @Test
+    void freshCacheAvoidsNetworkAndUnmappedIdentityFails() {
+        TkHistoryLoader loader = loader(true);
+        when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
+        when(cache.fresh(eq(MARKET.key()), eq(101L), eq(10L), any(), any())).thenReturn(true);
+        loader.ensureHistory(101, MARKET);
+        verify(client, never()).history(anyLong());
+        when(catalog.findProviderItemId("TK", 102)).thenReturn(Optional.empty());
+        assertThrows(InvalidRequestException.class, () -> loader.ensureHistory(102, MARKET));
+    }
+
+    @Test
+    void reportsProviderCooldownWithoutCachingFailure() {
+        when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
+        when(client.history(10)).thenThrow(new SyncProviderException(
+                FailureClassification.RATE_LIMITED, "TK_RATE_LIMITED", NOW.plusSeconds(60)));
+        var exception = assertThrows(ExternalServiceException.class,
+                () -> loader(true).ensureHistory(101, MARKET));
+        assertEquals("TK_RATE_LIMITED", exception.code());
+        assertEquals(NOW.plusSeconds(60), exception.retryAfter());
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void concurrentRequestsForOneItemShareOneFetchIncludingEmptyResults() throws Exception {
+        TkHistoryLoader loader = loader(true);
+        when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var fetched = new AtomicBoolean();
+        var response = new TkApiClient.Response(new ObjectMapper().readTree("{}"), NOW);
+        when(cache.fresh(eq(MARKET.key()), eq(101L), eq(10L), any(), any()))
+                .thenAnswer(invocation -> fetched.get());
+        doAnswer(invocation -> {
+            fetched.set(true);
+            return null;
+        }).when(publisher).publish(eq(MARKET), eq(101L), eq(10L), eq(NOW), eq(List.of()));
+        when(client.history(10)).thenAnswer(invocation -> {
+            entered.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Test did not release request.");
+            }
+            return response;
+        });
+        when(normalizer.normalize(any(), eq(10L), eq(101L), eq(NOW))).thenReturn(List.of());
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> loader.ensureHistory(101, MARKET));
+            if (!entered.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Test request did not start.");
+            }
+            var second = executor.submit(() -> loader.ensureHistory(101, MARKET));
+            verify(catalog, timeout(5000).times(2)).findProviderItemId("TK", 101);
+            release.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+            verify(client).history(10);
+            verify(publisher).publish(MARKET, 101, 10, NOW, List.of());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    private TkHistoryLoader loader(boolean enabled) {
+        return new TkHistoryLoader(enabled, catalog, client, normalizer, cache, publisher, clock);
+    }
+}

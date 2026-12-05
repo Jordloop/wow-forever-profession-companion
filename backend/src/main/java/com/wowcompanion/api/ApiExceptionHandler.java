@@ -2,6 +2,7 @@ package com.wowcompanion.api;
 
 import com.wowcompanion.logging.RequestCorrelationFilter;
 import com.wowcompanion.shared.application.ApplicationException;
+import com.wowcompanion.shared.application.ExternalServiceException;
 import com.wowcompanion.shared.application.InvalidRequestException;
 import com.wowcompanion.shared.application.ResourceNotFoundException;
 import java.net.URI;
@@ -139,6 +140,22 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
             ResourceNotFoundException exception, WebRequest request) {
         return handleApplicationException(
                 exception, HttpStatus.NOT_FOUND, request);
+    }
+
+    @ExceptionHandler(ExternalServiceException.class)
+    public ResponseEntity<Object> handleExternalService(
+            ExternalServiceException exception, WebRequest request) {
+        HttpStatus status = exception.rateLimited()
+                ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.SERVICE_UNAVAILABLE;
+        ProblemDetail problem = ProblemDetail.forStatus(status);
+        problem.setTitle(exception.code());
+        HttpHeaders headers = new HttpHeaders();
+        if (exception.retryAfter() != null) {
+            headers.set(HttpHeaders.RETRY_AFTER,
+                    java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(
+                            exception.retryAfter().atZone(java.time.ZoneOffset.UTC)));
+        }
+        return createResponseEntity(problem, headers, status, request);
     }
 
     private ResponseEntity<Object> handleApplicationException(

@@ -61,4 +61,6 @@ public interface MarketPublicationRepository {
     void discardStaging(UUID executionId);
 
     int publishHistory(MarketHistoryPublication.Batch batch, List<ResolvedObservation> observations);
+
+    int cleanupTkHistory(Instant retainFrom, int limit);
 }

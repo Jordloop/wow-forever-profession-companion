@@ -52,17 +52,21 @@ public class SyncRetryPolicy {
         }
 
         if (classification == FailureClassification.RATE_LIMITED
-                && "FOREVERDB_RATE_LIMITED".equals(exception.code())) {
+                && ("FOREVERDB_RATE_LIMITED".equals(exception.code())
+                    || exception.code() != null && exception.code().startsWith("TK_"))) {
             return terminal(SyncExecutionStatus.DEFERRED_RATE_LIMIT,
                     safeCode(exception.code()), safeReason(classification));
         }
 
         if (classification == FailureClassification.TRANSIENT
                 && exception.code() != null
-                && exception.code().startsWith("FOREVERDB_")) {
+                && (exception.code().startsWith("FOREVERDB_")
+                    || exception.code().startsWith("TK_"))) {
             return terminal(SyncExecutionStatus.FAILED_PERMANENT,
                     safeCode(exception.code()),
-                    "Automatic retries are disabled for ForeverDB requests.");
+                    exception.code().startsWith("FOREVERDB_")
+                            ? "Automatic retries are disabled for ForeverDB requests."
+                            : "Automatic retries are disabled for TK requests.");
         }
 
         if (classification != FailureClassification.TRANSIENT

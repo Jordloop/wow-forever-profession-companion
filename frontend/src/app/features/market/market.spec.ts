@@ -346,6 +346,17 @@ describe('MarketPage', () => {
     );
   });
 
+  it('explains when the TK history cache is full', async () => {
+    api.history.mockReturnValue(throwError(() => new HttpErrorResponse({
+      status: 400,
+      error: { title: 'TK_HISTORY_CACHE_FULL' },
+    })));
+    fixture = await mount();
+    fixture.componentInstance.select(catalogItem);
+    await settle();
+    expect(fixture.componentInstance.historyError()).toContain('TK history cache is full');
+  });
+
   it('uses a fresh seven-day window on delayed retry and ignores older success and failure', async () => {
     const firstRequest = new Subject<MarketHistoryObservation[]>();
     const retryRequest = new Subject<MarketHistoryObservation[]>();

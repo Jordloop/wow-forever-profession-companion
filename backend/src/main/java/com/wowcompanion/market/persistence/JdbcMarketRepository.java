@@ -78,7 +78,6 @@ public class JdbcMarketRepository implements MarketRepository {
             WHERE item_id = ? AND region = ? AND ruleset = ? AND faction = ?
               AND observed_at >= CURRENT_TIMESTAMP - INTERVAL '7 days'
             ORDER BY observed_at DESC
-            LIMIT 168
             """, internalItemId, market.region(), market.ruleset(), market.faction());
         rows.forEach(row -> normalizeTimestamps(row, "observedAt", "retrievedAt"));
         return rows;

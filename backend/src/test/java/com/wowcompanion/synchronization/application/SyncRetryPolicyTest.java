@@ -64,6 +64,20 @@ class SyncRetryPolicyTest {
     }
 
     @Test
+    void doesNotAutomaticallyRetryTkFailures() {
+        var rateLimited = policy.decide(
+                new SyncProviderException(FailureClassification.RATE_LIMITED,
+                        "TK_RATE_LIMITED", NOW.plusSeconds(60)), 1, NOW, DEADLINE);
+        assertFalse(rateLimited.retry());
+        assertEquals(SyncExecutionStatus.DEFERRED_RATE_LIMIT, rateLimited.terminalStatus());
+        var transientFailure = policy.decide(
+                new SyncProviderException(FailureClassification.TRANSIENT,
+                        "TK_TRANSPORT_FAILED", null), 1, NOW, DEADLINE);
+        assertFalse(transientFailure.retry());
+        assertEquals(SyncExecutionStatus.FAILED_PERMANENT, transientFailure.terminalStatus());
+    }
+
+    @Test
     void doesNotRetryForeverDbTransportOrTimeoutFailuresButRetainsOtherProviderRetries() {
         for (String code : new String[] {
                 "FOREVERDB_TRANSPORT_FAILED",

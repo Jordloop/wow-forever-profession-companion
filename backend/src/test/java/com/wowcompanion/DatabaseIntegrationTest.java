@@ -18,6 +18,11 @@ import ch.qos.logback.core.read.ListAppender;
 import com.wowcompanion.market.application.MarketCurrentPublicationPort;
 import com.wowcompanion.market.application.MarketScope;
 import com.wowcompanion.catalog.application.CatalogPublication;
+import com.wowcompanion.catalog.application.CatalogIdentityMapping;
+import com.wowcompanion.market.application.MarketHistoryPublication;
+import com.wowcompanion.market.application.TkHistoryCleanup;
+import com.wowcompanion.market.persistence.JdbcMarketPublicationRepository;
+import com.wowcompanion.market.persistence.MarketPublicationRepository;
 import com.wowcompanion.catalog.application.CatalogService;
 import com.wowcompanion.reference.application.ReferenceService;
 import com.wowcompanion.reference.application.ProfessionReferencePublication;
@@ -27,6 +32,8 @@ import com.wowcompanion.shared.domain.ProviderSource;
 import com.wowcompanion.shared.domain.SyncCoverage;
 import com.wowcompanion.synchronization.application.SyncDispatchLoop;
 import com.wowcompanion.synchronization.application.SyncPublicationCoordinator;
+import com.wowcompanion.synchronization.application.TkIdentityDiagnosticService;
+import com.wowcompanion.synchronization.application.TkHistoryPublisher;
 import com.wowcompanion.synchronization.domain.MarketDataAggregator;
 import com.wowcompanion.synchronization.domain.MarketIdentity;
 import com.wowcompanion.synchronization.domain.NormalizedBatch;
@@ -36,6 +43,10 @@ import com.wowcompanion.synchronization.domain.SyncTriggerType;
 import com.wowcompanion.synchronization.domain.SyncWorkflow;
 import com.wowcompanion.synchronization.persistence.ForeverDbDailyRequestBudget;
 import com.wowcompanion.synchronization.persistence.SyncRepository;
+import com.wowcompanion.synchronization.persistence.TkMarketPollLimiter;
+import com.wowcompanion.synchronization.persistence.TkIdentityDiagnostics;
+import com.wowcompanion.synchronization.persistence.TkHistoryCache;
+import com.wowcompanion.synchronization.provider.tk.TkIdentityResolver;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
@@ -56,6 +67,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -108,6 +121,33 @@ class DatabaseIntegrationTest {
     private ForeverDbDailyRequestBudget foreverDbDailyRequestBudget;
 
     @Autowired
+    private TkMarketPollLimiter tkMarketPollLimiter;
+
+    @Autowired
+    private CatalogIdentityMapping identityMapping;
+
+    @Autowired
+    private TkIdentityDiagnosticService identityDiagnostics;
+
+    @Autowired
+    private TkIdentityDiagnostics diagnosticRepository;
+
+    @Autowired
+    private MarketHistoryPublication historyPublication;
+
+    @Autowired
+    private TkHistoryCleanup historyCleanup;
+
+    @Autowired
+    private TkHistoryPublisher historyPublisher;
+
+    @Autowired
+    private TkHistoryCache historyCache;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired
     private SecurityProperties securityProperties;
 
     @Autowired
@@ -138,6 +178,171 @@ class DatabaseIntegrationTest {
         assertEquals("PostgreSQL", jdbcTemplate.execute(
                 (org.springframework.jdbc.core.ConnectionCallback<String>) connection ->
                         connection.getMetaData().getDatabaseProductName()));
+    }
+
+    @Test
+    void tkPollAndCooldownLimitsSurviveSeparateTransactions() {
+        String marketKey = "test-tk-market-" + UUID.randomUUID();
+        try {
+            tkMarketPollLimiter.reserve(marketKey);
+            var limited = assertThrows(SyncProviderException.class,
+                    () -> tkMarketPollLimiter.reserve(marketKey));
+            assertEquals("TK_MARKET_POLL_LIMIT", limited.code());
+            assertNotNull(limited.retryAfter());
+            jdbcTemplate.update("""
+                    UPDATE tk_market_poll
+                    SET last_requested_at = clock_timestamp() - INTERVAL '61 minutes'
+                    WHERE market_key = ?
+                    """, marketKey);
+            tkMarketPollLimiter.reserve(marketKey);
+            Instant retryAfter = Instant.now().plusSeconds(120);
+            tkMarketPollLimiter.deferUntil(retryAfter);
+            var cooldown = assertThrows(SyncProviderException.class,
+                    tkMarketPollLimiter::checkCooldown);
+            assertEquals("TK_RATE_LIMITED", cooldown.code());
+            assertEquals(retryAfter.toEpochMilli(), cooldown.retryAfter().toEpochMilli());
+        } finally {
+            jdbcTemplate.update("DELETE FROM tk_market_poll WHERE market_key = ?", marketKey);
+            jdbcTemplate.update("DELETE FROM tk_provider_cooldown WHERE singleton_id = 1");
+        }
+    }
+
+    @Test
+    void tkIdentityConfirmationIsIdempotentAndRejectsConflicts() {
+        long first = 991234571L;
+        long second = 991234572L;
+        jdbcTemplate.update("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status, source_provider)
+                VALUES (?, 'Identity A', 'UNVERIFIED', 'FOREVERDB'),
+                       (?, 'Identity B', 'UNVERIFIED', 'FOREVERDB')
+                """, first, second);
+        try {
+            identityMapping.confirmTkIdentity(101, first);
+            identityMapping.confirmTkIdentity(101, first);
+            assertThrows(InvalidRequestException.class, () -> identityMapping.confirmTkIdentity(101, second));
+            assertThrows(InvalidRequestException.class, () -> identityMapping.confirmTkIdentity(102, first));
+            assertThrows(InvalidRequestException.class, () -> identityMapping.confirmTkIdentity(103, 999999999));
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM provider_mapping WHERE provider = 'TK'
+                    AND provider_item_id IN ('101', '102', '103')
+                    """, Long.class));
+        } finally {
+            jdbcTemplate.update("DELETE FROM provider_mapping WHERE provider = 'TK' AND provider_item_id = '101'");
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE canonical_id IN (?, ?)", first, second);
+        }
+    }
+
+    @Test
+    void tkDiagnosticsRemainAvailableForExplicitConfirmation() throws IOException, InterruptedException {
+        long canonical = 991234575L;
+        UUID execution = UUID.randomUUID();
+        String marketKey = "test-tk-diagnostics-" + UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status, source_provider)
+                VALUES (?, 'Candidate', 'UNVERIFIED', 'FOREVERDB')
+                """, canonical);
+        try {
+            createRunningExecution(execution, marketKey, Instant.now());
+            diagnosticRepository.record(execution, new TkIdentityResolver.Resolution(List.of(
+                    new TkIdentityResolver.Entry(110, "Candidate", null, null,
+                            canonical, "Candidate", TkIdentityResolver.Status.UNCONFIRMED_CANDIDATE),
+                    new TkIdentityResolver.Entry(111, "Unknown", null, null,
+                            null, null, TkIdentityResolver.Status.UNMATCHED))));
+            assertEquals(1, identityDiagnostics.forExecution(execution, 1, 1).size());
+            assertEquals(TkIdentityResolver.Status.UNMATCHED,
+                    identityDiagnostics.forExecution(execution, 1, 1).getFirst().status());
+            assertEquals(2, identityDiagnostics.coverage(execution).totalItems());
+            assertEquals(0, identityDiagnostics.coverage(execution).resolvedItems());
+            assertEquals(2, identityDiagnostics.coverage(execution).unresolvedItems());
+            HttpResponse<String> coverage = httpClient.send(HttpRequest.newBuilder(URI.create(
+                    "http://127.0.0.1:" + serverPort + "/api/v1/sync/runs/" + execution
+                            + "/tk-identities/coverage")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, coverage.statusCode());
+            assertTrue(coverage.body().contains("\"totalItems\":2"));
+            assertTrue(coverage.body().contains("\"unresolvedItems\":2"));
+            identityDiagnostics.confirm(execution, 110, canonical);
+            assertThrows(com.wowcompanion.shared.application.ResourceNotFoundException.class,
+                    () -> identityDiagnostics.confirm(execution, 999, canonical));
+            assertEquals(1L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM provider_mapping
+                    WHERE provider = 'TK' AND provider_item_id = '110'
+                    """, Long.class));
+        } finally {
+            jdbcTemplate.update("DELETE FROM provider_mapping WHERE provider = 'TK' AND provider_item_id = '110'");
+            jdbcTemplate.update("DELETE FROM tk_identity_diagnostic WHERE execution_id = ?", execution);
+            jdbcTemplate.update("DELETE FROM tk_identity_coverage WHERE execution_id = ?", execution);
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id = ?", execution);
+            jdbcTemplate.update("DELETE FROM sync_workflow WHERE workflow = 'current-market' AND dataset_key = ?",
+                    marketKey);
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE canonical_id = ?", canonical);
+        }
+    }
+
+    @Test
+    void tkHistoryCleanupAndBudgetRollbackPreserveOtherSourcesAndUserData() {
+        long canonical = 991234573L;
+        long internal = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status, source_provider)
+                VALUES (?, 'History Test Ore', 'UNVERIFIED', 'FOREVERDB') RETURNING id
+                """, Long.class, canonical);
+        MarketScope market = new MarketScope("US", "Normal", "Alliance");
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        try {
+            jdbcTemplate.update("INSERT INTO market_watchlist (item_id) VALUES (?)", internal);
+            for (String provider : List.of("TK", "OTHER")) {
+                jdbcTemplate.update("""
+                        INSERT INTO market_history
+                          (item_id, region, ruleset, faction, observed_at, provenance, source_provider)
+                        VALUES (?, 'US', 'Normal', 'Alliance', ?, 'test', ?)
+                        """, internal, java.sql.Timestamp.from(now.minusSeconds(
+                                provider.equals("TK") ? 8 * 86400L : 9 * 86400L)), provider);
+            }
+            assertEquals(1, historyCleanup.cleanup());
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'OTHER'",
+                    Long.class, internal));
+            var point = new MarketHistoryPublication.Observation(canonical, now.minusSeconds(3600),
+                    10L, null, 12L, null, 2L, 3L, true, "TK_UNIT_WEIGHTED_MEDIAN", "test");
+            var batch = new MarketHistoryPublication.Batch(market, "TK", now,
+                    List.of(point), now.minusSeconds(7 * 86400L));
+            historyPublication.publish(batch);
+            long before = jdbcTemplate.queryForObject(
+                    "SELECT logical_bytes FROM tk_history_budget WHERE singleton_id = 1", Long.class);
+            assertTrue(before > 0);
+            var otherTime = now.minusSeconds(9 * 86400L);
+            var conflict = new MarketHistoryPublication.Observation(canonical, otherTime,
+                    10L, null, 12L, null, 2L, 3L, true, "TK_UNIT_WEIGHTED_MEDIAN", "test");
+            var conflictingBatch = new MarketHistoryPublication.Batch(market, "TK", now,
+                    List.of(conflict), now.minusSeconds(10 * 86400L));
+            assertThrows(com.wowcompanion.market.persistence.ConflictingHistoryObservationException.class,
+                    () -> historyPublication.publish(conflictingBatch));
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'OTHER'",
+                    Long.class, internal));
+            var limited = new JdbcMarketPublicationRepository(jdbcTemplate, before);
+            var nextPoint = new MarketPublicationRepository.ResolvedObservation(internal,
+                    now.minusSeconds(1800), 10L, null, 12L, null, 2L, 3L, true,
+                    "TK_UNIT_WEIGHTED_MEDIAN", "test");
+            assertThrows(InvalidRequestException.class, () -> new TransactionTemplate(transactionManager)
+                    .executeWithoutResult(status -> limited.publishHistory(batch, List.of(nextPoint))));
+            assertEquals(before, jdbcTemplate.queryForObject(
+                    "SELECT logical_bytes FROM tk_history_budget WHERE singleton_id = 1", Long.class));
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'TK'",
+                    Long.class, internal));
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_watchlist WHERE item_id = ?", Long.class, internal));
+            historyPublisher.publish(market, canonical, 987, now, List.of());
+            assertTrue(historyCache.fresh(market.key(), canonical, 987,
+                    now.minusSeconds(3600), now));
+            assertFalse(historyCache.fresh(market.key(), canonical, 987,
+                    now, now));
+        } finally {
+            jdbcTemplate.update("DELETE FROM market_watchlist WHERE item_id = ?", internal);
+            jdbcTemplate.update("DELETE FROM tk_history_cache WHERE item_id = ?", internal);
+            jdbcTemplate.update("DELETE FROM market_history WHERE item_id = ?", internal);
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE id = ?", internal);
+        }
     }
 
     @Test
@@ -1181,6 +1386,58 @@ class DatabaseIntegrationTest {
                       AND content_fingerprint IN ('initial-generation', 'empty-generation')
                     """, market.key());
             jdbcTemplate.update("DELETE FROM catalog_item WHERE id = ?", internalId);
+        }
+    }
+
+    @Test
+    void publishesTkAggregatesAtomicallyWithoutInventingListingsOrMaximum()
+            throws IOException, InterruptedException {
+        long canonical = 991234574L;
+        long internal = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status, source_provider)
+                VALUES (?, 'TK Test Ore', 'UNVERIFIED', 'FOREVERDB') RETURNING id
+                """, Long.class, canonical);
+        MarketScope market = new MarketScope("US", "Normal", "Alliance");
+        MarketIdentity identity = new MarketIdentity("US", "Normal", "Alliance");
+        UUID execution = UUID.randomUUID();
+        UUID failed = UUID.randomUUID();
+        Instant observed = Instant.parse("2026-01-01T10:00:00Z");
+        var aggregate = new NormalizedBatch.MarketAggregate(canonical, 10L, null, 12L, null,
+                2L, 3L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK");
+        try {
+            createRunningExecution(execution, market.key(), Instant.now());
+            marketPublication.stageAggregates(execution, market, observed, List.of(
+                    new MarketCurrentPublicationPort.ItemAggregate(canonical, 10L, null, 12L, null,
+                            2L, 3L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK")));
+            var batch = new NormalizedBatch.CurrentMarketBatch("TK", "Auction House TK",
+                    observed, observed.plusSeconds(60), true, false, identity,
+                    false, false, List.of(), List.of(aggregate));
+            syncPublication.publishCurrentMarket(execution, batch, "tk-test",
+                    Instant.now().plusSeconds(3600));
+            String snapshot = getMarket(canonical).body();
+            assertTrue(snapshot.contains("\"quantityWeightedMedianCopper\":12"));
+            assertTrue(snapshot.contains("\"maximumCopper\":null"));
+            assertTrue(snapshot.contains("\"listingRecordsSupported\":false"));
+            assertEquals("[]", getMarketListings(canonical).body());
+            createExecution(failed, market.key(), SyncExecutionStatus.INTERRUPTED, Instant.now());
+            marketPublication.stageAggregates(failed, market, observed.plusSeconds(120), List.of(
+                    new MarketCurrentPublicationPort.ItemAggregate(canonical, 1L, null, 1L, null,
+                            1L, 1L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK")));
+            var replacement = new NormalizedBatch.CurrentMarketBatch("TK", "Auction House TK",
+                    observed.plusSeconds(120), observed.plusSeconds(180), true, false, identity,
+                    false, false, List.of(), List.of(aggregate));
+            assertThrows(IllegalStateException.class, () -> syncPublication.publishCurrentMarket(
+                    failed, replacement, "tk-failed", Instant.now().plusSeconds(3600)));
+            assertTrue(getMarket(canonical).body().contains("\"quantityWeightedMedianCopper\":12"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM market_current_publication WHERE market_key = ?", market.key());
+            jdbcTemplate.update("DELETE FROM market_snapshot_stage WHERE execution_id IN (?, ?)", execution, failed);
+            jdbcTemplate.update("DELETE FROM market_snapshot WHERE item_id = ?", internal);
+            jdbcTemplate.update("DELETE FROM market_publication WHERE execution_id IN (?, ?)", execution, failed);
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id IN (?, ?)", execution, failed);
+            jdbcTemplate.update("DELETE FROM sync_workflow WHERE workflow = 'current-market' AND dataset_key = ?",
+                    market.key());
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE id = ?", internal);
         }
     }
 

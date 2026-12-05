@@ -696,10 +696,14 @@ export class MarketPage {
         this.historyLoading.set(false);
         this.historyError.set(null);
       },
-      error: () => {
+      error: (error: unknown) => {
         if (!this.isCurrentHistoryRequest(itemId, generation, marketKey, requestId)) return;
         this.historyLoading.set(false);
-        this.historyError.set('Could not load seven-day market history. Retry the request.');
+        this.historyError.set(
+          error instanceof HttpErrorResponse && error.error?.title === 'TK_HISTORY_CACHE_FULL'
+            ? 'The TK history cache is full; this item’s history could not be cached.'
+            : 'Could not load seven-day market history. Retry the request.',
+        );
       },
     });
   }

@@ -460,13 +460,16 @@ public class SyncExecutionWorker {
         Instant now = clock.instant();
         SyncRetryPolicy.Decision decision = retryPolicy.decide(
                 exception, attemptNumber, now, execution.executionDeadlineAt());
-        if (decision.retry() && "FOREVERDB".equals(execution.provider())) {
+        if (decision.retry() && ("FOREVERDB".equals(execution.provider())
+                || "TK".equals(execution.provider()))) {
             repository.finishExecution(
                     execution.id(),
                     SyncExecutionStatus.FAILED_PERMANENT,
                     now,
                     decision.failureCode(),
-                    "Automatic retries are disabled for ForeverDB requests.");
+                    "FOREVERDB".equals(execution.provider())
+                            ? "Automatic retries are disabled for ForeverDB requests."
+                            : "Automatic retries are disabled for TK requests.");
         } else if (decision.retry()) {
             repository.setRetryWait(
                     execution.id(),

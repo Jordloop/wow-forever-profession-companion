@@ -21,16 +21,19 @@ import org.springframework.transaction.annotation.Transactional;
 public class MarketService {
     private final MarketRepository repository;
     private final CatalogLookup catalog;
+    private final MarketHistoryLoader historyLoader;
     private final MarketScope defaultMarket;
 
     public MarketService(
             MarketRepository repository,
             CatalogLookup catalog,
+            MarketHistoryLoader historyLoader,
             @Value("${app.market.region:US}") String region,
             @Value("${app.market.ruleset:Normal}") String ruleset,
             @Value("${app.market.faction:Alliance}") String faction) {
         this.repository = repository;
         this.catalog = catalog;
+        this.historyLoader = historyLoader;
         this.defaultMarket = new MarketScope(region, ruleset, faction);
     }
 
@@ -59,6 +62,7 @@ public class MarketService {
     }
 
     public List<Map<String, Object>> history(long itemId) {
+        historyLoader.ensureHistory(itemId, defaultMarket);
         List<Map<String, Object>> history = catalog.findInternalId(itemId)
                 .map(internalId -> repository.history(internalId, defaultMarket))
                 .orElseGet(List::of);

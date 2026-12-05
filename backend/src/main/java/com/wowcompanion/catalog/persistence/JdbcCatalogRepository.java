@@ -11,13 +11,16 @@ import java.util.Optional;
 import java.util.Set;
 
 import com.wowcompanion.catalog.application.CatalogLookup;
+import com.wowcompanion.catalog.application.CatalogIdentityMapping;
 import com.wowcompanion.catalog.application.CatalogPublication;
+import com.wowcompanion.shared.application.InvalidRequestException;
 import com.wowcompanion.shared.application.ProviderSourceMetadata;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
-public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
+public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup, CatalogIdentityMapping {
     private final JdbcTemplate jdbc;
 
     public JdbcCatalogRepository(JdbcTemplate jdbc) {
@@ -497,6 +500,7 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
         if (providerItemIds.isEmpty()) {
             return Collections.emptyMap();
         }
+
         String placeholders = placeholders(providerItemIds.size());
         Object[] args = new Object[providerItemIds.size() + 1];
         args[0] = provider;
@@ -528,6 +532,52 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup {
                 }
                 return result;
             }, args);
+    }
+
+    @Override
+    public Optional<String> findProviderItemId(String provider, long canonicalItemId) {
+        List<String> ids = jdbc.queryForList("""
+                SELECT mapping.provider_item_id
+                FROM provider_mapping mapping
+                JOIN catalog_item item ON item.id = mapping.item_id
+                WHERE mapping.provider = ? AND item.canonical_id = ?
+                ORDER BY mapping.provider_item_id
+                LIMIT 2
+                """, String.class, provider, canonicalItemId);
+        if (ids.size() > 1) {
+            throw new IllegalStateException("Multiple provider identities map to the same catalog item.");
+        }
+        return ids.stream().findFirst();
+    }
+
+    @Override
+    @Transactional
+    public void confirmTkIdentity(long providerItemId, long canonicalItemId) {
+        if (providerItemId <= 0 || canonicalItemId <= 0) {
+            throw new InvalidRequestException("TK_IDENTITY_INVALID", "Item identities must be positive.");
+        }
+        jdbc.execute("SELECT pg_advisory_xact_lock(hashtext('tk-identity-mapping'))");
+        String providerId = Long.toString(providerItemId);
+        Map<String, Item> current = findByProviderItemIds("TK", Set.of(providerId));
+        if (current.containsKey(providerId)) {
+            if (current.get(providerId).canonicalId() == canonicalItemId) {
+                return;
+            }
+            throw new InvalidRequestException("TK_IDENTITY_CONFLICT",
+                    "This TK item is already mapped to a different catalog item.");
+        }
+        if (findProviderItemId("TK", canonicalItemId).isPresent()) {
+            throw new InvalidRequestException("TK_IDENTITY_CONFLICT",
+                    "This catalog item already has a different TK identity.");
+        }
+        int changed = jdbc.update("""
+                INSERT INTO provider_mapping (item_id, provider, provider_item_id)
+                SELECT id, 'TK', ? FROM catalog_item WHERE canonical_id = ?
+                """, providerId, canonicalItemId);
+        if (changed != 1) {
+            throw new InvalidRequestException("ITEM_NOT_IN_CATALOG",
+                    "The catalog item does not exist.");
+        }
     }
 
     @Override

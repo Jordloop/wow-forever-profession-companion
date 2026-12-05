@@ -4,6 +4,7 @@ import com.wowcompanion.character.application.CharacterService;
 import com.wowcompanion.character.application.CharacterService.CreateCharacterCommand;
 import com.wowcompanion.character.application.CharacterService.InventoryUpdate;
 import com.wowcompanion.character.application.CharacterService.ProfessionCommand;
+import com.wowcompanion.market.application.TkHistoryCleanup;
 import com.wowcompanion.shared.application.ApplicationException;
 import com.wowcompanion.synchronization.application.SyncDispatchLoop;
 import org.junit.jupiter.api.AfterEach;
@@ -49,6 +50,9 @@ class CharacterServiceIntegrityTest {
 
     @MockitoBean
     private SyncDispatchLoop syncDispatchLoop;
+
+    @MockitoBean
+    private TkHistoryCleanup tkHistoryCleanup;
 
     @BeforeEach
     void createIsolatedCatalogFixture() {

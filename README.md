@@ -140,6 +140,17 @@ are seeded. Provider integrations are not configured, so missing market and
 profession data remain empty or unavailable. Synthetic fixtures are kept in
 backend test resources and are not installed during production startup.
 
+The TK market adapter is disabled by default. Its use requires confirmed
+provider-data permissions, explicit item identity mappings and authorization
+for provider requests. Enabling `app.providers.tk.enabled` also permits
+on-demand history requests when an item is selected; automatic synchronization
+remains separately disabled. It publishes only complete market snapshots;
+individual auction records and maximum asking prices are not supplied. Historical
+observations are retained for seven days with a default 512 MiB logical budget,
+configurable via `app.providers.tk.history-budget-bytes`. The budget does not cap PostgreSQL's
+physical disk use. Cleanup runs while the backend is running; expired data
+cannot be removed while the computer is off.
+
 Check service health with `docker compose ps` and follow structured application
 logs with `docker compose logs -f app`. The database data is stored in the
 `postgres-data` named volume; rotating application files are stored in the

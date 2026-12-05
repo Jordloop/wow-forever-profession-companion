@@ -324,6 +324,8 @@ class ArchitectureTest {
                         || targetName.startsWith(
                                 "com.wowcompanion.catalog.application.CatalogLookup$")
                         || targetName.equals(
+                                "com.wowcompanion.catalog.application.CatalogIdentityMapping")
+                        || targetName.equals(
                                 "com.wowcompanion.market.application.MarketCurrentPublicationPort")
                         || targetName.startsWith(
                                 "com.wowcompanion.market.application.MarketCurrentPublicationPort$")
@@ -331,6 +333,8 @@ class ArchitectureTest {
                                 "com.wowcompanion.market.application.MarketHistoryPublication")
                         || targetName.startsWith(
                                 "com.wowcompanion.market.application.MarketHistoryPublication$")
+                        || targetName.equals(
+                                "com.wowcompanion.market.application.MarketHistoryLoader")
                         || targetName.equals("com.wowcompanion.market.application.MarketScope")
                         || targetName.equals(
                                 "com.wowcompanion.market.application.MarketPublicationException")

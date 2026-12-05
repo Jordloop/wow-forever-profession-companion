@@ -9,15 +9,24 @@ import java.util.UUID;
 import com.wowcompanion.market.application.MarketCurrentPublicationPort;
 import com.wowcompanion.market.application.MarketHistoryPublication;
 import com.wowcompanion.market.application.MarketScope;
+import com.wowcompanion.shared.application.InvalidRequestException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class JdbcMarketPublicationRepository implements MarketPublicationRepository {
     private final JdbcTemplate jdbc;
+    private final long tkHistoryBudgetBytes;
 
-    public JdbcMarketPublicationRepository(JdbcTemplate jdbc) {
+    public JdbcMarketPublicationRepository(
+            JdbcTemplate jdbc,
+            @Value("${app.providers.tk.history-budget-bytes:536870912}") long tkHistoryBudgetBytes) {
+        if (tkHistoryBudgetBytes < 1) {
+            throw new IllegalArgumentException("TK history budget must be positive.");
+        }
         this.jdbc = jdbc;
+        this.tkHistoryBudgetBytes = tkHistoryBudgetBytes;
     }
 
     @Override
@@ -202,10 +211,15 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
     public int publishHistory(
             MarketHistoryPublication.Batch batch,
             List<ResolvedObservation> observations) {
+        boolean tk = "TK".equals(batch.provider());
+        if (tk) {
+            lockTkHistory();
+        }
         for (int start = 0; start < observations.size(); start += 100) {
             List<ResolvedObservation> slice = observations.subList(
                     start, Math.min(start + 100, observations.size()));
-            String values = String.join(",", java.util.Collections.nCopies(slice.size(), "(?, ?, ?, ?, ?)"));
+            String values = String.join(",", java.util.Collections.nCopies(slice.size(),
+                    "(?::bigint, ?::text, ?::text, ?::text, ?::timestamptz)"));
             String query = """
                 SELECT count(*)
                 FROM market_history history
@@ -263,13 +277,51 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
             statement.setString(16, batch.provider());
             statement.setTimestamp(17, timestamp(batch.retrievedAt()));
         });
-        jdbc.update("""
-            DELETE FROM market_history
-            WHERE source_provider = ? AND observed_at < ?
-            """, batch.provider(), timestamp(batch.retainFrom()));
+        if (tk) {
+            cleanupTkHistory(batch.retainFrom(), 5000);
+            Long logicalBytes = jdbc.queryForObject("""
+                    SELECT logical_bytes FROM tk_history_budget WHERE singleton_id = 1
+                    """, Long.class);
+            if (logicalBytes == null || logicalBytes > tkHistoryBudgetBytes) {
+                throw new InvalidRequestException("TK_HISTORY_CACHE_FULL",
+                        "The TK history cache has reached its logical size limit.");
+            }
+        } else {
+            jdbc.update("""
+                DELETE FROM market_history
+                WHERE source_provider = ? AND observed_at < ?
+                """, batch.provider(), timestamp(batch.retainFrom()));
+        }
         return java.util.Arrays.stream(counts)
                 .flatMapToInt(java.util.Arrays::stream)
                 .sum();
+    }
+
+    @Override
+    public int cleanupTkHistory(Instant retainFrom, int limit) {
+        lockTkHistory();
+        int historyDeleted = jdbc.update("""
+                DELETE FROM market_history
+                WHERE id IN (
+                    SELECT id FROM market_history
+                    WHERE source_provider = 'TK' AND observed_at < ?
+                    ORDER BY observed_at, id
+                    LIMIT ?
+                )
+                """, timestamp(retainFrom), limit);
+        int cacheDeleted = jdbc.update("""
+                DELETE FROM tk_history_cache WHERE (market_key, item_id) IN (
+                    SELECT market_key, item_id FROM tk_history_cache
+                    WHERE checked_at < ?
+                    ORDER BY checked_at, market_key, item_id
+                    LIMIT ?
+                )
+                """, timestamp(retainFrom), limit);
+        return historyDeleted + cacheDeleted;
+    }
+
+    private void lockTkHistory() {
+        jdbc.execute("SELECT pg_advisory_xact_lock(hashtext('tk-history-budget'))");
     }
 
     private Optional<MarketCurrentPublicationPort.CurrentPublicationMetadata> currentPublicationForUpdate(
