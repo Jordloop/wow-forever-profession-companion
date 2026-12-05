@@ -38,7 +38,20 @@ public interface MarketCurrentPublicationPort {
             String contentFingerprint,
             boolean cached,
             boolean coverageComplete,
-            boolean listingRecordsSupported) {}
+            boolean listingRecordsSupported,
+            boolean sourceComplete,
+            String sourceFingerprint,
+            Long sourceItemCount,
+            Long mappedItemCount) {
+        public CurrentBatch(
+                UUID executionId, MarketScope market, String provider, String provenance,
+                Instant sourceObservedAt, Instant retrievedAt, String contentFingerprint,
+                boolean cached, boolean coverageComplete, boolean listingRecordsSupported) {
+            this(executionId, market, provider, provenance, sourceObservedAt, retrievedAt,
+                    contentFingerprint, cached, coverageComplete, listingRecordsSupported,
+                    coverageComplete, null, null, null);
+        }
+    }
 
     record PublicationResult(
             UUID publicationId, Instant publishedAt, boolean contentChanged, boolean published) {}
@@ -48,7 +61,13 @@ public interface MarketCurrentPublicationPort {
             Instant observedAt,
             Instant retrievedAt,
             Instant publishedAt,
-            String contentFingerprint) {}
+            String contentFingerprint,
+            String sourceFingerprint) {
+        public CurrentPublicationMetadata(UUID publicationId, Instant observedAt, Instant retrievedAt,
+                Instant publishedAt, String contentFingerprint) {
+            this(publicationId, observedAt, retrievedAt, publishedAt, contentFingerprint, null);
+        }
+    }
 
     void stageListings(UUID executionId, MarketScope market, List<Listing> listings);
 
@@ -58,6 +77,8 @@ public interface MarketCurrentPublicationPort {
     PublicationResult publish(CurrentBatch batch);
 
     Optional<CurrentPublicationMetadata> currentPublication(MarketScope market);
+
+    boolean currentTkIdentityAvailable(long canonicalItemId, MarketScope market);
 
     void discardStaging(UUID executionId);
 }

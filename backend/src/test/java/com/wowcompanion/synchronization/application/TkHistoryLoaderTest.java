@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.wowcompanion.catalog.application.CatalogLookup;
 import com.wowcompanion.market.application.MarketScope;
+import com.wowcompanion.market.application.MarketCurrentPublicationPort;
 import com.wowcompanion.shared.application.InvalidRequestException;
 import com.wowcompanion.shared.application.ExternalServiceException;
 import com.wowcompanion.synchronization.domain.FailureClassification;
@@ -39,6 +40,7 @@ class TkHistoryLoaderTest {
     private static final Instant NOW = Instant.parse("2026-01-08T00:00:00Z");
     private static final MarketScope MARKET = new MarketScope("US", "Normal", "Alliance");
     private final CatalogLookup catalog = mock(CatalogLookup.class);
+    private final MarketCurrentPublicationPort currentMarket = mock(MarketCurrentPublicationPort.class);
     private final TkApiClient client = mock(TkApiClient.class);
     private final TkHistoryNormalizer normalizer = mock(TkHistoryNormalizer.class);
     private final TkHistoryCache cache = mock(TkHistoryCache.class);
@@ -48,7 +50,15 @@ class TkHistoryLoaderTest {
     @Test
     void disabledProviderDoesNotAccessCacheOrNetwork() {
         loader(false).ensureHistory(101, MARKET);
-        verifyNoInteractions(catalog, cache, client, normalizer, publisher);
+        verifyNoInteractions(catalog, currentMarket, cache, client, normalizer, publisher);
+    }
+
+    @Test
+    void unresolvedCurrentIdentityCannotLoadHistoryEvenWhenPreviouslyMapped() {
+        TkHistoryLoader loader = loader(true);
+        when(currentMarket.currentTkIdentityAvailable(101, MARKET)).thenReturn(false);
+        assertThrows(InvalidRequestException.class, () -> loader.ensureHistory(101, MARKET));
+        verifyNoInteractions(catalog, client, cache);
     }
 
     @Test
@@ -116,6 +126,7 @@ class TkHistoryLoaderTest {
     }
 
     private TkHistoryLoader loader(boolean enabled) {
-        return new TkHistoryLoader(enabled, catalog, client, normalizer, cache, publisher, clock);
+        when(currentMarket.currentTkIdentityAvailable(anyLong(), eq(MARKET))).thenReturn(true);
+        return new TkHistoryLoader(enabled, catalog, currentMarket, client, normalizer, cache, publisher, clock);
     }
 }

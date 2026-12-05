@@ -60,7 +60,7 @@ public final class TkCurrentMarketProvider implements SyncProvider {
         long resolved = result.identities().entries().stream()
                 .filter(TkIdentityResolver.Entry::resolved).count();
         progress.report("NORMALIZING", resolved, (long) result.identities().entries().size());
-        if (result.batch() == null) {
+        if (!result.identities().entries().isEmpty() && resolved == 0) {
             throw failure("TK_IDENTITY_UNRESOLVED", FailureClassification.INVALID_DATA);
         }
         return result.batch();

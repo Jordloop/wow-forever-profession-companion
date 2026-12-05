@@ -222,6 +222,17 @@ export interface SyncCoverage {
   excludedContractRecords: number;
 }
 
+export interface MarketMappingCoverage {
+  marketKey: string;
+  sourceComplete: boolean;
+  mappingComplete: boolean;
+  totalItems: number;
+  mappedItems: number;
+  unresolvedItems: number;
+  executionId: string;
+  observedAt: string;
+}
+
 export interface SyncExecution {
   id: string;
   workflow: string;
@@ -293,6 +304,10 @@ export class ApiService {
 
   market(itemId: number) {
     return this.http.get<MarketItem>(`/api/v1/markets/${itemId}`);
+  }
+
+  marketCoverage() {
+    return this.http.get<MarketMappingCoverage | null>('/api/v1/markets/coverage');
   }
 
   history(itemId: number) {

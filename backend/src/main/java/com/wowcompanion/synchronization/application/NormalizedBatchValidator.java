@@ -74,7 +74,10 @@ public class NormalizedBatchValidator {
 
     private void validateBatchBounds(NormalizedBatch batch) {
         long recordCount = recordCount(batch);
-        if (recordCount > maximumRecords) {
+        if (recordCount > maximumRecords
+                || batch instanceof NormalizedBatch.CurrentMarketBatch current
+                    && current.mappingCoverage() != null
+                    && current.mappingCoverage().totalItems() > maximumRecords) {
             throw invalid("PROVIDER_BATCH_RESOURCE_LIMIT");
         }
         long estimatedBytes = 96;
@@ -328,6 +331,30 @@ public class NormalizedBatchValidator {
                 || current.market() == null
                 || !current.market().key().equals(request.datasetKey())) {
             throw invalid("CURRENT_MARKET_BATCH_SCOPE_INVALID");
+        }
+        var coverage = current.mappingCoverage();
+        if (coverage != null && (!"TK".equals(current.provider())
+                || current.listingRecordsSupported()
+                || coverage.totalItems() < 0
+                || coverage.mappedItems() != current.aggregates().size()
+                || coverage.mappedItems() > coverage.totalItems()
+                || coverage.totalItems() > 0 && coverage.mappedItems() == 0
+                || !nonBlank(coverage.sourceFingerprint()))) {
+            throw invalid("CURRENT_MARKET_MAPPING_COVERAGE_INVALID");
+        }
+        if (coverage != null) {
+            Set<Long> aggregateIds = current.aggregates().stream()
+                    .map(NormalizedBatch.MarketAggregate::canonicalItemId)
+                    .collect(java.util.stream.Collectors.toSet());
+            Set<Long> providerIds = new HashSet<>();
+            Set<Long> canonicalIds = new HashSet<>();
+            for (var mapping : coverage.automaticMappings()) {
+                if (mapping.providerItemId() <= 0 || !aggregateIds.contains(mapping.canonicalItemId())
+                        || !providerIds.add(mapping.providerItemId())
+                        || !canonicalIds.add(mapping.canonicalItemId())) {
+                    throw invalid("CURRENT_MARKET_MAPPING_COVERAGE_INVALID");
+                }
+            }
         }
         if (current.listingRecordsSupported()) {
             if (!current.aggregates().isEmpty()) {

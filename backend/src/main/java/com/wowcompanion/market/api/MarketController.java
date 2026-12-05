@@ -23,6 +23,11 @@ public class MarketController {
         this.service = service;
     }
 
+    @GetMapping("/markets/coverage")
+    public Map<String, Object> coverage() {
+        return service.currentCoverage();
+    }
+
     @GetMapping("/markets/{itemId}")
     public Map<String, Object> snapshot(@PathVariable long itemId) {
         return service.snapshot(itemId);

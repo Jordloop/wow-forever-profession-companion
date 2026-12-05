@@ -20,6 +20,27 @@ public class JdbcMarketRepository implements MarketRepository {
     }
 
     @Override
+    public Optional<Map<String, Object>> currentCoverage(MarketScope market) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+            SELECT current.market_key AS "marketKey", TRUE AS "sourceComplete",
+                   publication.coverage_complete AS "mappingComplete",
+                   publication.source_item_count AS "totalItems",
+                   publication.mapped_item_count AS "mappedItems",
+                   publication.source_item_count - publication.mapped_item_count AS "unresolvedItems",
+                   publication.execution_id AS "executionId",
+                   publication.observed_at AS "observedAt"
+            FROM market_current_publication current
+            JOIN market_publication publication ON publication.id = current.publication_id
+            WHERE current.market_key = ? AND publication.source_item_count IS NOT NULL
+            """, market.key());
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        normalizeTimestamps(rows.get(0), "observedAt");
+        return Optional.of(rows.get(0));
+    }
+
+    @Override
     public Optional<Map<String, Object>> snapshot(long internalItemId, MarketScope market) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
             SELECT snapshot.minimum_copper AS "minimumCopper",
@@ -74,11 +95,19 @@ public class JdbcMarketRepository implements MarketRepository {
                    CASE WHEN supply_complete THEN supply ELSE NULL END AS supply,
                    supply_complete AS "supplyComplete",
                    median_method AS "medianMethod", provenance, retrieved_at AS "retrievedAt"
-            FROM market_history
+            FROM market_history history
             WHERE item_id = ? AND region = ? AND ruleset = ? AND faction = ?
               AND observed_at >= CURRENT_TIMESTAMP - INTERVAL '7 days'
+              AND (source_provider IS DISTINCT FROM 'TK' OR EXISTS (
+                  SELECT 1 FROM market_current_publication current
+                  JOIN market_publication publication ON publication.id = current.publication_id
+                  JOIN sync_execution execution ON execution.id = publication.execution_id
+                  JOIN market_snapshot snapshot ON snapshot.publication_id = publication.id
+                  WHERE current.market_key = ? AND execution.provider = 'TK'
+                    AND snapshot.item_id = history.item_id
+              ))
             ORDER BY observed_at DESC
-            """, internalItemId, market.region(), market.ruleset(), market.faction());
+            """, internalItemId, market.region(), market.ruleset(), market.faction(), market.key());
         rows.forEach(row -> normalizeTimestamps(row, "observedAt", "retrievedAt"));
         return rows;
     }

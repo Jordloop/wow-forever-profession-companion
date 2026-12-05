@@ -29,7 +29,7 @@ public class TkIdentityDiagnostics {
                 """, executionId, resolution.entries().size(), resolved);
         jdbc.update("DELETE FROM tk_identity_diagnostic WHERE execution_id = ?", executionId);
         List<TkIdentityResolver.Entry> issues = resolution.entries().stream()
-                .filter(entry -> entry.status() != TkIdentityResolver.Status.CONFIRMED)
+                .filter(entry -> !entry.resolved())
                 .toList();
         if (!issues.isEmpty()) {
             jdbc.batchUpdate("""

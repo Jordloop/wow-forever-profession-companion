@@ -167,6 +167,19 @@ public sealed interface NormalizedBatch permits
             String medianMethod,
             String provenance) {}
 
+    record ProviderIdentity(long providerItemId, long canonicalItemId) {}
+
+    record MarketMappingCoverage(
+            long totalItems,
+            long mappedItems,
+            String sourceFingerprint,
+            List<ProviderIdentity> automaticMappings) {
+        public MarketMappingCoverage {
+            Objects.requireNonNull(sourceFingerprint);
+            automaticMappings = List.copyOf(automaticMappings);
+        }
+    }
+
     record CurrentMarketBatch(
             String provider,
             String provenance,
@@ -178,7 +191,17 @@ public sealed interface NormalizedBatch permits
             boolean listingRecordsSupported,
             boolean maximumPriceVerified,
             List<MarketListing> listings,
-            List<MarketAggregate> aggregates) implements NormalizedBatch {
+            List<MarketAggregate> aggregates,
+            MarketMappingCoverage mappingCoverage) implements NormalizedBatch {
+        public CurrentMarketBatch(
+                String provider, String provenance, Instant sourceObservedAt, Instant retrievedAt,
+                boolean complete, boolean cached, MarketIdentity market,
+                boolean listingRecordsSupported, boolean maximumPriceVerified,
+                List<MarketListing> listings, List<MarketAggregate> aggregates) {
+            this(provider, provenance, sourceObservedAt, retrievedAt, complete, cached,
+                    market, listingRecordsSupported, maximumPriceVerified, listings, aggregates, null);
+        }
+
         public CurrentMarketBatch {
             Objects.requireNonNull(market);
             Objects.requireNonNull(listings);

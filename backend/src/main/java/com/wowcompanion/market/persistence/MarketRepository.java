@@ -7,6 +7,8 @@ import java.util.Optional;
 import com.wowcompanion.market.application.MarketScope;
 
 public interface MarketRepository {
+    Optional<Map<String, Object>> currentCoverage(MarketScope market);
+
     Optional<Map<String, Object>> snapshot(long internalItemId, MarketScope market);
 
     List<Map<String, Object>> history(long internalItemId, MarketScope market);

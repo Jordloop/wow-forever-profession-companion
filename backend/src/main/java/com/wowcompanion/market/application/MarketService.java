@@ -61,6 +61,10 @@ public class MarketService {
         return result;
     }
 
+    public Map<String, Object> currentCoverage() {
+        return repository.currentCoverage(defaultMarket).orElse(null);
+    }
+
     public List<Map<String, Object>> history(long itemId) {
         historyLoader.ensureHistory(itemId, defaultMarket);
         List<Map<String, Object>> history = catalog.findInternalId(itemId)

@@ -58,6 +58,8 @@ public interface MarketPublicationRepository {
     Optional<MarketCurrentPublicationPort.CurrentPublicationMetadata> currentPublication(
             MarketScope market);
 
+    boolean currentTkIdentityAvailable(long canonicalItemId, MarketScope market);
+
     void discardStaging(UUID executionId);
 
     int publishHistory(MarketHistoryPublication.Batch batch, List<ResolvedObservation> observations);

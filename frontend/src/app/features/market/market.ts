@@ -6,11 +6,13 @@ import {
   CatalogItem,
   MarketHistoryObservation,
   MarketItem,
+  MarketMappingCoverage,
   MarketListing,
   MarketScopeRequest,
 } from '../../core/api.service';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ApplicationContext } from '../../core/application-context';
+import { SynchronizationCoordinator } from '../../core/synchronization-coordinator';
 import { workspaces } from '../../core/workspaces';
 import {
   SourceAttribution,
@@ -50,6 +52,16 @@ const CHART_BOTTOM = 190;
   template: `
     <h1>{{ workspace.title }}</h1>
     <p class="muted">{{ workspace.description }}</p>
+    @if (coverage(); as currentCoverage) {
+      <p class="notice" role="status">
+        Source retrieval {{ currentCoverage.sourceComplete ? 'complete' : 'incomplete' }} ·
+        {{ currentCoverage.mappedItems }} / {{ currentCoverage.totalItems }}
+        items mapped · {{ currentCoverage.unresolvedItems }} unresolved
+        @if (!currentCoverage.mappingComplete) { · Catalog mapping incomplete }
+      </p>
+    } @else if (coverageError()) {
+      <p class="error" role="alert">Market mapping coverage could not be loaded.</p>
+    }
     <section class="panel">
       <label
         >Search item catalog
@@ -444,6 +456,9 @@ export class MarketPage {
   private readonly api = inject(ApiService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly context = inject(ApplicationContext);
+  private readonly synchronization = inject(SynchronizationCoordinator);
+  readonly coverage = signal<MarketMappingCoverage | null>(null);
+  readonly coverageError = signal(false);
   readonly CHART_LEFT = CHART_LEFT;
   readonly CHART_RIGHT = CHART_RIGHT;
   readonly CHART_TOP = CHART_TOP;
@@ -552,6 +567,7 @@ export class MarketPage {
     query: string;
     offset: number;
   }>();
+  private readonly coverageRequests = new Subject<void>();
   private searchRequestId = 0;
   private previousSearchQuery: string | null = null;
   private catalogLookupId = 0;
@@ -596,12 +612,39 @@ export class MarketPage {
         this.hasMoreItems.set(result.items.length > CATALOG_PAGE_SIZE);
         this.searchError.set(null);
       });
+    this.coverageRequests
+      .pipe(
+        switchMap(() =>
+          this.api.marketCoverage().pipe(
+            map((coverage) => ({ coverage })),
+            catchError(() => of({ error: true as const })),
+          ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((result) => {
+        if ('error' in result) {
+          this.coverage.set(null);
+          this.coverageError.set(true);
+          return;
+        }
+        this.coverage.set(result.coverage?.marketKey === this.marketKey(this.context.market())
+          ? result.coverage : null);
+        this.coverageError.set(false);
+      });
     effect(() => {
       const nextMarketKey = this.marketKey(this.context.market());
       if (nextMarketKey === this.currentMarketKey) return;
       this.currentMarketKey = nextMarketKey;
       const selected = untracked(() => this.selected());
       if (selected) this.select(selected);
+    });
+    effect(() => {
+      const marketKey = this.marketKey(this.context.market());
+      this.synchronization.workflows().find(
+        (workflow) => workflow.workflow === 'current-market' && workflow.datasetKey === marketKey,
+      );
+      untracked(() => this.coverageRequests.next());
     });
     this.search();
     this.loadWatchlist();

@@ -8,6 +8,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import com.wowcompanion.catalog.application.CatalogPublication;
+import com.wowcompanion.catalog.application.CatalogIdentityMapping;
 import com.wowcompanion.market.application.MarketCurrentPublicationPort;
 import com.wowcompanion.market.application.MarketHistoryPublication;
 import com.wowcompanion.market.application.MarketScope;
@@ -21,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class SyncPublicationCoordinator {
     private final CatalogPublication catalog;
+    private final CatalogIdentityMapping identityMapping;
     private final ProfessionReferencePublication reference;
     private final MarketCurrentPublicationPort currentMarket;
     private final MarketHistoryPublication marketHistory;
@@ -29,12 +31,14 @@ public class SyncPublicationCoordinator {
 
     public SyncPublicationCoordinator(
             CatalogPublication catalog,
+            CatalogIdentityMapping identityMapping,
             ProfessionReferencePublication reference,
             MarketCurrentPublicationPort currentMarket,
             MarketHistoryPublication marketHistory,
             SyncRepository repository,
             Clock clock) {
         this.catalog = catalog;
+        this.identityMapping = identityMapping;
         this.reference = reference;
         this.currentMarket = currentMarket;
         this.marketHistory = marketHistory;
@@ -113,6 +117,12 @@ public class SyncPublicationCoordinator {
             NormalizedBatch.CurrentMarketBatch batch,
             String fingerprint,
             Instant nextEligibleAt) {
+        var coverage = batch.mappingCoverage();
+        if (coverage != null) {
+            for (var mapping : coverage.automaticMappings()) {
+                identityMapping.confirmTkIdentity(mapping.providerItemId(), mapping.canonicalItemId());
+            }
+        }
         MarketCurrentPublicationPort.PublicationResult result = currentMarket.publish(
                 new MarketCurrentPublicationPort.CurrentBatch(
                         executionId,
@@ -124,8 +134,13 @@ public class SyncPublicationCoordinator {
                         batch.retrievedAt(),
                         fingerprint,
                         batch.cached(),
+                        coverage == null ? batch.complete()
+                                : coverage.mappedItems() == coverage.totalItems(),
+                        batch.listingRecordsSupported(),
                         batch.complete(),
-                        batch.listingRecordsSupported()));
+                        coverage == null ? null : coverage.sourceFingerprint(),
+                        coverage == null ? null : coverage.totalItems(),
+                        coverage == null ? null : coverage.mappedItems()));
         if (result.published()) {
             repository.finishSuccess(
                     executionId,

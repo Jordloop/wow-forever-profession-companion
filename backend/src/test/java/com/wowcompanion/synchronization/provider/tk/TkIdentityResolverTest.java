@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anySet;
@@ -22,7 +21,7 @@ class TkIdentityResolverTest {
     private final TkIdentityResolver resolver = new TkIdentityResolver(catalog);
 
     @Test
-    void requiresExplicitTkMappingAndReportsCandidateNameConflictsAndMissingItems() {
+    void automaticallyMapsMatchingCandidatesAndPreservesConflictsAndMissingItems() {
         when(catalog.findByProviderItemIds(eq("TK"), anySet())).thenReturn(Map.of(
                 "10", new CatalogLookup.Item(1, 101, "Known"),
                 "11", new CatalogLookup.Item(2, 102, "Old Name")));
@@ -40,15 +39,15 @@ class TkIdentityResolverTest {
         assertEquals(List.of(
                 TkIdentityResolver.Status.CONFIRMED,
                 TkIdentityResolver.Status.CONFIRMED_NAME_CONFLICT,
-                TkIdentityResolver.Status.UNCONFIRMED_CANDIDATE,
+                TkIdentityResolver.Status.AUTO_MATCH,
                 TkIdentityResolver.Status.CANDIDATE_NAME_CONFLICT,
                 TkIdentityResolver.Status.UNMATCHED),
                 result.entries().stream().map(TkIdentityResolver.Entry::status).toList());
         assertTrue(result.entries().get(0).resolved());
-        assertTrue(result.entries().get(1).resolved());
-        assertFalse(result.entries().get(2).resolved());
+        assertFalse(result.entries().get(1).resolved());
+        assertTrue(result.entries().get(2).resolved());
         assertEquals(103L, result.entries().get(2).candidateCanonicalItemId());
-        assertNull(result.entries().get(2).canonicalItemId());
+        assertEquals(103L, result.entries().get(2).canonicalItemId());
         assertFalse(result.complete());
     }
 
@@ -62,7 +61,7 @@ class TkIdentityResolverTest {
         assertEquals(TkIdentityResolver.Status.CONFIRMED_PROVIDER_DIFFERENCE,
                 result.entries().getFirst().status());
         assertEquals(102L, result.entries().getFirst().candidateCanonicalItemId());
-        assertTrue(result.complete());
+        assertFalse(result.complete());
     }
 
     @Test
@@ -81,6 +80,25 @@ class TkIdentityResolverTest {
                 new TkIdentityResolver.ProviderItem(11, "A")));
         assertEquals(Set.of(TkIdentityResolver.Status.DUPLICATE_CANONICAL_IDENTITY),
                 Set.copyOf(result.entries().stream().map(TkIdentityResolver.Entry::status).toList()));
+        assertFalse(result.complete());
+    }
+
+    @Test
+    void rejectsPlaceholderNamesAndReverseMappingConflictsOutsideSnapshot() {
+        when(catalog.findByProviderItemIds(eq("FOREVERDB"), anySet())).thenReturn(Map.of(
+                "10", new CatalogLookup.Item(1, 101, "Item 10"),
+                "11", new CatalogLookup.Item(2, 102, "Eleven"),
+                "12", new CatalogLookup.Item(3, 103, "Twelve")));
+        when(catalog.findProviderItemIds(eq("TK"), anySet())).thenReturn(Map.of(
+                102L, Set.of("99"), 103L, Set.of("12", "98")));
+        var result = resolver.resolve(List.of(
+                new TkIdentityResolver.ProviderItem(10, "Item 10"),
+                new TkIdentityResolver.ProviderItem(11, "Eleven"),
+                new TkIdentityResolver.ProviderItem(12, "Twelve")));
+        assertEquals(List.of(TkIdentityResolver.Status.CANDIDATE_NAME_CONFLICT,
+                TkIdentityResolver.Status.DUPLICATE_CANONICAL_IDENTITY,
+                TkIdentityResolver.Status.DUPLICATE_CANONICAL_IDENTITY),
+                result.entries().stream().map(TkIdentityResolver.Entry::status).toList());
         assertFalse(result.complete());
     }
 }

@@ -70,6 +70,11 @@ public final class NormalizedBatchFingerprint {
                 write(digest, "market", current.market().region(), current.market().ruleset(),
                         current.market().faction(), current.listingRecordsSupported(),
                         current.maximumPriceVerified());
+                if (current.mappingCoverage() != null) {
+                    write(digest, "mapping-coverage", current.mappingCoverage().totalItems(),
+                            current.mappingCoverage().mappedItems(),
+                            current.mappingCoverage().sourceFingerprint());
+                }
                 current.listings().stream()
                         .sorted(Comparator.comparingLong(NormalizedBatch.MarketListing::canonicalItemId)
                                 .thenComparing(NormalizedBatch.MarketListing::providerListingId,

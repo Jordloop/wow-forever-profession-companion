@@ -1,8 +1,14 @@
 package com.wowcompanion.synchronization.provider.tk;
 
 import java.time.Instant;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
@@ -104,20 +110,56 @@ public final class TkCurrentMarketNormalizer {
         } catch (IllegalArgumentException exception) {
             throw invalid();
         }
-        if (!resolution.complete()) {
-            return new Result(resolution, null);
-        }
         List<NormalizedBatch.MarketAggregate> aggregates = new ArrayList<>();
+        List<NormalizedBatch.ProviderIdentity> automaticMappings = new ArrayList<>();
+        List<SourceItem> sourceItems = new ArrayList<>();
         for (int i = 0; i < numbers.size(); i++) {
             Numbers values = numbers.get(i);
+            TkIdentityResolver.Entry identity = resolution.entries().get(i);
+            sourceItems.add(new SourceItem(identity.providerItemId(), identity.providerName(), values));
+            if (!identity.resolved()) {
+                continue;
+            }
+            if (identity.status() == TkIdentityResolver.Status.AUTO_MATCH) {
+                automaticMappings.add(new NormalizedBatch.ProviderIdentity(
+                        identity.providerItemId(), identity.canonicalItemId()));
+            }
             aggregates.add(new NormalizedBatch.MarketAggregate(
-                    resolution.entries().get(i).canonicalItemId(),
+                    identity.canonicalItemId(),
                     values.ask(), null, values.median(), null, values.listings(),
                     values.supply(), true, true, "TK_UNIT_WEIGHTED_MEDIAN", PROVENANCE));
         }
         return new Result(resolution, new NormalizedBatch.CurrentMarketBatch(
                 "TK", PROVENANCE, observedAt, retrievedAt, true, false,
-                MARKET, false, false, List.of(), aggregates));
+                MARKET, false, false, List.of(), aggregates,
+                new NormalizedBatch.MarketMappingCoverage(
+                        sourceItems.size(), aggregates.size(),
+                        sourceFingerprint(sourceItems), automaticMappings)));
+    }
+
+    private static String sourceFingerprint(List<SourceItem> items) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            items.stream().sorted(Comparator.comparingLong(SourceItem::id)).forEach(item -> {
+                write(digest, item.id());
+                write(digest, item.name());
+                write(digest, item.numbers().ask());
+                write(digest, item.numbers().median());
+                write(digest, item.numbers().supply());
+                write(digest, item.numbers().listings());
+            });
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("Unable to fingerprint TK source data.", exception);
+        }
+    }
+
+    private static void write(MessageDigest digest, Object value) {
+        byte[] bytes = value == null ? null : value.toString().getBytes(StandardCharsets.UTF_8);
+        digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes == null ? -1 : bytes.length).array());
+        if (bytes != null) {
+            digest.update(bytes);
+        }
     }
 
     private static boolean textEquals(JsonNode value, String expected) {
@@ -142,6 +184,8 @@ public final class TkCurrentMarketNormalizer {
     }
 
     private record Numbers(Long ask, Long median, long supply, long listings) {}
+
+    private record SourceItem(long id, String name, Numbers numbers) {}
 
     public record Result(TkIdentityResolver.Resolution identities,
                          NormalizedBatch.CurrentMarketBatch batch) {}

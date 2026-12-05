@@ -61,11 +61,10 @@ class TkCurrentMarketProviderTest {
     }
 
     @Test
-    void savesUnresolvedDiagnosticsAndNeverReturnsPartialPublication() {
+    void savesUnresolvedDiagnosticsWhenNothingCanBeMapped() {
         response();
         when(catalog.findByProviderItemIds(eq("TK"), anySet())).thenReturn(Map.of());
-        when(catalog.findByProviderItemIds(eq("FOREVERDB"), anySet())).thenReturn(
-                Map.of("10", new CatalogLookup.Item(1, 101, "One")));
+        when(catalog.findByProviderItemIds(eq("FOREVERDB"), anySet())).thenReturn(Map.of());
         var exception = assertThrows(SyncProviderException.class,
                 () -> provider.fetch(request, (phase, current, total) -> {}));
         assertEquals("TK_IDENTITY_UNRESOLVED", exception.code());

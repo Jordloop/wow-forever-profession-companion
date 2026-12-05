@@ -26,6 +26,11 @@ public class MarketPublicationService
     private final CatalogLookup catalog;
     private final long maximumStageRows;
 
+    @Override
+    public boolean currentTkIdentityAvailable(long canonicalItemId, MarketScope market) {
+        return repository.currentTkIdentityAvailable(canonicalItemId, market);
+    }
+
     public MarketPublicationService(
             MarketPublicationRepository repository,
             CatalogLookup catalog,
@@ -105,9 +110,27 @@ public class MarketPublicationService
                 || batch.provenance() == null || batch.provenance().isBlank()
                 || batch.sourceObservedAt() == null || batch.retrievedAt() == null
                 || batch.contentFingerprint() == null || batch.contentFingerprint().isBlank()
-                || !batch.coverageComplete()
+                || !batch.sourceComplete()
+                || !batch.coverageComplete() && (!"TK".equals(batch.provider())
+                        || batch.listingRecordsSupported()
+                        || batch.sourceFingerprint() == null || batch.sourceItemCount() == null
+                        || batch.mappedItemCount() == null)
                 || batch.sourceObservedAt().isAfter(batch.retrievedAt())) {
             throw new MarketPublicationValidationException("MARKET_PUBLICATION_INVALID");
+        }
+        if (batch.sourceItemCount() != null || batch.mappedItemCount() != null
+                || batch.sourceFingerprint() != null) {
+            if (!"TK".equals(batch.provider()) || batch.listingRecordsSupported()
+                    || batch.sourceItemCount() == null || batch.mappedItemCount() == null
+                    || batch.sourceFingerprint() == null || batch.sourceFingerprint().isBlank()
+                    || batch.sourceItemCount() < 0 || batch.sourceItemCount() > maximumStageRows
+                    || batch.mappedItemCount() < 0
+                    || batch.sourceItemCount() > 0 && batch.mappedItemCount() == 0
+                    || batch.mappedItemCount() > batch.sourceItemCount()
+                    || batch.coverageComplete() != batch.mappedItemCount().equals(batch.sourceItemCount())
+                    || repository.stagedRowCount(batch.executionId()) != batch.mappedItemCount()) {
+                throw new MarketPublicationValidationException("MARKET_PUBLICATION_INVALID");
+            }
         }
         try {
             return repository.publish(batch);

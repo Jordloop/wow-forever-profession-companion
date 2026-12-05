@@ -10,6 +10,8 @@ import {
   MarketListing,
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
+import { SynchronizationCoordinator } from '../../core/synchronization-coordinator';
+import { signal } from '@angular/core';
 import { MarketPage } from './market';
 
 const catalogItem: CatalogItem = {
@@ -39,6 +41,7 @@ describe('MarketPage', () => {
     items: ReturnType<typeof vi.fn>;
     item: ReturnType<typeof vi.fn>;
     market: ReturnType<typeof vi.fn>;
+    marketCoverage: ReturnType<typeof vi.fn>;
     marketListings: ReturnType<typeof vi.fn>;
     history: ReturnType<typeof vi.fn>;
     watchlist: ReturnType<typeof vi.fn>;
@@ -51,6 +54,7 @@ describe('MarketPage', () => {
       items: vi.fn(() => of([catalogItem])),
       item: vi.fn(() => of(catalogItem)),
       market: vi.fn(() => of(marketItem({ listingRecordsSupported: false }))),
+      marketCoverage: vi.fn(() => of(null)),
       marketListings: vi.fn(() => of([])),
       history: vi.fn(() => of([])),
       watchlist: vi.fn(() => of([])),
@@ -59,7 +63,10 @@ describe('MarketPage', () => {
     };
     await TestBed.configureTestingModule({
       imports: [MarketPage],
-      providers: [{ provide: ApiService, useValue: api }],
+      providers: [
+        { provide: ApiService, useValue: api },
+        { provide: SynchronizationCoordinator, useValue: { workflows: signal([]) } },
+      ],
     }).compileComponents();
   });
 
@@ -67,6 +74,35 @@ describe('MarketPage', () => {
     fixture?.destroy();
     fixture = undefined;
     vi.restoreAllMocks();
+  });
+
+  it('shows complete retrieval and explicitly incomplete mapping coverage', async () => {
+    api.marketCoverage.mockReturnValue(of({
+      marketKey: 'US|Normal|Alliance',
+      sourceComplete: true,
+      mappingComplete: false,
+      totalItems: 10,
+      mappedItems: 7,
+      unresolvedItems: 3,
+      executionId: 'execution',
+      observedAt: '2026-01-01T10:00:00Z',
+    }));
+    fixture = TestBed.createComponent(MarketPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('7 / 10');
+    expect(fixture.nativeElement.textContent).toContain('3 unresolved');
+    expect(fixture.nativeElement.textContent).toContain('Catalog mapping incomplete');
+  });
+
+  it('reports coverage loading errors', async () => {
+    api.marketCoverage.mockReturnValue(throwError(() => new Error('unavailable')));
+    fixture = TestBed.createComponent(MarketPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Market mapping coverage could not be loaded');
   });
 
   it('shows individual listings without treating unknown quantity as zero', async () => {

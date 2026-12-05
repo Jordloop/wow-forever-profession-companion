@@ -109,16 +109,20 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
                 throw new OutOfOrderMarketDataException();
             }
             if (batch.sourceObservedAt().equals(previous.observedAt())) {
-                if (!batch.contentFingerprint().equals(previous.contentFingerprint())) {
+                boolean sameSource = batch.sourceFingerprint() != null
+                        && batch.sourceFingerprint().equals(previous.sourceFingerprint());
+                if (!sameSource && !batch.contentFingerprint().equals(previous.contentFingerprint())) {
                     throw new ConflictingMarketObservationException();
                 }
-                jdbc.update("""
+                if (batch.contentFingerprint().equals(previous.contentFingerprint())) {
+                    jdbc.update("""
                     UPDATE market_publication
                     SET retrieved_at = ?, source_cached = ?
                     WHERE id = ?
                     """, timestamp(batch.retrievedAt()), batch.cached(), previous.publicationId());
-                return new MarketCurrentPublicationPort.PublicationResult(
-                        previous.publicationId(), previous.publishedAt(), false, false);
+                    return new MarketCurrentPublicationPort.PublicationResult(
+                            previous.publicationId(), previous.publishedAt(), false, false);
+                }
             }
             if (batch.contentFingerprint().equals(previous.contentFingerprint())) {
                 jdbc.update("""
@@ -139,14 +143,15 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
                 (id, execution_id, market_key, observed_at, retrieved_at,
                  published_at, content_fingerprint, source_cached, provenance,
                  coverage_complete, listing_records_supported, listing_count,
-                 total_supply, supply_complete)
-            VALUES (?, ?, ?, ?, ?, clock_timestamp(), ?, ?, ?, ?, ?, ?, ?, ?)
+                 total_supply, supply_complete, source_fingerprint, source_item_count, mapped_item_count)
+            VALUES (?, ?, ?, ?, ?, clock_timestamp(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING published_at
             """, (rs, rowNum) -> rs.getTimestamp(1).toInstant(),
                 publicationId, batch.executionId(), marketKey, timestamp(batch.sourceObservedAt()),
                 timestamp(batch.retrievedAt()), batch.contentFingerprint(), batch.cached(),
                 batch.provenance(), batch.coverageComplete(), batch.listingRecordsSupported(),
-                totals.listingCount(), totals.totalSupply(), totals.supplyComplete());
+                totals.listingCount(), totals.totalSupply(), totals.supplyComplete(),
+                batch.sourceFingerprint(), batch.sourceItemCount(), batch.mappedItemCount());
 
         jdbc.update("""
             INSERT INTO market_listing
@@ -199,6 +204,21 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
     public Optional<MarketCurrentPublicationPort.CurrentPublicationMetadata> currentPublication(
             MarketScope market) {
         return readCurrentPublication(market, false);
+    }
+
+    @Override
+    public boolean currentTkIdentityAvailable(long canonicalItemId, MarketScope market) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS (
+              SELECT 1 FROM market_current_publication current
+              JOIN market_publication publication ON publication.id = current.publication_id
+              JOIN sync_execution execution ON execution.id = publication.execution_id
+              JOIN market_snapshot snapshot ON snapshot.publication_id = publication.id
+              JOIN catalog_item item ON item.id = snapshot.item_id
+              WHERE current.market_key = ? AND execution.provider = 'TK'
+                AND item.canonical_id = ?
+            )
+            """, Boolean.class, market.key(), canonicalItemId));
     }
 
     @Override
@@ -334,7 +354,7 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
         String lockClause = forUpdate ? " FOR UPDATE" : "";
         return jdbc.query("""
             SELECT publication.id, publication.observed_at, publication.retrieved_at,
-                   publication.published_at, publication.content_fingerprint
+                   publication.published_at, publication.content_fingerprint, publication.source_fingerprint
             FROM market_current_publication current
             JOIN market_publication publication ON publication.id = current.publication_id
             WHERE current.market_key = ?
@@ -344,11 +364,15 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
                         rs.getTimestamp("observed_at").toInstant(),
                         rs.getTimestamp("retrieved_at").toInstant(),
                         rs.getTimestamp("published_at").toInstant(),
-                        rs.getString("content_fingerprint")))
+                        rs.getString("content_fingerprint"),
+                        rs.getString("source_fingerprint")))
                 : Optional.empty(), market.key());
     }
 
     private MarketTotals totals(MarketCurrentPublicationPort.CurrentBatch batch) {
+        if (!batch.coverageComplete()) {
+            return new MarketTotals(null, null, false);
+        }
         if (batch.listingRecordsSupported()) {
             return jdbc.queryForObject("""
                 SELECT count(*)::BIGINT,

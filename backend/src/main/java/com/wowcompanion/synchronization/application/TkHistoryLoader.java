@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import com.wowcompanion.catalog.application.CatalogLookup;
 import com.wowcompanion.market.application.MarketHistoryLoader;
+import com.wowcompanion.market.application.MarketCurrentPublicationPort;
 import com.wowcompanion.market.application.MarketScope;
 import com.wowcompanion.shared.application.InvalidRequestException;
 import com.wowcompanion.shared.application.ExternalServiceException;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Service;
 public class TkHistoryLoader implements MarketHistoryLoader {
     private final boolean enabled;
     private final CatalogLookup catalog;
+    private final MarketCurrentPublicationPort currentMarket;
     private final TkApiClient client;
     private final TkHistoryNormalizer normalizer;
     private final TkHistoryCache cache;
@@ -34,10 +36,12 @@ public class TkHistoryLoader implements MarketHistoryLoader {
 
     public TkHistoryLoader(
             @Value("${app.providers.tk.enabled:false}") boolean enabled,
-            CatalogLookup catalog, TkApiClient client, TkHistoryNormalizer normalizer,
+            CatalogLookup catalog, MarketCurrentPublicationPort currentMarket,
+            TkApiClient client, TkHistoryNormalizer normalizer,
             TkHistoryCache cache, TkHistoryPublisher publisher, Clock clock) {
         this.enabled = enabled;
         this.catalog = catalog;
+        this.currentMarket = currentMarket;
         this.client = client;
         this.normalizer = normalizer;
         this.cache = cache;
@@ -53,6 +57,10 @@ public class TkHistoryLoader implements MarketHistoryLoader {
         if (!"US|Normal|Alliance".equals(market.key())) {
             throw new InvalidRequestException("TK_MARKET_SCOPE_UNSUPPORTED",
                     "TK history is unavailable for this market.");
+        }
+        if (!currentMarket.currentTkIdentityAvailable(canonicalItemId, market)) {
+            throw new InvalidRequestException("TK_IDENTITY_UNRESOLVED",
+                    "This item is not mapped in the current TK market publication.");
         }
         String identity = catalog.findProviderItemId("TK", canonicalItemId)
                 .orElseThrow(() -> new InvalidRequestException("TK_IDENTITY_UNRESOLVED",

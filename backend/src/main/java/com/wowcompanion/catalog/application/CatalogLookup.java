@@ -56,6 +56,8 @@ public interface CatalogLookup {
 
     Optional<String> findProviderItemId(String provider, long canonicalItemId);
 
+    Map<Long, Set<String>> findProviderItemIds(String provider, Set<Long> canonicalItemIds);
+
     boolean recipeExists(String profession, String canonicalRecipeId);
 
     boolean recipeMaterialExists(

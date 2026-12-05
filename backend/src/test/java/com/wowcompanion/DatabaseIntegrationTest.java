@@ -1390,6 +1390,98 @@ class DatabaseIntegrationTest {
     }
 
     @Test
+    void publishesPartialTkCoverageAndRepublishesMappingChangesWithoutAcceptingSourceConflicts()
+            throws IOException, InterruptedException {
+        long first = 991234575L;
+        long second = 991234576L;
+        long firstInternal = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status, source_provider)
+                VALUES (?, 'Partial One', 'UNVERIFIED', 'FOREVERDB') RETURNING id
+                """, Long.class, first);
+        long secondInternal = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status, source_provider)
+                VALUES (?, 'Partial Two', 'UNVERIFIED', 'FOREVERDB') RETURNING id
+                """, Long.class, second);
+        MarketScope market = new MarketScope("US", "Normal", "Alliance");
+        MarketIdentity identity = new MarketIdentity("US", "Normal", "Alliance");
+        Instant observed = Instant.parse("2026-01-01T10:00:00Z");
+        UUID initial = UUID.randomUUID();
+        UUID mapped = UUID.randomUUID();
+        UUID conflicting = UUID.randomUUID();
+        var firstAggregate = new NormalizedBatch.MarketAggregate(first, 10L, null, 12L, null,
+                2L, 3L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK");
+        var secondAggregate = new NormalizedBatch.MarketAggregate(second, 20L, null, 22L, null,
+                1L, 2L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK");
+        try {
+            createRunningExecution(initial, market.key(), Instant.now());
+            jdbcTemplate.update("UPDATE sync_execution SET provider = 'TK' WHERE id = ?", initial);
+            marketPublication.stageAggregates(initial, market, observed, List.of(
+                    new MarketCurrentPublicationPort.ItemAggregate(first, 10L, null, 12L, null,
+                            2L, 3L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK")));
+            var partial = new NormalizedBatch.CurrentMarketBatch("TK", "Auction House TK",
+                    observed, observed.plusSeconds(60), true, false, identity, false, false,
+                    List.of(), List.of(firstAggregate), new NormalizedBatch.MarketMappingCoverage(
+                            2, 1, "source-a", List.of(new NormalizedBatch.ProviderIdentity(10, first))));
+            syncPublication.publishCurrentMarket(initial, partial, "mapped-one", Instant.now());
+            assertEquals(404, getMarket(second).statusCode());
+            assertTrue(marketPublication.currentTkIdentityAvailable(first, market));
+            assertFalse(marketPublication.currentTkIdentityAvailable(second, market));
+            String coverage = httpClient.send(HttpRequest.newBuilder(URI.create(
+                    "http://127.0.0.1:" + serverPort + "/api/v1/markets/coverage"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString()).body();
+            assertTrue(coverage.contains("\"sourceComplete\":true"));
+            assertTrue(coverage.contains("\"mappingComplete\":false"));
+            assertTrue(coverage.contains("\"unresolvedItems\":1"));
+            UUID oldPublication = marketPublication.currentPublication(market).orElseThrow().publicationId();
+
+            createRunningExecution(mapped, market.key(), Instant.now());
+            jdbcTemplate.update("UPDATE sync_execution SET provider = 'TK' WHERE id = ?", mapped);
+            marketPublication.stageAggregates(mapped, market, observed, List.of(
+                    new MarketCurrentPublicationPort.ItemAggregate(first, 10L, null, 12L, null,
+                            2L, 3L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK"),
+                    new MarketCurrentPublicationPort.ItemAggregate(second, 20L, null, 22L, null,
+                            1L, 2L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK")));
+            var complete = new NormalizedBatch.CurrentMarketBatch("TK", "Auction House TK",
+                    observed, observed.plusSeconds(60), true, false, identity, false, false,
+                    List.of(), List.of(firstAggregate, secondAggregate),
+                    new NormalizedBatch.MarketMappingCoverage(2, 2, "source-a",
+                            List.of(new NormalizedBatch.ProviderIdentity(11, second))));
+            syncPublication.publishCurrentMarket(mapped, complete, "mapped-two", Instant.now());
+            UUID current = marketPublication.currentPublication(market).orElseThrow().publicationId();
+            assertNotEquals(oldPublication, current);
+            assertTrue(marketPublication.currentTkIdentityAvailable(second, market));
+            assertTrue(getMarket(second).body().contains("\"quantityWeightedMedianCopper\":22"));
+
+            createRunningExecution(conflicting, market.key(), Instant.now());
+            jdbcTemplate.update("UPDATE sync_execution SET provider = 'TK' WHERE id = ?", conflicting);
+            marketPublication.stageAggregates(conflicting, market, observed, List.of(
+                    new MarketCurrentPublicationPort.ItemAggregate(first, 1L, null, 1L, null,
+                            1L, 1L, true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK")));
+            var changedSource = new NormalizedBatch.CurrentMarketBatch("TK", "Auction House TK",
+                    observed, observed.plusSeconds(60), true, false, identity, false, false,
+                    List.of(), List.of(firstAggregate),
+                    new NormalizedBatch.MarketMappingCoverage(2, 1, "source-b", List.of()));
+            assertThrows(com.wowcompanion.market.application.MarketPublicationException.class,
+                    () -> syncPublication.publishCurrentMarket(conflicting, changedSource,
+                            "changed-source", Instant.now()));
+            assertEquals(current, marketPublication.currentPublication(market).orElseThrow().publicationId());
+            assertTrue(getMarket(second).body().contains("\"quantityWeightedMedianCopper\":22"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM market_current_publication WHERE market_key = ?", market.key());
+            jdbcTemplate.update("DELETE FROM market_snapshot_stage WHERE execution_id IN (?, ?, ?)",
+                    initial, mapped, conflicting);
+            jdbcTemplate.update("DELETE FROM market_snapshot WHERE item_id IN (?, ?)", firstInternal, secondInternal);
+            jdbcTemplate.update("DELETE FROM market_publication WHERE execution_id IN (?, ?, ?)",
+                    initial, mapped, conflicting);
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id IN (?, ?, ?)", initial, mapped, conflicting);
+            jdbcTemplate.update("DELETE FROM sync_workflow WHERE workflow = 'current-market' AND dataset_key = ?",
+                    market.key());
+            jdbcTemplate.update("DELETE FROM provider_mapping WHERE item_id IN (?, ?)", firstInternal, secondInternal);
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE id IN (?, ?)", firstInternal, secondInternal);
+        }
+    }
+
+    @Test
     void publishesTkAggregatesAtomicallyWithoutInventingListingsOrMaximum()
             throws IOException, InterruptedException {
         long canonical = 991234574L;

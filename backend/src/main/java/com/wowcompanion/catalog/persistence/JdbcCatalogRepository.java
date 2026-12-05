@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -548,6 +549,32 @@ public class JdbcCatalogRepository implements CatalogRepository, CatalogLookup, 
             throw new IllegalStateException("Multiple provider identities map to the same catalog item.");
         }
         return ids.stream().findFirst();
+    }
+
+    @Override
+    public Map<Long, Set<String>> findProviderItemIds(String provider, Set<Long> canonicalItemIds) {
+        if (canonicalItemIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Object[] args = new Object[canonicalItemIds.size() + 1];
+        args[0] = provider;
+        int index = 1;
+        for (Long id : canonicalItemIds) {
+            args[index++] = id;
+        }
+        return jdbc.query("""
+                SELECT item.canonical_id, mapping.provider_item_id
+                FROM provider_mapping mapping
+                JOIN catalog_item item ON item.id = mapping.item_id
+                WHERE mapping.provider = ? AND item.canonical_id IN ("""
+                + placeholders(canonicalItemIds.size()) + ")", rs -> {
+                    Map<Long, Set<String>> result = new HashMap<>();
+                    while (rs.next()) {
+                        result.computeIfAbsent(rs.getLong("canonical_id"), ignored -> new HashSet<>())
+                                .add(rs.getString("provider_item_id"));
+                    }
+                    return result;
+                }, args);
     }
 
     @Override
