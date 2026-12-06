@@ -26,6 +26,7 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -194,6 +195,22 @@ class TkHistoryLoaderTest {
                         .code());
         verify(client).history(10);
         verify(client).history(20);
+    }
+
+    @Test
+    void authorizedAllowlistAccepts63ItemsAndRejectsLargerBatches() {
+        String allowedItemIds = java.util.stream.LongStream.rangeClosed(1000, 1062)
+                .mapToObj(Long::toString)
+                .collect(java.util.stream.Collectors.joining(","));
+        assertDoesNotThrow(() -> new TkHistoryLoader(true, true, true, 0, allowedItemIds,
+                catalog, currentMarket, client, normalizer, cache, publisher, clock));
+
+        String oversizedItemIds = allowedItemIds + ",1063";
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> new TkHistoryLoader(true, true, true, 0, oversizedItemIds,
+                        catalog, currentMarket, client, normalizer, cache, publisher, clock));
+        assertEquals("The TK history item allowlist exceeds the authorized limit.",
+                exception.getMessage());
     }
 
     @Test

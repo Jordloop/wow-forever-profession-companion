@@ -27,7 +27,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class TkHistoryLoader implements MarketHistoryLoader {
-    private static final int MAX_ALLOWED_ITEM_IDS = 5;
+    private static final int MAX_ALLOWED_ITEM_IDS = 63;
 
     private final boolean enabled;
     private final boolean singleRequest;
@@ -190,7 +190,8 @@ public class TkHistoryLoader implements MarketHistoryLoader {
             }
         }
         if (itemIds.size() > MAX_ALLOWED_ITEM_IDS) {
-            throw new IllegalArgumentException("The TK history item allowlist exceeds the pilot limit.");
+            throw new IllegalArgumentException(
+                    "The TK history item allowlist exceeds the authorized limit.");
         }
         return Set.copyOf(itemIds);
     }
