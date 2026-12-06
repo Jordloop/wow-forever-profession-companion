@@ -56,15 +56,23 @@ class ProfitabilityDatabaseIntegrationTest {
                 new CatalogPublication.Item(null, "99001001", "Test Ore", null,
                         "PROVIDER_REPORTED", "ForeverDB.net", false, List.of()),
                 new CatalogPublication.Item(null, "99001002", "Test Bar", null,
+                        "PROVIDER_REPORTED", "ForeverDB.net", false, List.of()),
+                new CatalogPublication.Item(null, "99001003", "Test Product", null,
                         "PROVIDER_REPORTED", "ForeverDB.net", false, List.of()))));
         catalog.publishRecipes("FOREVERDB", null, now, List.of(new CatalogPublication.Recipe(
                 "9901", "Mining", "Test Smelting", "Smelting", null, null,
                 null, null, null, null, "99001002", 1, 1, List.of(),
                 "PROVIDER_REPORTED", "PROVIDER_REPORTED", "ForeverDB.net", List.of(),
-                List.of(new CatalogPublication.RecipeMaterial("99001001", 1)))),
+                List.of(new CatalogPublication.RecipeMaterial("99001001", 1))),
+                new CatalogPublication.Recipe(
+                "9902", "Mining", "Test Product Craft", "Smelting", null, null,
+                null, null, null, null, "99001003", 1, 1, List.of(),
+                "PROVIDER_REPORTED", "PROVIDER_REPORTED", "ForeverDB.net", List.of(),
+                List.of(new CatalogPublication.RecipeMaterial("99001002", 1)))),
                 Set.of("Mining:recipes"));
         long ore = canonicalId("99001001");
         long bar = canonicalId("99001002");
+        long product = canonicalId("99001003");
         reference.correction(new ReferenceService.CorrectionCommand(
                 "Mining", "recipe_material", CanonicalReferenceIdentity.recipeMaterialContext("FDB-9901"),
                 Long.toString(ore), "quantity", "2", "MANUAL_NOTE", null, "Test correction"));
@@ -80,10 +88,12 @@ class ProfitabilityDatabaseIntegrationTest {
                 new MarketCurrentPublicationPort.ItemAggregate(ore, 10L, null, 12L, null,
                         1L, 10L, true, true, "TEST_WEIGHTED_MEDIAN", "Test market"),
                 new MarketCurrentPublicationPort.ItemAggregate(bar, 40L, null, 45L, null,
+                        1L, 10L, true, true, "TEST_WEIGHTED_MEDIAN", "Test market"),
+                new MarketCurrentPublicationPort.ItemAggregate(product, 100L, null, 110L, null,
                         1L, 10L, true, true, "TEST_WEIGHTED_MEDIAN", "Test market")));
         market.publish(new MarketCurrentPublicationPort.CurrentBatch(execution, scope, "TK",
                 "Test market", now, now, "test-current", false, false, false,
-                true, "test-source", 3L, 2L));
+                true, "test-source", 4L, 3L));
         UUID first = UUID.randomUUID();
         UUID second = UUID.randomUUID();
         jdbc.update("INSERT INTO character_profile (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
@@ -111,6 +121,28 @@ class ProfitabilityDatabaseIntegrationTest {
         assertTrue(firstResponse.body().contains("\"MARKET_MAPPING_INCOMPLETE\""));
         assertEquals(200, secondResponse.statusCode());
         assertTrue(secondResponse.body().contains("\"inventoryCashRequired\":{\"value\":\"20\""));
+        String acquisition = "http://127.0.0.1:" + port
+                + "/api/v1/profitability/recipes/FDB-9901/acquisition?characterId=" + first;
+        var plan = client.send(HttpRequest.newBuilder(URI.create(acquisition)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, plan.statusCode());
+        assertTrue(plan.body().contains("\"economicMaterialCost\":{\"value\":\"20\""));
+        assertTrue(plan.body().contains("\"cashRequired\":{\"value\":\"10\""));
+        assertTrue(plan.body().contains("\"action\":\"USE_OWNED\""));
+        assertTrue(plan.body().contains("\"action\":\"BUY\""));
+        String intermediate = "http://127.0.0.1:" + port
+                + "/api/v1/profitability/recipes/FDB-9902/acquisition?characterId=" + first;
+        var chain = client.send(HttpRequest.newBuilder(URI.create(intermediate)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, chain.statusCode());
+        assertTrue(chain.body().contains("\"recipeId\":\"FDB-9901\""));
+        assertTrue(chain.body().contains("\"status\":\"CONDITIONAL\""));
+        assertTrue(chain.body().contains("\"economicMaterialCost\":{\"value\":\"20\""));
+        assertTrue(chain.body().contains("\"RECIPE_KNOWLEDGE_UNKNOWN\""));
+        var invalid = client.send(HttpRequest.newBuilder(URI.create(intermediate + "&batches=0"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, invalid.statusCode());
+        assertTrue(invalid.body().contains("PROFITABILITY_REQUEST_INVALID"));
         assertEquals(before, fingerprint());
     }
 

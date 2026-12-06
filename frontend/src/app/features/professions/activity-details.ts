@@ -3,9 +3,12 @@ import { NgTemplateOutlet } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { catchError, from, map, mergeMap, of, toArray } from 'rxjs';
+import { catchError, from, map, mergeMap, of, toArray, type Observable } from 'rxjs';
 import {
   ApiService,
+  type AcquisitionPlanView,
+  type AcquisitionResponse,
+  type AcquisitionStep,
   type CatalogItem,
   Character,
   EffectiveReferenceField,
@@ -143,6 +146,102 @@ export function providerSources(field: EffectiveReferenceField) {
           </table>
         </div>
       }
+      <h3>Material acquisition</h3>
+      <div class="controls" role="group" aria-label="Material acquisition">
+        <button
+          type="button"
+          [attr.aria-pressed]="acquisitionMode() === 'DIRECT'"
+          (click)="acquisitionMode.set('DIRECT')"
+        >
+          Direct materials
+        </button>
+        <button
+          type="button"
+          [attr.aria-pressed]="acquisitionMode() === 'PLAN'"
+          (click)="acquisitionMode.set('PLAN')"
+        >
+          Buy or craft
+        </button>
+      </div>
+      @if (acquisitionMode() === 'PLAN' && acquisition(); as analysis) {
+        <p class="muted">
+          Selects the lowest known economic material cost among feasible paths, then lower cash.
+          Search is bounded and does not guarantee a global optimum. Recipe completeness and market
+          execution are not guaranteed.
+        </p>
+        @if (analysis.conditional) {
+          <div class="controls" role="group" aria-label="Acquisition plan">
+            <button
+              type="button"
+              [attr.aria-pressed]="!conditionalPreview()"
+              (click)="conditionalPreview.set(false)"
+            >
+              Feasible plan
+            </button>
+            <button
+              type="button"
+              [attr.aria-pressed]="conditionalPreview()"
+              (click)="conditionalPreview.set(true)"
+            >
+              Preview conditional crafting
+            </button>
+          </div>
+        }
+        @if (selectedPlan(); as selected) {
+          @if (selected.plan.status === 'CONDITIONAL') {
+            <p class="warning">
+              Conditional preview: intermediate recipe knowledge or eligibility is unknown. This is
+              not a confirmed executable plan.
+            </p>
+          } @else if (selected.plan.status === 'UNAVAILABLE') {
+            <p class="warning">A complete economic estimate is unavailable for this path.</p>
+          }
+          <ul class="acquisition-steps">
+            @for (step of selected.plan.steps; track $index) {
+              <li>{{ stepDescription(step) }}</li>
+            }
+          </ul>
+          <p>
+            Direct acquisition cash required:
+            {{ amountMoney(analysis.direct.calculation?.inventoryCashRequired) }}
+          </p>
+          <p>Planned acquisition cash required: {{ amountMoney(selected.plan.cashRequired) }}</p>
+          <p>Estimated cash savings: {{ amountMoney(selected.cashSavings) }}</p>
+          @if (selected.plan.limitations.length || analysis.limitations.length) {
+            <p class="warning">
+              Limitations: {{ reasons(selected.plan.limitations.concat(analysis.limitations)) }}
+            </p>
+          }
+          <details>
+            <summary>Acquisition plan details</summary>
+            <p>
+              Consumed owned material market value:
+              {{ amountMoney(selected.plan.ownedOpportunityCost) }} · Economic material cost:
+              {{ amountMoney(selected.plan.economicMaterialCost) }}
+            </p>
+            @if (selected.plan.surplus.length) {
+              <p>Remaining surplus (no sale proceeds credited):</p>
+              <ul>
+                @for (surplus of selected.plan.surplus; track surplus.itemId) {
+                  <li>{{ quantityText(surplus.quantity) }} {{ formatMissing(surplus.name) }}</li>
+                }
+              </ul>
+            } @else {
+              <p>No remaining intermediate surplus.</p>
+            }
+            @for (context of planItems(); track context.itemId) {
+              <p>
+                {{ formatMissing(context.name) }} · Market observed:
+                {{ dateTime(context.market.observedAt) }} ({{ context.market.freshness }}) · Source:
+                {{ formatMissing(context.market.provenance) }} · Inventory:
+                {{ count(context.inventory.quantity) }} ({{ context.inventory.freshness }})
+              </p>
+            }
+          </details>
+        } @else {
+          <p class="muted">Acquisition plan unavailable: {{ reasons(analysis.limitations) }}</p>
+        }
+      }
       <h3>Crafting economics</h3>
       <div class="controls">
         <label
@@ -174,13 +273,13 @@ export function providerSources(field: EffectiveReferenceField) {
       } @else if (profitability()?.availability === 'UNAVAILABLE') {
         <p class="muted">Calculation unavailable: {{ reasons(profitability()?.reasons) }}</p>
       }
-      @if (profitability()?.warnings?.includes('MARKET_STALE')) {
+      @if (warnings().includes('MARKET_STALE')) {
         <p class="warning">Market data is stale; estimates are indicative.</p>
       }
-      @if (profitability()?.warnings?.includes('MARKET_OBSERVATION_TIME_UNKNOWN')) {
+      @if (warnings().includes('MARKET_OBSERVATION_TIME_UNKNOWN')) {
         <p class="warning">Some market observation times are unknown.</p>
       }
-      @if (profitability()?.warnings?.includes('INVENTORY_STALE')) {
+      @if (warnings().includes('INVENTORY_STALE')) {
         <p class="warning">Some recorded inventory may be out of date.</p>
       }
       @if (profitability(); as estimate) {
@@ -193,10 +292,9 @@ export function providerSources(field: EffectiveReferenceField) {
       <div class="summary-stats">
         <div>
           <span>Material value</span
-          ><strong
-            [title]="reasons(profitability()?.calculation?.totalMaterialMarketValue?.reasons)"
-            >{{ amountMoney(profitability()?.calculation?.totalMaterialMarketValue) }}</strong
-          >
+          ><strong [title]="reasons(materialValue()?.reasons)">{{
+            amountMoney(materialValue())
+          }}</strong>
         </div>
         <div>
           <span>Output value</span
@@ -212,10 +310,9 @@ export function providerSources(field: EffectiveReferenceField) {
         </div>
         <div>
           <span>Cash required</span
-          ><strong
-            [title]="reasons(profitability()?.calculation?.inventoryCashRequired?.reasons)"
-            >{{ amountMoney(profitability()?.calculation?.inventoryCashRequired) }}</strong
-          >
+          ><strong [title]="reasons(cashRequired()?.reasons)">{{
+            amountMoney(cashRequired())
+          }}</strong>
         </div>
         <div>
           <span>Estimated net sale proceeds</span
@@ -225,11 +322,9 @@ export function providerSources(field: EffectiveReferenceField) {
         </div>
         <div>
           <span>Estimated economic profit</span
-          ><strong
-            [class]="profitClass()"
-            [title]="reasons(profitability()?.calculation?.economicProfit?.reasons)"
-            >{{ amountMoney(profitability()?.calculation?.economicProfit) }}</strong
-          >
+          ><strong [class]="profitClass()" [title]="reasons(economicProfit()?.reasons)">{{
+            amountMoney(economicProfit())
+          }}</strong>
         </div>
       </div>
       @if (unavailableReasons().length) {
@@ -263,10 +358,9 @@ export function providerSources(field: EffectiveReferenceField) {
             </div>
             <div>
               <span>Owned-material opportunity cost</span>
-              <strong
-                [title]="reasons(profitability()?.calculation?.ownedOpportunityCost?.reasons)"
-                >{{ amountMoney(profitability()?.calculation?.ownedOpportunityCost) }}</strong
-              >
+              <strong [title]="reasons(ownedOpportunityCost()?.reasons)">{{
+                amountMoney(ownedOpportunityCost())
+              }}</strong>
             </div>
           </div>
           @if (profitability(); as estimate) {
@@ -412,6 +506,18 @@ export function providerSources(field: EffectiveReferenceField) {
                 context: { $implicit: materialMarket(material.itemId) }
               "
             />
+          }
+          @for (reference of planReferences(); track reference.recipeId) {
+            <h3>Intermediate: {{ formatMissing(reference.recipe.name) }}</h3>
+            <ng-container
+              *ngTemplateOutlet="fields; context: { $implicit: reference.recipe.effectiveFields }"
+            />
+            @for (material of reference.materials; track material.itemId) {
+              <h3>{{ formatMissing(material.name) }}</h3>
+              <ng-container
+                *ngTemplateOutlet="fields; context: { $implicit: material.effectiveFields }"
+              />
+            }
           }
         </details>
       </details>
@@ -693,6 +799,11 @@ export function providerSources(field: EffectiveReferenceField) {
       .technical {
         font-size: 12px;
       }
+      .acquisition-steps {
+        margin: 6px 0;
+        padding-left: 20px;
+        font-size: 12px;
+      }
     `,
   ],
 })
@@ -729,11 +840,15 @@ export class ActivityDetails {
   readonly watchError = signal<string | null>(null);
   readonly scenario = signal<PricingScenario>('LOWEST_ASK');
   readonly batches = signal<number | null>(1);
+  readonly acquisitionMode = signal<'DIRECT' | 'PLAN'>('DIRECT');
+  readonly conditionalPreview = signal(false);
+  readonly acquisition = signal<AcquisitionResponse | null>(null);
   readonly profitability = signal<ProfitabilityResponse | null>(null);
   readonly profitabilityLoading = signal(false);
   readonly profitabilityError = signal<string | null>(null);
   private readonly retryVersion = signal(0);
   private watchRequest = 0;
+  private previewContext: string | null = null;
   readonly resourceId = computed(() => {
     const reference = this.reference();
     if (
@@ -761,13 +876,21 @@ export class ActivityDetails {
     effect((onCleanup) => {
       const recipeId = this.recipe()?.id;
       const characterId = this.context.characterId();
+      const previewContext = `${recipeId ?? ''}|${characterId ?? ''}`;
+      if (previewContext !== this.previewContext) {
+        this.previewContext = previewContext;
+        this.conditionalPreview.set(false);
+      }
       const inventoryVersion = this.drafts.savedVersionFor(characterId);
       const interval = String(this.context.inventoryFreshnessInterval());
       const scenario = this.scenario();
       const batches = this.batches();
+      const mode = this.acquisitionMode();
+      const characterState = mode === 'PLAN' ? this.character() : null;
       const publication = this.marketPublication();
       const retry = this.retryVersion();
       this.profitability.set(null);
+      this.acquisition.set(null);
       this.profitabilityError.set(null);
       this.profitabilityLoading.set(false);
       if (!recipeId || batches == null || !Number.isSafeInteger(batches) || batches < 1) return;
@@ -779,22 +902,34 @@ export class ActivityDetails {
         String(this.context.inventoryFreshnessInterval()) === interval &&
         this.scenario() === scenario &&
         this.batches() === batches &&
+        this.acquisitionMode() === mode &&
+        (mode !== 'PLAN' || this.character() === characterState) &&
         this.marketPublication() === publication &&
         this.retryVersion() === retry;
-      const subscription = this.api
-        .profitability(recipeId, batches, scenario, characterId, interval)
-        .subscribe({
-          next: (value) => {
-            if (!current()) return;
-            this.profitability.set(value);
-            this.profitabilityLoading.set(false);
-          },
-          error: () => {
-            if (!current()) return;
-            this.profitabilityLoading.set(false);
-            this.profitabilityError.set('Economics could not be calculated.');
-          },
-        });
+      const request: Observable<{
+        direct: ProfitabilityResponse;
+        analysis: AcquisitionResponse | null;
+      }> =
+        mode === 'PLAN'
+          ? this.api
+              .acquisition(recipeId, batches, scenario, characterId, interval)
+              .pipe(map((analysis) => ({ direct: analysis.direct, analysis })))
+          : this.api
+              .profitability(recipeId, batches, scenario, characterId, interval)
+              .pipe(map((direct) => ({ direct, analysis: null })));
+      const subscription = request.subscribe({
+        next: (value) => {
+          if (!current()) return;
+          this.profitability.set(value.direct);
+          this.acquisition.set(value.analysis);
+          this.profitabilityLoading.set(false);
+        },
+        error: () => {
+          if (!current()) return;
+          this.profitabilityLoading.set(false);
+          this.profitabilityError.set('Economics could not be calculated.');
+        },
+      });
       onCleanup(() => subscription.unsubscribe());
     });
     effect((onCleanup) => {
@@ -901,13 +1036,80 @@ export class ActivityDetails {
     return `${value < 0n ? '-' : ''}${parts.join(' ')}`;
   }
 
+  selectedPlan(): AcquisitionPlanView | null {
+    if (this.acquisitionMode() !== 'PLAN') return null;
+    const analysis = this.acquisition();
+    return this.conditionalPreview() && analysis?.conditional
+      ? analysis.conditional
+      : (analysis?.verified ?? null);
+  }
+
+  materialValue(): ProfitabilityAmount | null | undefined {
+    return this.acquisitionMode() === 'PLAN'
+      ? this.selectedPlan()?.plan.economicMaterialCost
+      : this.profitability()?.calculation?.totalMaterialMarketValue;
+  }
+
+  cashRequired(): ProfitabilityAmount | null | undefined {
+    return this.acquisitionMode() === 'PLAN'
+      ? this.selectedPlan()?.plan.cashRequired
+      : this.profitability()?.calculation?.inventoryCashRequired;
+  }
+
+  ownedOpportunityCost(): ProfitabilityAmount | null | undefined {
+    return this.acquisitionMode() === 'PLAN'
+      ? this.selectedPlan()?.plan.ownedOpportunityCost
+      : this.profitability()?.calculation?.ownedOpportunityCost;
+  }
+
+  economicProfit(): ProfitabilityAmount | null | undefined {
+    return this.acquisitionMode() === 'PLAN'
+      ? this.selectedPlan()?.economicProfit
+      : this.profitability()?.calculation?.economicProfit;
+  }
+
+  warnings(): string[] {
+    return this.acquisition()?.warnings ?? this.profitability()?.warnings ?? [];
+  }
+
+  quantityText(value: string): string {
+    return new Intl.NumberFormat('en-US').format(BigInt(value));
+  }
+
+  stepDescription(step: AcquisitionStep): string {
+    const quantity = this.quantityText(step.quantity);
+    const name = formatMissing(step.name);
+    if (step.action === 'USE_OWNED') return `Use ${quantity} owned ${name}`;
+    if (step.action === 'BUY') return `Buy ${quantity} ${name}`;
+    if (step.action === 'USE_SURPLUS') return `Use ${quantity} surplus ${name}`;
+    const produced = step.produced == null ? '--' : this.quantityText(step.produced);
+    const batches = step.batches == null ? '--' : this.quantityText(step.batches);
+    const surplus = step.surplus == null ? '--' : this.quantityText(step.surplus);
+    return `Craft ${produced} ${name} using ${formatMissing(step.recipeName)} (${batches} crafts; ${surplus} surplus)`;
+  }
+
+  planItems(): AcquisitionResponse['items'] {
+    const ids = new Set(this.selectedPlan()?.plan.steps.map((step) => step.itemId) ?? []);
+    return (this.acquisition()?.items ?? []).filter((item) => ids.has(item.itemId));
+  }
+
+  planReferences(): AcquisitionResponse['references'] {
+    const ids = new Set(
+      this.selectedPlan()?.plan.steps.flatMap((step) => (step.recipeId ? [step.recipeId] : [])) ??
+        [],
+    );
+    return (this.acquisition()?.references ?? []).filter((reference) =>
+      ids.has(reference.recipeId),
+    );
+  }
+
   outputQuantity(): string {
     const output = this.profitability()?.calculation?.outputs[0];
     return this.amountCount(output?.quantity);
   }
 
   profitClass(): string {
-    const value = this.profitability()?.calculation?.economicProfit.value;
+    const value = this.economicProfit()?.value;
     if (value == null) return 'unknown';
     return BigInt(value) > 0n ? 'sufficient' : BigInt(value) < 0n ? 'shortage' : '';
   }
@@ -918,13 +1120,13 @@ export class ActivityDetails {
     return [
       ...new Set(
         [
-          calculation.totalMaterialMarketValue,
+          this.materialValue(),
           calculation.grossOutputValue,
           calculation.auctionFee,
-          calculation.inventoryCashRequired,
+          this.cashRequired(),
           calculation.netSaleProceeds,
-          calculation.economicProfit,
-        ].flatMap((amount) => amount.reasons),
+          this.economicProfit(),
+        ].flatMap((amount) => amount?.reasons ?? []),
       ),
     ];
   }
@@ -937,6 +1139,17 @@ export class ActivityDetails {
       REFERENCE_QUANTITY_UNKNOWN: 'reference quantity unknown',
       OUTPUT_REFERENCE_UNKNOWN: 'output reference unknown',
       RECIPE_OR_ACTIVITY_UNSUPPORTED: 'recipe or activity unsupported',
+      RECIPE_KNOWLEDGE_UNKNOWN: 'intermediate recipe knowledge unknown',
+      RECIPE_ELIGIBILITY_UNKNOWN: 'intermediate recipe eligibility unknown',
+      RECIPE_SKILL_REQUIREMENT_UNKNOWN: 'intermediate skill requirement unknown',
+      CHARACTER_SKILL_UNKNOWN: 'character skill unknown',
+      CHARACTER_SKILL_BELOW_RECIPE_REQUIREMENT: 'character skill below a recipe requirement',
+      RECIPE_DEPENDENCY_CYCLE: 'cyclic recipe dependency excluded',
+      INTERMEDIATE_REFERENCE_INCOMPLETE: 'intermediate recipe reference incomplete',
+      PLANNING_LIMIT_REACHED: 'planning search limit reached',
+      PLANNING_BRANCH_LIMIT: 'planning choices bounded',
+      PLANNING_DEPTH_LIMIT: 'planning depth limit reached',
+      PLANNING_DATA_LIMIT: 'planning item-data limit reached',
     };
     return (reasons ?? [])
       .map((reason) => labels[reason] ?? reason.replaceAll('_', ' ').toLowerCase())
@@ -966,7 +1179,9 @@ export class ActivityDetails {
   recipeSnapshot(): string | null {
     const data = this.profitability();
     if (!data) return null;
-    const markets = [...data.materials, ...data.outputs].map((item) => item.market);
+    const markets = [...data.materials, ...data.outputs, ...this.planItems()].map(
+      (item) => item.market,
+    );
     if (
       !data.materials.length ||
       !data.outputs.length ||
@@ -979,7 +1194,9 @@ export class ActivityDetails {
   marketFreshness(): string {
     const data = this.profitability();
     if (!data) return 'Unknown';
-    const markets = [...data.materials, ...data.outputs].map((item) => item.market);
+    const markets = [...data.materials, ...data.outputs, ...this.planItems()].map(
+      (item) => item.market,
+    );
     if (!markets.length) return 'Unknown';
     const stale = markets.some((market) => market.freshness === 'STALE');
     const unknown =
@@ -1015,6 +1232,16 @@ export class ActivityDetails {
         name: material.name,
         fields: material.effectiveFields,
       })),
+      ...this.planReferences().flatMap((reference) => [
+        {
+          name: reference.recipe.name ?? 'Intermediate recipe',
+          fields: reference.recipe.effectiveFields,
+        },
+        ...reference.materials.map((material) => ({
+          name: `${reference.recipe.name ?? 'Intermediate recipe'} / ${material.name}`,
+          fields: material.effectiveFields,
+        })),
+      ]),
     ];
     const notes: string[] = [];
     for (const record of records) {
@@ -1062,6 +1289,10 @@ export class ActivityDetails {
     const fields = [
       ...Object.values(recipe.effectiveFields),
       ...this.materials().flatMap((material) => Object.values(material.effectiveFields)),
+      ...this.planReferences().flatMap((reference) => [
+        ...Object.values(reference.recipe.effectiveFields),
+        ...reference.materials.flatMap((material) => Object.values(material.effectiveFields)),
+      ]),
     ];
     const markets = this.profitability();
     return [
@@ -1071,10 +1302,18 @@ export class ActivityDetails {
         ...this.materials().flatMap((material) =>
           sourceAttribution(material.itemSourceProvider, material.provenance),
         ),
+        ...this.planReferences().flatMap((reference) => [
+          ...sourceAttribution(reference.recipe.sourceProvider, reference.recipe.provenance),
+          ...sourceAttribution(reference.recipe.outputItemSourceProvider),
+          ...reference.materials.flatMap((material) =>
+            sourceAttribution(material.itemSourceProvider, material.provenance),
+          ),
+        ]),
         ...fields.flatMap((field) => fieldSources(field)),
         ...[...(markets?.materials ?? []), ...(markets?.outputs ?? [])].flatMap((item) =>
           sourceAttribution(null, item.market.provenance),
         ),
+        ...this.planItems().flatMap((item) => sourceAttribution(null, item.market.provenance)),
       ]),
     ];
   }
@@ -1085,10 +1324,18 @@ export class ActivityDetails {
     const fields = [
       ...Object.values(recipe.effectiveFields),
       ...this.materials().flatMap((material) => Object.values(material.effectiveFields)),
+      ...this.planReferences().flatMap((reference) => [
+        ...Object.values(reference.recipe.effectiveFields),
+        ...reference.materials.flatMap((material) => Object.values(material.effectiveFields)),
+      ]),
     ];
     const sources = [
       ...(recipe.sources ?? []),
       ...this.materials().flatMap((material) => material.sources ?? []),
+      ...this.planReferences().flatMap((reference) => [
+        ...(reference.recipe.sources ?? []),
+        ...reference.materials.flatMap((material) => material.sources ?? []),
+      ]),
       ...fields.flatMap((field) => providerSources(field)),
     ];
     return [...new Map(sources.map((source) => [`${source.key}|${source.url}`, source])).values()];

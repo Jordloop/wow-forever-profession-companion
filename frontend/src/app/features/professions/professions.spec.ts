@@ -6,6 +6,7 @@ import { of, Subject, throwError } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiService,
+  type AcquisitionResponse,
   type EffectiveReferenceField,
   type ProfessionReference,
   type ProfessionRecipe,
@@ -26,6 +27,7 @@ describe('ProfessionsPage effective reference consumption', () => {
     professionReference: ReturnType<typeof vi.fn>;
     recipeMaterials: ReturnType<typeof vi.fn>;
     profitability: ReturnType<typeof vi.fn>;
+    acquisition: ReturnType<typeof vi.fn>;
     character: ReturnType<typeof vi.fn>;
     market: ReturnType<typeof vi.fn>;
     item: ReturnType<typeof vi.fn>;
@@ -143,9 +145,78 @@ describe('ProfessionsPage effective reference consumption', () => {
     },
   });
 
+  const analysis = (): AcquisitionResponse => {
+    const direct = estimate();
+    direct.calculation!.inventoryCashRequired = amount('130');
+    direct.calculation!.economicProfit = amount('35');
+    const verified: AcquisitionResponse['verified'] = {
+      plan: {
+        status: 'VERIFIED',
+        steps: [
+          {
+            action: 'BUY',
+            itemId: 2770,
+            name: 'Copper Ore',
+            quantity: '8',
+            recipeId: null,
+            recipeName: null,
+            batches: null,
+            produced: null,
+            surplus: null,
+            eligibility: null,
+          },
+        ],
+        surplus: [],
+        cashRequired: amount('130'),
+        ownedOpportunityCost: amount('20'),
+        economicMaterialCost: amount('150'),
+        limitations: [],
+      },
+      economicProfit: amount('35'),
+      cashSavings: amount('0'),
+    };
+    const conditional: AcquisitionResponse['conditional'] = {
+      plan: {
+        ...verified.plan,
+        status: 'CONDITIONAL',
+        steps: [
+          {
+            action: 'CRAFT',
+            itemId: 2770,
+            name: 'Copper Ore',
+            quantity: '8',
+            recipeId: 'recipe',
+            recipeName: 'Smelting',
+            batches: '4',
+            produced: '9',
+            surplus: '1',
+            eligibility: 'CONDITIONAL',
+          },
+        ],
+        surplus: [{ itemId: 2770, name: 'Copper Ore', quantity: '1' }],
+        cashRequired: amount('30'),
+        economicMaterialCost: amount('50'),
+        limitations: ['RECIPE_KNOWLEDGE_UNKNOWN'],
+      },
+      economicProfit: amount('135'),
+      cashSavings: amount('100'),
+    };
+    return {
+      direct,
+      verified,
+      conditional,
+      items: [],
+      references: [],
+      limitations: ['PLANNING_BRANCH_LIMIT'],
+      warnings: ['MARKET_STALE', 'INVENTORY_STALE'],
+      selectionPolicy: 'LOWEST_ECONOMIC_COST_THEN_CASH',
+    };
+  };
+
   beforeEach(async () => {
     api = {
       profitability: vi.fn(() => of(estimate())),
+      acquisition: vi.fn(),
       market: vi.fn(() => of(null)),
       item: vi.fn(() => of({ id: 2770, name: 'Copper Ore', vendorSellCopper: null })),
       watchlist: vi.fn(() => of([])),
@@ -755,6 +826,137 @@ describe('ProfessionsPage effective reference consumption', () => {
     expect(text).toContain('15c');
     expect(text).toContain('-1s 5c');
     expect(fixture.nativeElement.querySelector('.summary-stats .shortage')).not.toBeNull();
+  });
+
+  it('presents the feasible plan and lets conditional crafting be previewed explicitly', () => {
+    const response = analysis();
+    response.direct.materials[0].market.freshness = 'STALE';
+    response.references = [
+      {
+        recipeId: 'recipe',
+        recipe: {
+          ...recipe('recipe', 'Mining'),
+          sourceProvider: 'FOREVERDB',
+          effectiveFields: { learnedSkill: { ...providerField(10), precedence: 'MANUAL' } },
+        },
+        materials: [material('recipe')],
+      },
+    ];
+    response.items = [
+      {
+        itemId: 2770,
+        name: 'Copper Ore',
+        market: {
+          ...response.direct.materials[0].market,
+          observedAt: null,
+          freshness: 'UNKNOWN',
+          provenance: 'Auction House TK',
+        },
+        inventory: { quantity: 0, updatedAt: null, freshness: 'UNKNOWN' },
+      },
+    ];
+    api.acquisition.mockReturnValue(of(response));
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    fixture.detectChanges();
+    const detail = fixture.debugElement.query(By.directive(ActivityDetails))
+      .componentInstance as ActivityDetails;
+    detail.acquisitionMode.set('PLAN');
+    fixture.detectChanges();
+    const panel = fixture.nativeElement.querySelector('app-activity-details') as HTMLElement;
+    expect(api.acquisition).toHaveBeenLastCalledWith(
+      'RECIPE_1',
+      1,
+      'LOWEST_ASK',
+      'test-character',
+      '7',
+    );
+    expect(panel.textContent).toContain('Buy 8 Copper Ore');
+    expect(panel.textContent).toContain('Planned acquisition cash required: 1s 30c');
+    expect(panel.textContent).toContain('Estimated cash savings: 0c');
+    expect(panel.textContent).toContain('planning choices bounded');
+    expect(panel.textContent).toContain('Market data is stale');
+    detail.conditionalPreview.set(true);
+    fixture.detectChanges();
+    expect(panel.textContent).toContain('not a confirmed executable plan');
+    expect(panel.textContent).toContain('intermediate recipe knowledge unknown');
+    expect(panel.textContent).toContain('Craft 9 Copper Ore using Smelting');
+    expect(panel.textContent).toContain('1s 35c');
+    expect(panel.textContent).toContain('Remaining surplus');
+    expect(panel.textContent).toContain('1s');
+    expect(panel.textContent).toContain('recipe — Required skill: manual correction applied');
+    expect(panel.textContent).toContain('some observation times or freshness unknown');
+    expect(panel.querySelector('a[href="https://auctionhouse.tk.gg/"]')).not.toBeNull();
+    expect(detail.materialValue()?.value).toBe('50');
+    expect(detail.cashRequired()?.value).toBe('30');
+    expect(detail.ownedOpportunityCost()?.value).toBe('20');
+    expect(detail.economicProfit()?.value).toBe('135');
+  });
+
+  it('surfaces acquisition errors and permits retry', () => {
+    api.acquisition
+      .mockReturnValueOnce(throwError(() => new Error('offline')))
+      .mockReturnValue(of(analysis()));
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    fixture.detectChanges();
+    const detail = fixture.debugElement.query(By.directive(ActivityDetails))
+      .componentInstance as ActivityDetails;
+    detail.acquisitionMode.set('PLAN');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Economics could not be calculated.');
+    detail.retryProfitability();
+    fixture.detectChanges();
+    expect(detail.acquisition()).not.toBeNull();
+    expect(detail.profitabilityError()).toBeNull();
+  });
+
+  it('recalculates acquisition on context changes and ignores old responses', () => {
+    const pending = new Subject<AcquisitionResponse>();
+    const current = analysis();
+    current.direct.batches = 3;
+    current.direct.scenario = 'QUANTITY_WEIGHTED_MEDIAN';
+    api.acquisition.mockReturnValueOnce(pending).mockReturnValue(of(current));
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    fixture.detectChanges();
+    const detail = fixture.debugElement.query(By.directive(ActivityDetails))
+      .componentInstance as ActivityDetails;
+    detail.acquisitionMode.set('PLAN');
+    fixture.detectChanges();
+    expect(detail.profitabilityLoading()).toBe(true);
+    TestBed.inject(ApplicationContext).selectCharacter(null);
+    detail.scenario.set('QUANTITY_WEIGHTED_MEDIAN');
+    detail.setBatches(3);
+    fixture.detectChanges();
+    pending.next(analysis());
+    fixture.detectChanges();
+    expect(api.acquisition).toHaveBeenLastCalledWith(
+      'RECIPE_1',
+      3,
+      'QUANTITY_WEIGHTED_MEDIAN',
+      null,
+      '7',
+    );
+    expect(detail.profitability()?.batches).toBe(3);
+    expect(detail.profitabilityLoading()).toBe(false);
+    detail.conditionalPreview.set(true);
+    TestBed.inject(ApplicationContext).selectCharacter('new-character');
+    fixture.detectChanges();
+    expect(detail.conditionalPreview()).toBe(false);
+    const calls = api.acquisition.mock.calls.length;
+    TestBed.inject(InventoryDrafts).markSaved('new-character');
+    fixture.detectChanges();
+    expect(api.acquisition).toHaveBeenCalledTimes(calls + 1);
+    TestBed.inject(ApplicationContext).selectCharacter(null);
+    fixture.detectChanges();
+    detail.acquisitionMode.set('DIRECT');
+    fixture.detectChanges();
+    expect(detail.acquisition()).toBeNull();
+    expect(api.profitability).toHaveBeenLastCalledWith(
+      'RECIPE_1',
+      3,
+      'QUANTITY_WEIGHTED_MEDIAN',
+      null,
+      '7',
+    );
   });
 
   it('recalculates after character and saved inventory changes without stale responses', () => {

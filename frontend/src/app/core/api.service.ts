@@ -193,6 +193,53 @@ export interface ProfitabilityResponse {
   } | null;
 }
 
+export interface AcquisitionStep {
+  action: 'USE_OWNED' | 'BUY' | 'CRAFT' | 'USE_SURPLUS';
+  itemId: number;
+  name: string | null;
+  quantity: string;
+  recipeId: string | null;
+  recipeName: string | null;
+  batches: string | null;
+  produced: string | null;
+  surplus: string | null;
+  eligibility: 'VERIFIED' | 'CONDITIONAL' | 'INELIGIBLE' | null;
+}
+
+export interface AcquisitionPlanView {
+  plan: {
+    status: 'VERIFIED' | 'CONDITIONAL' | 'UNAVAILABLE';
+    steps: AcquisitionStep[];
+    surplus: Array<{ itemId: number; name: string | null; quantity: string }>;
+    cashRequired: ProfitabilityAmount;
+    ownedOpportunityCost: ProfitabilityAmount;
+    economicMaterialCost: ProfitabilityAmount;
+    limitations: string[];
+  };
+  economicProfit: ProfitabilityAmount;
+  cashSavings: ProfitabilityAmount;
+}
+
+export interface AcquisitionResponse {
+  direct: ProfitabilityResponse;
+  verified: AcquisitionPlanView | null;
+  conditional: AcquisitionPlanView | null;
+  items: Array<{
+    itemId: number;
+    name: string | null;
+    market: ProfitabilityMarket;
+    inventory: { quantity: number | null; updatedAt: string | null; freshness: string };
+  }>;
+  references: Array<{
+    recipeId: string;
+    recipe: ProfessionRecipe;
+    materials: RecipeMaterial[];
+  }>;
+  limitations: string[];
+  warnings: string[];
+  selectionPolicy: string;
+}
+
 export interface ReferenceCorrection {
   id: number;
   profession: string | null;
@@ -598,6 +645,25 @@ export class ApiService {
     if (characterId) params['characterId'] = characterId;
     return this.http.get<ProfitabilityResponse>(
       `/api/v1/profitability/recipes/${encodeURIComponent(recipeId)}`,
+      { params },
+    );
+  }
+
+  acquisition(
+    recipeId: string,
+    batches: number,
+    scenario: PricingScenario,
+    characterId: string | null,
+    inventoryFreshnessInterval: string,
+  ) {
+    const params: Record<string, string> = {
+      batches: String(batches),
+      scenario,
+      inventoryFreshnessInterval,
+    };
+    if (characterId) params['characterId'] = characterId;
+    return this.http.get<AcquisitionResponse>(
+      `/api/v1/profitability/recipes/${encodeURIComponent(recipeId)}/acquisition`,
       { params },
     );
   }

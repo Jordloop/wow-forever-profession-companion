@@ -137,7 +137,7 @@ public class ProfitabilityService {
                 List.copyOf(outputContexts), result);
     }
 
-    private MarketPrice price(long itemId, EconomicPolicy.PricingScenario scenario, Instant now) {
+    MarketPrice price(long itemId, EconomicPolicy.PricingScenario scenario, Instant now) {
         Optional<Map<String, Object>> snapshot = market.publishedSnapshot(itemId);
         if (snapshot.isEmpty()) {
             return new MarketPrice(null, "SNAPSHOT_UNAVAILABLE_OR_UNMAPPED", null, null, null, null,

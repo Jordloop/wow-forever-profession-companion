@@ -26,4 +26,24 @@ describe('Profitability API', () => {
     personal.flush({});
     http.verify();
   });
+
+  it('passes acquisition context without dropping pricing or character inputs', () => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting(), ApiService],
+    });
+    const api = TestBed.inject(ApiService);
+    const http = TestBed.inject(HttpTestingController);
+    api
+      .acquisition('FDB 1', 3, 'QUANTITY_WEIGHTED_MEDIAN', 'character-one', 'disabled')
+      .subscribe();
+    const request = http.expectOne(
+      (req) => req.url === '/api/v1/profitability/recipes/FDB%201/acquisition',
+    );
+    expect(request.request.params.get('batches')).toBe('3');
+    expect(request.request.params.get('scenario')).toBe('QUANTITY_WEIGHTED_MEDIAN');
+    expect(request.request.params.get('characterId')).toBe('character-one');
+    expect(request.request.params.get('inventoryFreshnessInterval')).toBe('disabled');
+    request.flush({});
+    http.verify();
+  });
 });

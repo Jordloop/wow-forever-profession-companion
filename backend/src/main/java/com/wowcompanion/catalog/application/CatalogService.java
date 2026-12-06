@@ -150,6 +150,16 @@ public class CatalogService implements CatalogPublication, EffectiveRecipeRead {
     }
 
     @Override
+    public List<Map<String, Object>> effectiveRecipeSummaries() {
+        return recipes("");
+    }
+
+    @Override
+    public List<Map<String, Object>> effectiveRecipeMaterials(String recipeId) {
+        return recipeMaterials(recipeId);
+    }
+
+    @Override
     @Transactional
     public void publish(CatalogPublication.Batch batch) {
         if (batch.provider() == null || batch.provider().isBlank()

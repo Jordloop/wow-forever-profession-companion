@@ -19,7 +19,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-public class CharacterService implements CharacterInventoryRead {
+public class CharacterService implements CharacterInventoryRead, CharacterProfessionRead {
     public record InventoryTotalsPage(List<Map<String, Object>> items, long totalCount) {}
 
     public record CreateCharacterCommand(String name, List<ProfessionCommand> professions) {}
@@ -155,6 +155,17 @@ public class CharacterService implements CharacterInventoryRead {
                     quantity == null ? null : quantity.intValue(), updatedAt));
         }
         return Map.copyOf(result);
+    }
+
+    @Override
+    public Map<String, Integer> professionSkillsForCharacter(UUID characterId) {
+        requireCharacter(characterId);
+        Map<String, Integer> skills = new LinkedHashMap<>();
+        for (Map<String, Object> row : repository.professions(characterId)) {
+            Number level = (Number) row.get("skillLevel");
+            if (level != null) skills.put((String) row.get("profession"), level.intValue());
+        }
+        return Map.copyOf(skills);
     }
 
     @Transactional
