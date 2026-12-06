@@ -18,7 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-public class MarketService {
+public class MarketService implements MarketSnapshotRead {
     private final MarketRepository repository;
     private final CatalogLookup catalog;
     private final MarketHistoryLoader historyLoader;
@@ -63,6 +63,17 @@ public class MarketService {
 
     public Map<String, Object> currentCoverage() {
         return repository.currentCoverage(defaultMarket).orElse(null);
+    }
+
+    @Override
+    public MarketScope marketScope() {
+        return defaultMarket;
+    }
+
+    @Override
+    public Optional<Map<String, Object>> publishedSnapshot(long canonicalItemId) {
+        return catalog.findInternalId(canonicalItemId)
+                .flatMap(id -> repository.snapshot(id, defaultMarket));
     }
 
     public List<Map<String, Object>> history(long itemId) {

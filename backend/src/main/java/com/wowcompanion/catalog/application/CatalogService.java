@@ -20,7 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-public class CatalogService implements CatalogPublication {
+public class CatalogService implements CatalogPublication, EffectiveRecipeRead {
     private static final int MAX_RESOLUTION_BATCH_SIZE = 500;
     private final CatalogRepository repository;
     private final CatalogLookup catalogLookup;
@@ -139,6 +139,14 @@ public class CatalogService implements CatalogPublication {
             effectiveMaterials.add(result);
         }
         return List.copyOf(effectiveMaterials);
+    }
+
+    @Override
+    public java.util.Optional<EffectiveRecipeRead.Recipe> effectiveRecipe(String recipeId) {
+        return recipes("").stream()
+                .filter(recipe -> recipeId.equals(recipe.get("id")))
+                .findFirst()
+                .map(recipe -> new EffectiveRecipeRead.Recipe(recipe, recipeMaterials(recipeId)));
     }
 
     @Override

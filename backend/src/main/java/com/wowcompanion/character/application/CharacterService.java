@@ -19,7 +19,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-public class CharacterService {
+public class CharacterService implements CharacterInventoryRead {
     public record InventoryTotalsPage(List<Map<String, Object>> items, long totalCount) {}
 
     public record CreateCharacterCommand(String name, List<ProfessionCommand> professions) {}
@@ -120,6 +120,41 @@ public class CharacterService {
         result.put("inventory", inventory);
         result.put("goals", repository.goals(characterId));
         return result;
+    }
+
+    @Override
+    public Map<Long, CharacterInventoryRead.Entry> inventoryForCharacter(UUID characterId) {
+        requireCharacter(characterId);
+        List<Map<String, Object>> rows = repository.inventory(characterId);
+        Set<Long> internalIds = new LinkedHashSet<>();
+        for (Map<String, Object> row : rows) {
+            internalIds.add(((Number) row.get("internalItemId")).longValue());
+        }
+        Map<Long, CatalogLookup.Item> items = catalog.findByInternalIds(internalIds);
+        Map<Long, CharacterInventoryRead.Entry> result = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            CatalogLookup.Item item = items.get(((Number) row.get("internalItemId")).longValue());
+            if (item == null) {
+                throw new IllegalStateException("Inventory item identity is missing.");
+            }
+            Object timestamp = row.get("updatedAt");
+            Instant updatedAt;
+            if (timestamp == null) {
+                updatedAt = null;
+            } else if (timestamp instanceof Instant instant) {
+                updatedAt = instant;
+            } else if (timestamp instanceof java.time.OffsetDateTime offset) {
+                updatedAt = offset.toInstant();
+            } else if (timestamp instanceof java.util.Date date) {
+                updatedAt = date.toInstant();
+            } else {
+                throw new IllegalStateException("Unexpected inventory timestamp type.");
+            }
+            Number quantity = (Number) row.get("quantity");
+            result.put(item.canonicalId(), new CharacterInventoryRead.Entry(
+                    quantity == null ? null : quantity.intValue(), updatedAt));
+        }
+        return Map.copyOf(result);
     }
 
     @Transactional

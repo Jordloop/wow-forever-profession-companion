@@ -63,6 +63,7 @@ class ArchitectureTest {
                         "com.wowcompanion.market.api..",
                         "com.wowcompanion.character.api..",
                         "com.wowcompanion.reference.api..",
+                        "com.wowcompanion.profitability.api..",
                         "com.wowcompanion.synchronization.api..",
                         "com.wowcompanion.security..")
                 .because("REST controllers must be placed in capability api packages");
