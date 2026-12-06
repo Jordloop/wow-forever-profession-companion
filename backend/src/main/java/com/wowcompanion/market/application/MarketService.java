@@ -1,6 +1,8 @@
 package com.wowcompanion.market.application;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -10,6 +12,7 @@ import java.util.Set;
 import java.util.Comparator;
 
 import com.wowcompanion.catalog.application.CatalogLookup;
+import com.wowcompanion.market.persistence.MarketHistoryPoint;
 import com.wowcompanion.market.persistence.MarketRepository;
 import com.wowcompanion.shared.application.InvalidRequestException;
 import com.wowcompanion.shared.application.ResourceNotFoundException;
@@ -74,6 +77,32 @@ public class MarketService implements MarketSnapshotRead {
     public Optional<Map<String, Object>> publishedSnapshot(long canonicalItemId) {
         return catalog.findInternalId(canonicalItemId)
                 .flatMap(id -> repository.snapshot(id, defaultMarket));
+    }
+
+    @Override
+    public List<HistoricalMarketObservation> historyForAnalytics(
+            Set<Long> canonicalItemIds, MarketScope market, Instant from, Instant until) {
+        if (canonicalItemIds.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, CatalogLookup.Item> items = catalog.findByCanonicalIds(canonicalItemIds);
+        Map<Long, Long> canonicalIdsByInternalId = new HashMap<>();
+        items.values().forEach(item ->
+                canonicalIdsByInternalId.put(item.internalId(), item.canonicalId()));
+        if (canonicalIdsByInternalId.isEmpty()) {
+            return List.of();
+        }
+        List<MarketHistoryPoint> points = repository.historyForAnalytics(
+                canonicalIdsByInternalId.keySet(), market, from, until);
+        return points.stream().map(point -> {
+            Long canonicalItemId = canonicalIdsByInternalId.get(point.internalItemId());
+            if (canonicalItemId == null) {
+                throw new IllegalStateException("Historical data returned an unmapped item.");
+            }
+            return new HistoricalMarketObservation(
+                    canonicalItemId, point.observedAt(), point.minimumCopper(),
+                    point.quantityWeightedMedianCopper());
+        }).toList();
     }
 
     public List<Map<String, Object>> history(long itemId) {

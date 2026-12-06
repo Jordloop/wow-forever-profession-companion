@@ -8,6 +8,7 @@ import {
   type AcquisitionPlanView,
   type Character,
   type CraftingOpportunity,
+  type HistoricalProfitabilityPeriod,
   type GatheringOpportunity,
   type OpportunitiesResponse,
   type OpportunityAcquisition,
@@ -155,6 +156,46 @@ function acquisition(conditional: boolean): OpportunityAcquisition {
   };
 }
 
+function historicalPeriod(
+  median: string | null,
+  positivePercent: number | null,
+  sufficientCoverage: boolean,
+  expectedObservationCount: number,
+): HistoricalProfitabilityPeriod {
+  const validObservationCount = sufficientCoverage ? Math.ceil(expectedObservationCount * 0.7) : 0;
+  return {
+    medianProfitPerCraft: amount(
+      median,
+      median == null ? ['HISTORICAL_OBSERVATIONS_UNAVAILABLE'] : [],
+    ),
+    percentile25ProfitPerCraft: amount(median),
+    percentile75ProfitPerCraft: amount(median),
+    currentOutputPriceCopper: amount('120'),
+    medianHistoricalOutputPriceCopper: amount('100'),
+    currentPriceVsHistoricalPercent: 20,
+    positiveProfitPeriodPercent: positivePercent,
+    validObservationCount,
+    expectedObservationCount,
+    coveragePercent: sufficientCoverage ? 70 : 0,
+    firstMatchedHour: sufficientCoverage ? '2026-12-01T10:00:00Z' : null,
+    lastMatchedHour: sufficientCoverage ? '2026-12-05T10:00:00Z' : null,
+    sufficientCoverage,
+    limitations: sufficientCoverage ? [] : ['INSUFFICIENT_HISTORICAL_COVERAGE'],
+  };
+}
+
+function historicalEstimate(
+  median: string | null,
+  positivePercent: number | null,
+  sufficientCoverage: boolean,
+) {
+  return {
+    quantileMethod: 'UTC_HOUR_NEAREST_RANK',
+    sevenDay: historicalPeriod(median, positivePercent, sufficientCoverage, 168),
+    thirtyDay: historicalPeriod(median, positivePercent, sufficientCoverage, 720),
+  };
+}
+
 function craft(
   rank: number,
   id: string,
@@ -165,6 +206,11 @@ function craft(
   options: {
     acquisition?: OpportunityAcquisition | null;
     freshness?: ProfitabilityMarket['freshness'];
+    history?: {
+      medianProfit: string | null;
+      positivePercent: number | null;
+      sufficientCoverage: boolean;
+    };
   } = {},
 ): CraftingOpportunity {
   return {
@@ -186,6 +232,11 @@ function craft(
     acquisitionEvaluationStatus: evaluation,
     direct: estimate(id, profession, name, profit, options.freshness),
     acquisition: options.acquisition ?? null,
+    historicalProfitability: historicalEstimate(
+      options.history?.medianProfit ?? null,
+      options.history?.positivePercent ?? null,
+      options.history?.sufficientCoverage ?? false,
+    ),
   };
 }
 
@@ -235,10 +286,12 @@ function response(
   let crafting = [
     craft(1, 'TAILOR-1', 'Tailoring', 'Tailoring Shirt', '100', 'EVALUATED', {
       acquisition: acquisition(true),
+      history: { medianProfit: '200', positivePercent: 70, sufficientCoverage: true },
     }),
     craft(2, 'MINING-1', 'Mining', 'Smelt Bronze', '50', 'EVALUATED', {
       acquisition: acquisition(false),
       freshness: 'STALE',
+      history: { medianProfit: '300', positivePercent: 90, sufficientCoverage: true },
     }),
     craft(3, 'TAILOR-2', 'Tailoring', 'Unpriced Robe', null, 'NOT_EVALUATED_LIMIT'),
   ];
@@ -413,6 +466,42 @@ describe('OpportunitiesPage', () => {
     expect(api.opportunities).toHaveBeenLastCalledWith('Tailoring', null, 'LOWEST_ASK', 7, false);
     expect(fixture.nativeElement.textContent).toContain('Tailoring Shirt');
     expect(fixture.nativeElement.textContent).not.toContain('Smelt Bronze');
+  });
+
+  it('sorts historical metrics and labels low-coverage estimates as unreliable', async () => {
+    let sort = fixture.nativeElement.querySelector(
+      'select[aria-label="Crafting sort"]',
+    ) as HTMLSelectElement;
+    sort.value = 'HISTORICAL_PROFIT';
+    sort.dispatchEvent(new Event('change'));
+    await settle();
+    let rows = Array.from(
+      fixture.nativeElement.querySelectorAll('table[aria-label="Crafting opportunities"] tbody tr'),
+    ) as HTMLTableRowElement[];
+    expect(rows[0]?.textContent).toContain('Smelt Bronze');
+    expect(rows[1]?.textContent).toContain('Tailoring Shirt');
+    expect(rows[2]?.textContent).toContain('Unpriced Robe');
+    expect(rows[2]?.textContent).toContain('Limited');
+
+    sort = fixture.nativeElement.querySelector(
+      'select[aria-label="Crafting sort"]',
+    ) as HTMLSelectElement;
+    sort.value = 'HISTORICAL_CONSISTENCY';
+    sort.dispatchEvent(new Event('change'));
+    await settle();
+    rows = Array.from(
+      fixture.nativeElement.querySelectorAll('table[aria-label="Crafting opportunities"] tbody tr'),
+    ) as HTMLTableRowElement[];
+    expect(rows[0]?.textContent).toContain('Smelt Bronze');
+    expect(rows[1]?.textContent).toContain('Tailoring Shirt');
+
+    const unpriced = rows.find((row) => row.textContent?.includes('Unpriced Robe'));
+    (unpriced?.querySelector('button.row-select') as HTMLButtonElement).click();
+    await settle();
+    expect(fixture.nativeElement.textContent).toContain('Historical estimated profitability');
+    expect(fixture.nativeElement.textContent).toContain('Direct-material margins');
+    expect(fixture.nativeElement.textContent).toContain('Below 50%; not a dependable baseline');
+    expect(fixture.nativeElement.textContent).toContain('No aligned observations');
   });
 
   it('requests owned-material filtering and refreshes when the character changes', async () => {

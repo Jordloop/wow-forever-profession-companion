@@ -56,7 +56,8 @@ public class OpportunityService {
             String ownedMaterialStatus,
             String acquisitionEvaluationStatus,
             ProfitabilityService.Response direct,
-            AcquisitionDetails acquisition) {}
+            AcquisitionDetails acquisition,
+            HistoricalProfitabilityService.Estimate historicalProfitability) {}
 
     public record GatheringOpportunity(
             int rank,
@@ -94,6 +95,7 @@ public class OpportunityService {
         private final String profession;
         private final String name;
         private final Long outputItemId;
+        private final List<Map<String, Object>> materialReferences;
         private final ProfitabilityService.Response direct;
         private final String eligibility;
         private final List<String> eligibilityReasons;
@@ -102,12 +104,14 @@ public class OpportunityService {
         private String acquisitionEvaluationStatus = "NOT_EVALUATED_LIMIT";
         private String ownedMaterialStatus;
         private boolean canUseOwnedMaterials;
+        private HistoricalProfitabilityService.Estimate historicalProfitability;
 
         private CraftCandidate(
                 String recipeId,
                 String profession,
                 String name,
                 Long outputItemId,
+                List<Map<String, Object>> materialReferences,
                 ProfitabilityService.Response direct,
                 String eligibility,
                 List<String> eligibilityReasons) {
@@ -115,6 +119,7 @@ public class OpportunityService {
             this.profession = profession;
             this.name = name;
             this.outputItemId = outputItemId;
+            this.materialReferences = List.copyOf(materialReferences);
             this.direct = direct;
             this.eligibility = eligibility;
             this.eligibilityReasons = eligibilityReasons;
@@ -133,18 +138,21 @@ public class OpportunityService {
     private final CharacterProfessionRead professions;
     private final ProfitabilityService profitability;
     private final AcquisitionService acquisition;
+    private final HistoricalProfitabilityService historicalProfitability;
 
     public OpportunityService(
             EffectiveRecipeRead recipes,
             ReferenceEffectiveRead references,
             CharacterProfessionRead professions,
             ProfitabilityService profitability,
-            AcquisitionService acquisition) {
+            AcquisitionService acquisition,
+            HistoricalProfitabilityService historicalProfitability) {
         this.recipes = recipes;
         this.references = references;
         this.professions = professions;
         this.profitability = profitability;
         this.acquisition = acquisition;
+        this.historicalProfitability = historicalProfitability;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -226,6 +234,7 @@ public class OpportunityService {
                     selectedProfessionName,
                     text(summary.get("name")),
                     positiveLong(summary.get("outputItemId")),
+                    recipe.materials(),
                     direct,
                     eligibility.status(),
                     eligibility.reasons()));
@@ -276,9 +285,22 @@ public class OpportunityService {
                         || selectedProfession.equals(candidate.profession))
                 .filter(candidate -> !ownedMaterialsOnly || candidate.canUseOwnedMaterials)
                 .toList();
+        List<CraftCandidate> returnedCraft = filteredCraft.stream().limit(resultLimit).toList();
+        List<HistoricalProfitabilityService.RecipeInput> historicalInputs = returnedCraft.stream()
+                .map(OpportunityService::historicalInput)
+                .toList();
+        Map<String, HistoricalProfitabilityService.Estimate> historicalEstimates =
+                historicalProfitability.calculate(
+                        historicalInputs, scenario, context.marketScope(), context.calculatedAt());
+        returnedCraft.forEach(candidate -> {
+            candidate.historicalProfitability = historicalEstimates.get(candidate.recipeId);
+            if (candidate.historicalProfitability == null) {
+                throw new IllegalStateException("Historical profitability was not returned for a recipe.");
+            }
+        });
         List<CraftingOpportunity> crafting = new ArrayList<>();
-        for (int index = 0; index < Math.min(resultLimit, filteredCraft.size()); index++) {
-            CraftCandidate candidate = filteredCraft.get(index);
+        for (int index = 0; index < returnedCraft.size(); index++) {
+            CraftCandidate candidate = returnedCraft.get(index);
             ProcessingCalculator.Amount profit = candidate.direct.calculation() == null
                     ? null : candidate.direct.calculation().economicProfit();
             ProcessingCalculator.Amount cash = candidate.direct.calculation() == null
@@ -302,7 +324,8 @@ public class OpportunityService {
                     candidate.ownedMaterialStatus,
                     candidate.acquisitionEvaluationStatus,
                     candidate.direct,
-                    candidate.acquisition));
+                    candidate.acquisition,
+                    candidate.historicalProfitability));
         }
 
         List<Map<String, Object>> filteredGatheringRows = gatheringRows.stream()
@@ -375,6 +398,30 @@ public class OpportunityService {
                 List.copyOf(gathering),
                 List.copyOf(limitations),
                 List.copyOf(warnings));
+    }
+
+    private static HistoricalProfitabilityService.RecipeInput historicalInput(
+            CraftCandidate candidate) {
+        Map<String, Object> recipe = candidate.direct.recipe();
+        Integer outputQuantity = recipe == null ? null : positiveInteger(recipe.get("outputQuantity"));
+        List<HistoricalProfitabilityService.MaterialInput> materials =
+                candidate.materialReferences.stream()
+                        .map(material -> new HistoricalProfitabilityService.MaterialInput(
+                                positiveLong(material.get("itemId")),
+                                positiveInteger(material.get("quantity"))))
+                        .toList();
+        Long currentOutputPrice = candidate.outputItemId == null ? null
+                : candidate.direct.outputs().stream()
+                        .filter(output -> output.itemId() == candidate.outputItemId)
+                        .map(output -> output.market().unitCopper())
+                        .filter(price -> price != null)
+                        .findFirst().orElse(null);
+        return new HistoricalProfitabilityService.RecipeInput(
+                candidate.recipeId,
+                candidate.outputItemId,
+                outputQuantity,
+                materials,
+                currentOutputPrice);
     }
 
     private boolean usesReferencedOwnedMaterial(AcquisitionService.Response acquisitionResult) {
@@ -520,6 +567,12 @@ public class OpportunityService {
         if (!(value instanceof Number number)) return null;
         long result = number.longValue();
         return result >= 0 && result <= Integer.MAX_VALUE ? (int) result : null;
+    }
+
+    private static Integer positiveInteger(Object value) {
+        if (!(value instanceof Number number)) return null;
+        long result = number.longValue();
+        return result > 0 && result <= Integer.MAX_VALUE ? (int) result : null;
     }
 
     private static String text(Object value) {

@@ -25,6 +25,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -56,7 +57,7 @@ class TkHistoryLoaderTest {
 
     @Test
     void currentMarketEnablementDoesNotEnableHistoryRequests() {
-        new TkHistoryLoader(true, false, false, 0, catalog, currentMarket, client, normalizer,
+        new TkHistoryLoader(true, false, false, 0, "", catalog, currentMarket, client, normalizer,
                 cache, publisher, clock).ensureHistory(101, MARKET);
         verify(cache).recordAccess(MARKET.key(), 101, NOW);
         verifyNoInteractions(catalog, currentMarket, client, normalizer, publisher);
@@ -100,9 +101,11 @@ class TkHistoryLoaderTest {
         when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
         when(client.history(10)).thenThrow(new SyncProviderException(
                 FailureClassification.TRANSIENT, "TK_TRANSPORT_FAILED", null));
-        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 101, catalog, currentMarket,
-                client, normalizer, cache, publisher, clock);
-        loader.ensureHistory(102, MARKET);
+        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 101, "", catalog,
+                currentMarket, client, normalizer, cache, publisher, clock);
+        var unauthorized = assertThrows(
+                InvalidRequestException.class, () -> loader.ensureHistory(102, MARKET));
+        assertEquals("TK_HISTORY_ITEM_NOT_AUTHORIZED", unauthorized.code());
         assertThrows(ExternalServiceException.class, () -> loader.ensureHistory(101, MARKET));
         var spent = assertThrows(InvalidRequestException.class, () -> loader.ensureHistory(101, MARKET));
         assertEquals("TK_HISTORY_AUTHORIZATION_SPENT", spent.code());
@@ -118,8 +121,8 @@ class TkHistoryLoaderTest {
         var response = new TkApiClient.Response(new ObjectMapper().readTree("{}"), NOW);
         when(client.history(10)).thenReturn(response);
         when(normalizer.normalize(any(), eq(10L), eq(101L), eq(NOW))).thenReturn(List.of());
-        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 101, catalog, currentMarket,
-                client, normalizer, cache, publisher, clock);
+        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 101, "", catalog,
+                currentMarket, client, normalizer, cache, publisher, clock);
         loader.ensureHistory(101, MARKET);
         loader.ensureHistory(101, MARKET);
         verify(client).history(10);
@@ -129,8 +132,8 @@ class TkHistoryLoaderTest {
     @Test
     void concurrentRequestsForOneItemShareOneFetchIncludingEmptyResults() throws Exception {
         when(currentMarket.currentTkIdentityAvailable(101, MARKET)).thenReturn(true);
-        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 101, catalog, currentMarket,
-                client, normalizer, cache, publisher, clock);
+        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 101, "", catalog,
+                currentMarket, client, normalizer, cache, publisher, clock);
         when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -169,9 +172,82 @@ class TkHistoryLoaderTest {
         }
     }
 
+    @Test
+    void pilotAllowlistPermitsOneAttemptPerItemAndRejectsOtherItems() throws Exception {
+        when(currentMarket.currentTkIdentityAvailable(anyLong(), eq(MARKET))).thenReturn(true);
+        when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
+        when(catalog.findProviderItemId("TK", 102)).thenReturn(Optional.of("20"));
+        var response = new TkApiClient.Response(new ObjectMapper().readTree("{}"), NOW);
+        when(client.history(10)).thenReturn(response);
+        when(client.history(20)).thenReturn(response);
+        when(normalizer.normalize(any(), anyLong(), anyLong(), eq(NOW))).thenReturn(List.of());
+        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 0, "101,102",
+                catalog, currentMarket, client, normalizer, cache, publisher, clock);
+
+        loader.ensureHistory(101, MARKET);
+        loader.ensureHistory(102, MARKET);
+        assertEquals("TK_HISTORY_AUTHORIZATION_SPENT",
+                assertThrows(InvalidRequestException.class, () -> loader.ensureHistory(101, MARKET))
+                        .code());
+        assertEquals("TK_HISTORY_ITEM_NOT_AUTHORIZED",
+                assertThrows(InvalidRequestException.class, () -> loader.ensureHistory(103, MARKET))
+                        .code());
+        verify(client).history(10);
+        verify(client).history(20);
+    }
+
+    @Test
+    void pilotHistoryRequestsForDifferentItemsAreSerialized() throws Exception {
+        when(currentMarket.currentTkIdentityAvailable(anyLong(), eq(MARKET))).thenReturn(true);
+        when(catalog.findProviderItemId("TK", 101)).thenReturn(Optional.of("10"));
+        when(catalog.findProviderItemId("TK", 102)).thenReturn(Optional.of("20"));
+        var response = new TkApiClient.Response(new ObjectMapper().readTree("{}"), NOW);
+        var firstEntered = new CountDownLatch(1);
+        var secondEntered = new CountDownLatch(1);
+        var releaseFirst = new CountDownLatch(1);
+        var active = new java.util.concurrent.atomic.AtomicInteger();
+        var maximumActive = new java.util.concurrent.atomic.AtomicInteger();
+        when(client.history(anyLong())).thenAnswer(invocation -> {
+            int current = active.incrementAndGet();
+            maximumActive.accumulateAndGet(current, Math::max);
+            try {
+                if (invocation.<Long>getArgument(0) == 10L) {
+                    firstEntered.countDown();
+                    if (!releaseFirst.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Test did not release first history request.");
+                    }
+                } else {
+                    secondEntered.countDown();
+                }
+                return response;
+            } finally {
+                active.decrementAndGet();
+            }
+        });
+        when(normalizer.normalize(any(), anyLong(), anyLong(), eq(NOW))).thenReturn(List.of());
+        TkHistoryLoader loader = new TkHistoryLoader(true, true, true, 0, "101,102",
+                catalog, currentMarket, client, normalizer, cache, publisher, clock);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> loader.ensureHistory(101, MARKET));
+            if (!firstEntered.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("First history request did not start.");
+            }
+            var second = executor.submit(() -> loader.ensureHistory(102, MARKET));
+            assertFalse(secondEntered.await(100, TimeUnit.MILLISECONDS));
+            releaseFirst.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+            assertEquals(1, maximumActive.get());
+        } finally {
+            releaseFirst.countDown();
+            executor.shutdownNow();
+        }
+    }
+
     private TkHistoryLoader loader(boolean enabled) {
         when(currentMarket.currentTkIdentityAvailable(anyLong(), eq(MARKET))).thenReturn(true);
-        return new TkHistoryLoader(enabled, enabled, false, 0, catalog, currentMarket, client, normalizer,
-                cache, publisher, clock);
+        return new TkHistoryLoader(enabled, enabled, false, 0, "", catalog, currentMarket,
+                client, normalizer, cache, publisher, clock);
     }
 }

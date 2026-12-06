@@ -6,6 +6,10 @@ import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import com.wowcompanion.catalog.application.CatalogLookup;
 import com.wowcompanion.market.application.MarketHistoryLoader;
@@ -23,11 +27,17 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class TkHistoryLoader implements MarketHistoryLoader {
+    private static final int MAX_ALLOWED_ITEM_IDS = 5;
+
     private final boolean enabled;
     private final boolean singleRequest;
     private final long allowedItemId;
+    private final Set<Long> allowedItemIds;
     private final java.util.concurrent.atomic.AtomicBoolean requestAttempted =
             new java.util.concurrent.atomic.AtomicBoolean();
+    private final AtomicBoolean requestFailed = new AtomicBoolean();
+    private final Set<Long> attemptedItemIds = ConcurrentHashMap.newKeySet();
+    private final ReentrantLock sequentialRequestLock = new ReentrantLock();
     private volatile boolean requestPublished;
     private final CatalogLookup catalog;
     private final MarketCurrentPublicationPort currentMarket;
@@ -44,11 +54,17 @@ public class TkHistoryLoader implements MarketHistoryLoader {
             @Value("${app.providers.tk.history-enabled:false}") boolean historyEnabled,
             @Value("${app.providers.tk.history-single-request:false}") boolean singleRequest,
             @Value("${app.providers.tk.history-allowed-item-id:0}") long allowedItemId,
+            @Value("${app.providers.tk.history-allowed-item-ids:}") String allowedItemIds,
             CatalogLookup catalog, MarketCurrentPublicationPort currentMarket,
             TkApiClient client, TkHistoryNormalizer normalizer,
             TkHistoryCache cache, TkHistoryPublisher publisher, Clock clock) {
         if (allowedItemId < 0) {
             throw new IllegalArgumentException("The allowed TK history item ID cannot be negative.");
+        }
+        this.allowedItemIds = parseAllowedItemIds(allowedItemIds);
+        if (allowedItemId > 0 && !this.allowedItemIds.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Configure either a single TK history item or an item list.");
         }
         this.enabled = enabled && historyEnabled;
         this.singleRequest = singleRequest;
@@ -65,8 +81,13 @@ public class TkHistoryLoader implements MarketHistoryLoader {
     @Override
     public void ensureHistory(long canonicalItemId, MarketScope market) {
         cache.recordAccess(market.key(), canonicalItemId, clock.instant());
-        if (!enabled || allowedItemId > 0 && canonicalItemId != allowedItemId) {
+        if (!enabled) {
             return;
+        }
+        if (allowedItemId > 0 && canonicalItemId != allowedItemId
+                || !allowedItemIds.isEmpty() && !allowedItemIds.contains(canonicalItemId)) {
+            throw new InvalidRequestException("TK_HISTORY_ITEM_NOT_AUTHORIZED",
+                    "History requests are not authorized for this item.");
         }
         if (!"US|Normal|Alliance".equals(market.key())) {
             throw new InvalidRequestException("TK_MARKET_SCOPE_UNSUPPORTED",
@@ -108,11 +129,19 @@ public class TkHistoryLoader implements MarketHistoryLoader {
                 throw exception;
             }
         }
+        boolean pilotMode = singleRequest && !allowedItemIds.isEmpty();
+        if (pilotMode) {
+            sequentialRequestLock.lock();
+        }
         try {
             now = clock.instant();
             if (!cache.fresh(market.key(), canonicalItemId, providerItemId,
                     now.minus(Duration.ofHours(1)), now)) {
-                if (!singleRequest || requestAttempted.compareAndSet(false, true)) {
+                if (pilotMode && (requestFailed.get() || !attemptedItemIds.add(canonicalItemId))) {
+                    throw new InvalidRequestException("TK_HISTORY_AUTHORIZATION_SPENT",
+                            "The authorized TK history request is unavailable.");
+                }
+                if (!singleRequest || pilotMode || requestAttempted.compareAndSet(false, true)) {
                     try {
                         TkApiClient.Response response = client.history(providerItemId);
                         publisher.publish(market, canonicalItemId, providerItemId, response.retrievedAt(),
@@ -131,10 +160,38 @@ public class TkHistoryLoader implements MarketHistoryLoader {
             }
             pending.complete(null);
         } catch (RuntimeException exception) {
+            if (pilotMode) {
+                requestFailed.set(true);
+            }
             pending.completeExceptionally(exception);
             throw exception;
         } finally {
+            if (pilotMode) {
+                sequentialRequestLock.unlock();
+            }
             inFlight.remove(key, pending);
         }
+    }
+
+    private static Set<Long> parseAllowedItemIds(String value) {
+        if (value == null || value.isBlank()) {
+            return Set.of();
+        }
+        Set<Long> itemIds = new LinkedHashSet<>();
+        for (String token : value.split(",", -1)) {
+            try {
+                long itemId = Long.parseLong(token.trim());
+                if (itemId <= 0 || !itemIds.add(itemId)) {
+                    throw new IllegalArgumentException(
+                            "TK history item IDs must be unique and positive.");
+                }
+            } catch (NumberFormatException exception) {
+                throw new IllegalArgumentException("The TK history item allowlist is invalid.", exception);
+            }
+        }
+        if (itemIds.size() > MAX_ALLOWED_ITEM_IDS) {
+            throw new IllegalArgumentException("The TK history item allowlist exceeds the pilot limit.");
+        }
+        return Set.copyOf(itemIds);
     }
 }

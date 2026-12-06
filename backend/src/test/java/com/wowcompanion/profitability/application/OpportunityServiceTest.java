@@ -40,14 +40,17 @@ class OpportunityServiceTest {
             recipes, inventory, market, Clock.fixed(NOW, ZoneOffset.UTC));
     private final AcquisitionService acquisition = new AcquisitionService(
             profitability, recipes, inventory, professions);
+    private final HistoricalProfitabilityService historicalProfitability =
+            new HistoricalProfitabilityService(market);
     private final OpportunityService service = new OpportunityService(
-            recipes, references, professions, profitability, acquisition);
+            recipes, references, professions, profitability, acquisition, historicalProfitability);
 
     @BeforeEach
     void setUp() {
         when(market.marketScope()).thenReturn(new MarketScope("US", "Normal", "Alliance"));
         when(market.currentCoverage()).thenReturn(Map.of(
                 "mappingComplete", false, "unresolvedItems", 4));
+        when(market.historyForAnalytics(anySet(), any(), any(), any())).thenReturn(List.of());
         when(recipes.effectiveRecipeSummaries()).thenReturn(List.of(
                 recipe(CRAFTING, "Tailoring", CLOAK, "Cloak", 20),
                 recipe(INTERMEDIATE, "Tailoring", CLOTH, "Cloth", 1),

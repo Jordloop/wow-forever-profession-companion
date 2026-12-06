@@ -3,9 +3,12 @@ package com.wowcompanion.market.persistence;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import com.wowcompanion.market.application.MarketScope;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -109,6 +112,40 @@ public class JdbcMarketRepository implements MarketRepository {
             """, internalItemId, market.region(), market.ruleset(), market.faction(), market.key());
         rows.forEach(row -> normalizeTimestamps(row, "observedAt", "retrievedAt"));
         return rows;
+    }
+
+    @Override
+    public List<MarketHistoryPoint> historyForAnalytics(
+            Set<Long> internalItemIds, MarketScope market, Instant from, Instant until) {
+        if (internalItemIds.isEmpty()) {
+            return List.of();
+        }
+        if (!from.isBefore(until) || internalItemIds.stream().anyMatch(id -> id <= 0)) {
+            throw new IllegalArgumentException("Invalid historical analytics query bounds.");
+        }
+        List<Long> itemIds = internalItemIds.stream().sorted().toList();
+        String placeholders = String.join(", ", Collections.nCopies(itemIds.size(), "?"));
+        String sql = """
+            SELECT item_id, observed_at, minimum_copper, quantity_weighted_median_copper
+            FROM market_history
+            WHERE item_id IN (%s)
+              AND region = ? AND ruleset = ? AND faction = ?
+              AND source_provider = 'TK'
+              AND observed_at >= ? AND observed_at < ?
+            ORDER BY item_id, observed_at
+            """.formatted(placeholders);
+        List<Object> arguments = new ArrayList<>(itemIds);
+        arguments.add(market.region());
+        arguments.add(market.ruleset());
+        arguments.add(market.faction());
+        arguments.add(Timestamp.from(from));
+        arguments.add(Timestamp.from(until));
+        return jdbc.query(sql, (result, row) -> new MarketHistoryPoint(
+                result.getLong("item_id"),
+                result.getTimestamp("observed_at").toInstant(),
+                result.getObject("minimum_copper", Long.class),
+                result.getObject("quantity_weighted_median_copper", Long.class)),
+                arguments.toArray());
     }
 
     @Override

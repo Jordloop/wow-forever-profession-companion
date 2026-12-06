@@ -254,6 +254,29 @@ export interface OpportunityAcquisition {
   selectionPolicy: string;
 }
 
+export interface HistoricalProfitabilityPeriod {
+  medianProfitPerCraft: ProfitabilityAmount;
+  percentile25ProfitPerCraft: ProfitabilityAmount;
+  percentile75ProfitPerCraft: ProfitabilityAmount;
+  currentOutputPriceCopper: ProfitabilityAmount;
+  medianHistoricalOutputPriceCopper: ProfitabilityAmount;
+  currentPriceVsHistoricalPercent: number | null;
+  positiveProfitPeriodPercent: number | null;
+  validObservationCount: number;
+  expectedObservationCount: number;
+  coveragePercent: number;
+  firstMatchedHour: string | null;
+  lastMatchedHour: string | null;
+  sufficientCoverage: boolean;
+  limitations: string[];
+}
+
+export interface HistoricalProfitabilityEstimate {
+  quantileMethod: string;
+  sevenDay: HistoricalProfitabilityPeriod;
+  thirtyDay: HistoricalProfitabilityPeriod;
+}
+
 export interface CraftingOpportunity {
   rank: number;
   recipeId: string;
@@ -272,6 +295,7 @@ export interface CraftingOpportunity {
   acquisitionEvaluationStatus: string;
   direct: ProfitabilityResponse;
   acquisition: OpportunityAcquisition | null;
+  historicalProfitability: HistoricalProfitabilityEstimate;
 }
 
 export interface GatheringOpportunity {

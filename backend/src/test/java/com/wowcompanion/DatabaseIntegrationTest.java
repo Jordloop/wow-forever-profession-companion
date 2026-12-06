@@ -17,6 +17,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.wowcompanion.market.application.MarketCurrentPublicationPort;
+import com.wowcompanion.market.application.MarketSnapshotRead;
 import com.wowcompanion.market.application.MarketScope;
 import com.wowcompanion.catalog.application.CatalogPublication;
 import com.wowcompanion.catalog.application.CatalogIdentityMapping;
@@ -111,6 +112,9 @@ class DatabaseIntegrationTest {
 
     @Autowired
     private MarketCurrentPublicationPort marketPublication;
+
+    @Autowired
+    private MarketSnapshotRead marketSnapshotRead;
 
     @Autowired
     private SyncPublicationCoordinator syncPublication;
@@ -357,6 +361,62 @@ class DatabaseIntegrationTest {
             jdbcTemplate.update("DELETE FROM market_history WHERE item_id = ?", internal);
             jdbcTemplate.update("DELETE FROM catalog_item WHERE id = ?", internal);
         }
+    }
+
+    @Test
+    void analyticsHistoryReadUsesThirtyDayWindowAndPreservesCanonicalIdentity() {
+        long canonical = 991234590L;
+        long internal = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status, source_provider)
+                VALUES (?, 'Analytics Test Ore', 'UNVERIFIED', 'FOREVERDB') RETURNING id
+                """, Long.class, canonical);
+        MarketScope market = new MarketScope("US", "Normal", "Alliance");
+        Instant until = Instant.now().truncatedTo(ChronoUnit.HOURS);
+        Instant from = until.minus(30, ChronoUnit.DAYS);
+        Instant inWindowOld = until.minus(29, ChronoUnit.DAYS);
+        Instant inWindowRecent = until.minus(6, ChronoUnit.DAYS);
+        try {
+            insertAnalyticsHistory(internal, market, inWindowOld, "TK", 10L, 12L);
+            insertAnalyticsHistory(internal, market, inWindowRecent, "TK", 20L, 22L);
+            insertAnalyticsHistory(internal, market, until.minus(31, ChronoUnit.DAYS),
+                    "TK", 30L, 32L);
+            insertAnalyticsHistory(internal, market, until.minus(10, ChronoUnit.DAYS),
+                    "OTHER", 40L, 42L);
+            jdbcTemplate.update("""
+                    INSERT INTO market_history
+                      (item_id, region, ruleset, faction, observed_at,
+                       minimum_copper, quantity_weighted_median_copper, provenance, source_provider)
+                    VALUES (?, 'US', 'Normal', 'Horde', ?, 50, 52, 'test', 'TK')
+                    """, internal, java.sql.Timestamp.from(until.minus(5, ChronoUnit.DAYS)));
+
+            var history = marketSnapshotRead.historyForAnalytics(
+                    Set.of(canonical), market, from, until);
+
+            assertEquals(2, history.size());
+            assertEquals(List.of(canonical, canonical),
+                    history.stream().map(point -> point.canonicalItemId()).toList());
+            assertEquals(List.of(inWindowOld, inWindowRecent),
+                    history.stream().map(point -> point.observedAt()).toList());
+            assertEquals(List.of(10L, 20L),
+                    history.stream().map(point -> point.minimumCopper()).toList());
+            assertEquals(List.of(12L, 22L),
+                    history.stream().map(point -> point.quantityWeightedMedianCopper()).toList());
+        } finally {
+            jdbcTemplate.update("DELETE FROM market_history WHERE item_id = ?", internal);
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE id = ?", internal);
+        }
+    }
+
+    private void insertAnalyticsHistory(
+            long itemId, MarketScope market, Instant observedAt, String provider,
+            long minimumCopper, long weightedMedianCopper) {
+        jdbcTemplate.update("""
+                INSERT INTO market_history
+                  (item_id, region, ruleset, faction, observed_at,
+                   minimum_copper, quantity_weighted_median_copper, provenance, source_provider)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'test', ?)
+                """, itemId, market.region(), market.ruleset(), market.faction(),
+                java.sql.Timestamp.from(observedAt), minimumCopper, weightedMedianCopper, provider);
     }
 
     @Test
