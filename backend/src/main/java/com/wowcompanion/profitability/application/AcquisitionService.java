@@ -36,6 +36,9 @@ public class AcquisitionService {
                            PlanView conditional, List<ItemContext> items,
                            List<RecipeReference> references,
                            List<String> limitations, List<String> warnings, String selectionPolicy) {}
+    record OpportunityContext(ProfitabilityService.EvaluationContext economics,
+                             Map<String, Integer> skills,
+                             Map<String, List<Map<String, Object>>> recipeMaterials) {}
 
     private final ProfitabilityService profitability;
     private final EffectiveRecipeRead recipes;
@@ -55,21 +58,30 @@ public class AcquisitionService {
                               String inventoryInterval) {
         ProfitabilityService.Response direct = profitability.calculate(
                 recipeId, batches, scenario, characterId, inventoryInterval);
-        if (direct.calculation() == null) {
-            return new Response(direct, null, null, List.of(), List.of(), direct.reasons(), direct.warnings(),
-                    "LOWEST_ECONOMIC_COST_THEN_CASH");
-        }
-        Map<Long, CharacterInventoryRead.Entry> holdings = characterId == null
-                ? Map.of() : inventory.inventoryForCharacter(characterId);
-        Map<String, Integer> skills = characterId == null
-                ? Map.of() : professions.professionSkillsForCharacter(characterId);
+        if (direct.calculation() == null) return unavailable(direct);
+        List<Map<String, Object>> summaries = recipes.effectiveRecipeSummaries().stream()
+                .sorted(Comparator.comparing(summary -> text(summary.get("id")),
+                        Comparator.nullsLast(String::compareTo))).toList();
+        return calculateForOpportunity(direct, summaries, inventoryInterval, null);
+    }
+
+    Response calculateForOpportunity(ProfitabilityService.Response direct,
+                                     List<Map<String, Object>> summaries,
+                                     String inventoryInterval,
+                                     OpportunityContext opportunityContext) {
+        if (direct.calculation() == null) return unavailable(direct);
+        Map<Long, CharacterInventoryRead.Entry> holdings = opportunityContext == null
+                ? direct.characterId() == null ? Map.of()
+                        : inventory.inventoryForCharacter(direct.characterId())
+                : opportunityContext.economics().holdings();
+        Map<String, Integer> skills = opportunityContext == null
+                ? direct.characterId() == null ? Map.of()
+                        : professions.professionSkillsForCharacter(direct.characterId())
+                : opportunityContext.skills();
         Instant now = direct.calculatedAt();
         Map<Long, String> names = new HashMap<>();
         for (var material : direct.materials()) names.put(material.itemId(), material.name());
         for (var output : direct.outputs()) names.put(output.itemId(), output.name());
-        List<Map<String, Object>> summaries = recipes.effectiveRecipeSummaries().stream()
-                .sorted(Comparator.comparing(summary -> text(summary.get("id")),
-                        Comparator.nullsLast(String::compareTo))).toList();
         for (Map<String, Object> summary : summaries) {
             Long id = positiveLong(summary.get("outputItemId"));
             if (id != null && summary.get("outputItemName") != null) {
@@ -87,7 +99,10 @@ public class AcquisitionService {
             }
             ItemContext context = contexts.computeIfAbsent(id, itemId -> {
                 CharacterInventoryRead.Entry holding = holdings.get(itemId);
-                var price = profitability.price(itemId, direct.scenario(), now);
+                var price = opportunityContext == null
+                        ? profitability.price(itemId, direct.scenario(), now)
+                        : profitability.marketPrice(
+                                itemId, direct.scenario(), now, opportunityContext.economics());
                 var itemInventory = new ProfitabilityService.Inventory(
                         holding == null ? null : holding.quantity(),
                         holding == null ? null : holding.updatedAt(),
@@ -103,7 +118,7 @@ public class AcquisitionService {
             for (Map<String, Object> summary : summaries) {
                 if (!Long.valueOf(itemId).equals(positiveLong(summary.get("outputItemId")))) continue;
                 String profession = text(summary.get("profession"));
-                if (profession == null || !Set.of("Mining", "Herbalism").contains(profession)) continue;
+                if (profession == null || profession.isBlank()) continue;
                 if (++candidates > MAX_RECIPES_PER_ITEM) {
                     limitations.add("PLANNING_BRANCH_LIMIT");
                     break;
@@ -115,7 +130,10 @@ public class AcquisitionService {
                     continue;
                 }
                 List<AcquisitionPlanner.Ingredient> ingredients = new ArrayList<>();
-                List<Map<String, Object>> materials = recipes.effectiveRecipeMaterials(idValue);
+                List<Map<String, Object>> materials = opportunityContext == null
+                        ? recipes.effectiveRecipeMaterials(idValue)
+                        : opportunityContext.recipeMaterials().computeIfAbsent(
+                                idValue, recipes::effectiveRecipeMaterials);
                 boolean complete = !materials.isEmpty();
                 for (Map<String, Object> material : materials) {
                     Long materialId = positiveLong(material.get("itemId"));
@@ -186,6 +204,11 @@ public class AcquisitionService {
                 view(result.conditional(), direct.calculation()), List.copyOf(contexts.values()),
                 List.copyOf(references.values()),
                 List.copyOf(limitations), List.copyOf(warnings), "LOWEST_ECONOMIC_COST_THEN_CASH");
+    }
+
+    private static Response unavailable(ProfitabilityService.Response direct) {
+        return new Response(direct, null, null, List.of(), List.of(), direct.reasons(),
+                direct.warnings(), "LOWEST_ECONOMIC_COST_THEN_CASH");
     }
 
     private static PlanView view(AcquisitionPlanner.Plan plan, ProcessingCalculator.Result direct) {

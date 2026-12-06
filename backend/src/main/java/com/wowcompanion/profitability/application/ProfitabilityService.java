@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import com.wowcompanion.catalog.application.EffectiveRecipeRead;
 import com.wowcompanion.character.application.CharacterInventoryRead;
+import com.wowcompanion.character.application.CharacterInventoryRead.Entry;
 import com.wowcompanion.market.application.MarketScope;
 import com.wowcompanion.market.application.MarketSnapshotRead;
 import com.wowcompanion.profitability.domain.EconomicPolicy;
@@ -43,7 +44,10 @@ public class ProfitabilityService {
                            Map<String, Object> recipe, List<MaterialContext> materials,
                            List<OutputContext> outputs, ProcessingCalculator.Result calculation) {}
 
-    private static final Set<String> SUPPORTED_PROFESSIONS = Set.of("Mining", "Herbalism");
+    record EvaluationContext(Instant calculatedAt, MarketScope marketScope,
+                             Map<String, Object> mappingCoverage,
+                             Map<Long, Entry> holdings, Map<Long, MarketPrice> prices) {}
+
     private final EffectiveRecipeRead recipes;
     private final CharacterInventoryRead inventory;
     private final MarketSnapshotRead market;
@@ -67,33 +71,49 @@ public class ProfitabilityService {
         }
         EconomicPolicy.PricingScenario scenario = EconomicPolicy.scenario(scenarioValue);
         EconomicPolicy.validateInventoryInterval(inventoryInterval);
-        Instant now = clock.instant();
-        Map<Long, CharacterInventoryRead.Entry> holdings = characterId == null
-                ? Map.of() : inventory.inventoryForCharacter(characterId);
-        Map<String, Object> coverage = market.currentCoverage();
+        EvaluationContext context = evaluationContext(characterId);
+        EffectiveRecipeRead.Recipe selected = recipes.effectiveRecipe(recipeId).orElse(null);
+        return calculate(recipeId, batches, scenario, characterId, inventoryInterval, selected, context);
+    }
+
+    EvaluationContext evaluationContext(UUID characterId) {
+        return new EvaluationContext(clock.instant(), market.marketScope(), market.currentCoverage(),
+                characterId == null ? Map.of() : inventory.inventoryForCharacter(characterId),
+                new HashMap<>());
+    }
+
+    Response calculate(String recipeId, long batches, EconomicPolicy.PricingScenario scenario,
+                       UUID characterId, String inventoryInterval,
+                       EffectiveRecipeRead.Recipe selected, EvaluationContext context) {
+        if (recipeId == null || recipeId.isBlank() || batches < 1) {
+            throw new InvalidRequestException("PROFITABILITY_REQUEST_INVALID",
+                    "A recipe and positive craft batch count are required.");
+        }
+        EconomicPolicy.validateInventoryInterval(inventoryInterval);
+        Instant now = context.calculatedAt();
         Policy policy = new Policy(EconomicPolicy.SALE_CUT_PERCENT, "FLOOR_WHOLE_COPPER",
                 "PER_OUTPUT_ITEM_FOR_ALL_BATCHES", false, 2, inventoryInterval,
                 "Snapshot asking prices are indicative, not guaranteed purchase or sale prices.");
-        Optional<EffectiveRecipeRead.Recipe> selected = recipes.effectiveRecipe(recipeId);
-        if (selected.isEmpty()
-                || !SUPPORTED_PROFESSIONS.contains(selected.get().fields().get("profession"))) {
-            return new Response(recipeId, characterId, batches, scenario, now, market.marketScope(),
-                    coverage, policy, "UNAVAILABLE", List.of("RECIPE_OR_ACTIVITY_UNSUPPORTED"),
+        if (selected == null) {
+            return new Response(recipeId, characterId, batches, scenario, now, context.marketScope(),
+                    context.mappingCoverage(), policy, "UNAVAILABLE",
+                    List.of("RECIPE_OR_ACTIVITY_UNSUPPORTED"),
                     List.of(), null, List.of(), List.of(), null);
         }
-        Map<String, Object> recipe = selected.get().fields();
+        Map<String, Object> recipe = selected.fields();
         Map<Long, MarketPrice> prices = new HashMap<>();
         List<ProcessingCalculator.Material> materialInputs = new ArrayList<>();
         List<MaterialContext> materialContexts = new ArrayList<>();
-        boolean materialReferenceComplete = !selected.get().materials().isEmpty();
-        for (Map<String, Object> material : selected.get().materials()) {
+        boolean materialReferenceComplete = !selected.materials().isEmpty();
+        for (Map<String, Object> material : selected.materials()) {
             Long itemId = positiveLong(material.get("itemId"));
             if (itemId == null) {
                 materialReferenceComplete = false;
                 continue;
             }
-            MarketPrice price = prices.computeIfAbsent(itemId, id -> price(id, scenario, now));
-            CharacterInventoryRead.Entry holding = holdings.get(itemId);
+            MarketPrice price = marketPrice(itemId, scenario, now, context);
+            prices.put(itemId, price);
+            Entry holding = context.holdings().get(itemId);
             Inventory itemInventory = new Inventory(holding == null ? null : holding.quantity(),
                     holding == null ? null : holding.updatedAt(),
                     EconomicPolicy.inventoryFreshness(
@@ -107,7 +127,8 @@ public class ProfitabilityService {
         List<OutputContext> outputContexts = new ArrayList<>();
         Long outputId = positiveLong(recipe.get("outputItemId"));
         if (outputId != null) {
-            MarketPrice price = prices.computeIfAbsent(outputId, id -> price(id, scenario, now));
+            MarketPrice price = marketPrice(outputId, scenario, now, context);
+            prices.put(outputId, price);
             outputInputs.add(new ProcessingCalculator.Output(outputId,
                     positiveInteger(recipe.get("outputQuantity")), price.unitCopper()));
             outputContexts.add(new OutputContext(outputId, text(recipe.get("outputItemName")), price));
@@ -115,7 +136,8 @@ public class ProfitabilityService {
         ProcessingCalculator.Result result = calculator.calculate(
                 batches, materialInputs, outputInputs, materialReferenceComplete);
         Set<String> warnings = new LinkedHashSet<>();
-        if (coverage != null && Boolean.FALSE.equals(coverage.get("mappingComplete"))) {
+        if (context.mappingCoverage() != null
+                && Boolean.FALSE.equals(context.mappingCoverage().get("mappingComplete"))) {
             warnings.add("MARKET_MAPPING_INCOMPLETE");
         }
         if (prices.values().stream().anyMatch(price -> price.freshness() == EconomicPolicy.Freshness.STALE)) {
@@ -132,8 +154,9 @@ public class ProfitabilityService {
                 warnings.add("INVENTORY_UPDATE_TIME_UNKNOWN");
             }
         }
-        return new Response(recipeId, characterId, batches, scenario, now, market.marketScope(),
-                coverage, policy, "CALCULATED", List.of(), List.copyOf(warnings), recipe, List.copyOf(materialContexts),
+        return new Response(recipeId, characterId, batches, scenario, now, context.marketScope(),
+                context.mappingCoverage(), policy, "CALCULATED", List.of(), List.copyOf(warnings),
+                recipe, List.copyOf(materialContexts),
                 List.copyOf(outputContexts), result);
     }
 
@@ -154,6 +177,11 @@ public class ProfitabilityService {
         return new MarketPrice(price, price == null ? "PRICE_UNKNOWN" : "AVAILABLE",
                 text(row.get("provenance")), observedAt, instant(row.get("retrievedAt")),
                 instant(row.get("publishedAt")), EconomicPolicy.marketFreshness(observedAt, now));
+    }
+
+    MarketPrice marketPrice(long itemId, EconomicPolicy.PricingScenario scenario,
+                            Instant now, EvaluationContext context) {
+        return context.prices().computeIfAbsent(itemId, id -> price(id, scenario, now));
     }
 
     private static Integer positiveInteger(Object value) {

@@ -120,4 +120,6 @@ public interface ReferenceEffectiveRead {
     }
 
     List<ResolvedSubject> resolveBatch(List<Subject> subjects);
+
+    List<Map<String, Object>> professionReference(String profession);
 }

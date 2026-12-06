@@ -1,0 +1,303 @@
+package com.wowcompanion.profitability.application;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import com.wowcompanion.catalog.application.EffectiveRecipeRead;
+import com.wowcompanion.character.application.CharacterInventoryRead;
+import com.wowcompanion.character.application.CharacterProfessionRead;
+import com.wowcompanion.market.application.MarketScope;
+import com.wowcompanion.market.application.MarketSnapshotRead;
+import com.wowcompanion.profitability.domain.EconomicPolicy;
+import com.wowcompanion.reference.application.ReferenceEffectiveRead;
+import com.wowcompanion.shared.application.InvalidRequestException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class OpportunityServiceTest {
+    private static final Instant NOW = Instant.parse("2026-12-05T12:00:00Z");
+    private static final String CRAFTING = "tailor-cloak";
+    private static final String INTERMEDIATE = "spin-cloth";
+    private static final long CLOTH = 101;
+    private static final long COTTON = 102;
+    private static final long CLOAK = 103;
+
+    private final EffectiveRecipeRead recipes = mock(EffectiveRecipeRead.class);
+    private final ReferenceEffectiveRead references = mock(ReferenceEffectiveRead.class);
+    private final CharacterInventoryRead inventory = mock(CharacterInventoryRead.class);
+    private final CharacterProfessionRead professions = mock(CharacterProfessionRead.class);
+    private final MarketSnapshotRead market = mock(MarketSnapshotRead.class);
+    private final UUID characterId = UUID.randomUUID();
+    private final ProfitabilityService profitability = new ProfitabilityService(
+            recipes, inventory, market, Clock.fixed(NOW, ZoneOffset.UTC));
+    private final AcquisitionService acquisition = new AcquisitionService(
+            profitability, recipes, inventory, professions);
+    private final OpportunityService service = new OpportunityService(
+            recipes, references, professions, profitability, acquisition);
+
+    @BeforeEach
+    void setUp() {
+        when(market.marketScope()).thenReturn(new MarketScope("US", "Normal", "Alliance"));
+        when(market.currentCoverage()).thenReturn(Map.of(
+                "mappingComplete", false, "unresolvedItems", 4));
+        when(recipes.effectiveRecipeSummaries()).thenReturn(List.of(
+                recipe(CRAFTING, "Tailoring", CLOAK, "Cloak", 20),
+                recipe(INTERMEDIATE, "Tailoring", CLOTH, "Cloth", 1),
+                recipe("loss-recipe", "Tailoring", 105, "Loss Recipe", 10),
+                unverifiedRecipe("rune-cloak", "Runecrafting", 104, "Rune Cloak", 10)));
+        when(recipes.effectiveRecipeMaterials(CRAFTING)).thenReturn(List.of(
+                Map.of("itemId", CLOTH, "name", "Cloth", "quantity", 2)));
+        when(recipes.effectiveRecipeMaterials(INTERMEDIATE)).thenReturn(List.of(
+                Map.of("itemId", COTTON, "name", "Cotton", "quantity", 1)));
+        when(recipes.effectiveRecipeMaterials("rune-cloak")).thenReturn(List.of(
+                Map.of("itemId", 999L, "name", "Unknown Thread", "quantity", 4)));
+        when(recipes.effectiveRecipeMaterials("loss-recipe")).thenReturn(List.of(
+                Map.of("itemId", COTTON, "name", "Cotton", "quantity", 10)));
+        when(references.professionReference("")).thenReturn(List.of(
+                gathering("Herbalism", "201", "Silverleaf", 1, "ELIGIBLE", true),
+                gathering("Herbalism", "202", "Earthroot", 5, "UNKNOWN", false)));
+        when(professions.professionSkillsForCharacter(characterId)).thenReturn(Map.of(
+                "Tailoring", 100, "Runecrafting", 100, "Herbalism", 20));
+        when(inventory.inventoryForCharacter(characterId)).thenReturn(Map.of(
+                COTTON, new CharacterInventoryRead.Entry(2, NOW)));
+        snapshot(CLOTH, 20L, 24L, NOW.minusSeconds(60));
+        snapshot(COTTON, 1L, 2L, NOW.minusSeconds(60));
+        snapshot(CLOAK, 100L, 110L, NOW.minusSeconds(3 * 3600));
+        snapshot(104, 40L, 50L, NOW.minusSeconds(60));
+        snapshot(105, 2L, 2L, NOW.minusSeconds(60));
+        snapshot(201, 15L, 19L, NOW.minusSeconds(60));
+    }
+
+    @Test
+    void discoversSyntheticCraftingOnlyProfessionAndRanksDeterministically() {
+        var result = service.discover(null, null, "LOWEST_ASK", "7", false, 50);
+
+        assertEquals(List.of("Herbalism", "Runecrafting", "Tailoring"), result.availableProfessions());
+        assertEquals(List.of(CRAFTING, INTERMEDIATE, "loss-recipe", "rune-cloak"),
+                result.crafting().stream().map(OpportunityService.CraftingOpportunity::recipeId).toList());
+        assertEquals("INCOMPLETE", result.crafting().getLast().profitabilityStatus());
+        assertEquals("EVALUATED", result.crafting().getLast().acquisitionEvaluationStatus());
+        assertTrue(result.limitations().contains("RECIPE_KNOWLEDGE_UNKNOWN"));
+        assertTrue(result.warnings().contains("MARKET_MAPPING_INCOMPLETE"));
+        assertTrue(result.warnings().contains("MARKET_STALE"));
+        assertEquals(1, result.gathering().get(0).rank());
+        verify(recipes, times(1)).effectiveRecipeSummaries();
+    }
+
+    @Test
+    void filtersByProfessionAndUsesKnownOwnedMaterialsThroughIntermediateCrafting() {
+        var result = service.discover(
+                "Tailoring", characterId, "LOWEST_ASK", "7", true, 50);
+
+        assertEquals(List.of(CRAFTING, INTERMEDIATE, "loss-recipe"), result.crafting().stream()
+                .map(OpportunityService.CraftingOpportunity::recipeId).toList());
+        var opportunity = result.crafting().getFirst();
+        assertEquals("CONFIRMED", opportunity.eligibility());
+        assertEquals("UNKNOWN", opportunity.recipeKnowledge());
+        assertEquals("CONDITIONAL", opportunity.executionStatus());
+        assertTrue(opportunity.canUseOwnedMaterials());
+        assertEquals("MATCH", opportunity.ownedMaterialStatus());
+        assertEquals("EVALUATED", opportunity.acquisitionEvaluationStatus());
+        assertEquals("55", opportunity.economicProfitPerCraft().value());
+        assertNull(opportunity.inventoryCashRequired().value());
+        assertNotNull(opportunity.acquisition().verified());
+        assertNotNull(opportunity.acquisition().conditional());
+        assertTrue(opportunity.acquisition().references().stream()
+                .anyMatch(reference -> INTERMEDIATE.equals(reference.recipeId())));
+        verify(recipes, times(1)).effectiveRecipeMaterials(INTERMEDIATE);
+        assertTrue(result.ownedMaterialSearchComplete());
+    }
+
+    @Test
+    void preservesConditionalEligibilityUnknownInventoryAndIncompleteEconomics() {
+        when(inventory.inventoryForCharacter(characterId)).thenReturn(Map.of());
+        var result = service.discover(
+                "Runecrafting", characterId, "QUANTITY_WEIGHTED_MEDIAN", "7", false, 50);
+
+        var opportunity = result.crafting().getFirst();
+        assertEquals("CONDITIONAL", opportunity.eligibility());
+        assertEquals("INCOMPLETE", opportunity.profitabilityStatus());
+        assertNull(opportunity.economicProfitPerCraft().value());
+        assertTrue(opportunity.economicProfitPerCraft().reasons().contains("MARKET_PRICE_UNKNOWN"));
+        assertEquals("UNKNOWN", opportunity.ownedMaterialStatus());
+        assertTrue(opportunity.direct().warnings().contains("MARKET_MAPPING_INCOMPLETE"));
+        assertEquals(EconomicPolicy.PricingScenario.QUANTITY_WEIGHTED_MEDIAN, result.scenario());
+    }
+
+    @Test
+    void gatheringRankingUsesRequestedPriceAndKeepsUnknownValuesLast() {
+        var result = service.discover(
+                "Herbalism", null, "QUANTITY_WEIGHTED_MEDIAN", "7", false, 50);
+
+        assertEquals(List.of("201", "202"), result.gathering().stream()
+                .map(OpportunityService.GatheringOpportunity::itemId).toList());
+        assertEquals(19L, result.gathering().getFirst().marketPrice().unitCopper());
+        assertEquals("UNKNOWN", result.gathering().getFirst().eligibility());
+        assertNull(result.gathering().getLast().marketPrice().unitCopper());
+        assertEquals("INCOMPLETE", result.gathering().getLast().marketValueStatus());
+    }
+
+    @Test
+    void marksKnownInsufficientSkillIneligibleAndSortsProfitTiesById() {
+        when(professions.professionSkillsForCharacter(characterId)).thenReturn(Map.of(
+                "Tailoring", 1, "Runecrafting", 100, "Herbalism", 20));
+        var ineligible = service.discover(
+                "Tailoring", characterId, "LOWEST_ASK", "7", false, 50)
+                .crafting().stream()
+                .filter(item -> CRAFTING.equals(item.recipeId()))
+                .findFirst().orElseThrow();
+        assertEquals("INELIGIBLE", ineligible.eligibility());
+        assertEquals("INELIGIBLE", ineligible.executionStatus());
+
+        when(recipes.effectiveRecipeSummaries()).thenReturn(List.of(
+                recipe("tie-z", "Tailoring", 106, "Tie Z", 1),
+                recipe("tie-a", "Tailoring", 107, "Tie A", 1)));
+        when(recipes.effectiveRecipeMaterials("tie-z")).thenReturn(List.of(
+                Map.of("itemId", COTTON, "name", "Cotton", "quantity", 1)));
+        when(recipes.effectiveRecipeMaterials("tie-a")).thenReturn(List.of(
+                Map.of("itemId", COTTON, "name", "Cotton", "quantity", 1)));
+        snapshot(106, 20L, 20L, NOW.minusSeconds(60));
+        snapshot(107, 20L, 20L, NOW.minusSeconds(60));
+
+        var ties = service.discover(null, null, "LOWEST_ASK", "7", false, 50);
+        assertEquals(List.of("tie-a", "tie-z"), ties.crafting().stream()
+                .map(OpportunityService.CraftingOpportunity::recipeId).toList());
+    }
+
+    @Test
+    void rejectsUnsupportedLimitAndKeepsKnownLossSeparateFromUnknownEstimate() {
+        assertThrows(InvalidRequestException.class,
+                () -> service.discover(null, null, "LOWEST_ASK", "7", false, 101));
+        var result = service.discover(null, null, "LOWEST_ASK", "7", false, 50);
+        assertEquals("PROFITABLE", result.crafting().get(1).profitabilityStatus());
+        assertEquals("UNPROFITABLE", result.crafting().get(2).profitabilityStatus());
+        assertEquals("INCOMPLETE", result.crafting().getLast().profitabilityStatus());
+        assertEquals("EVALUATED", result.crafting().getLast().acquisitionEvaluationStatus());
+    }
+
+    @Test
+    void capsCandidatesByRecipeIdAndMarksTheRankingPartial() {
+        List<Map<String, Object>> candidates = java.util.stream.IntStream.range(0, 301)
+                .mapToObj(index -> recipe("candidate-" + String.format("%03d", index),
+                        "Tailoring", 10000L + index, "Candidate " + index, 1))
+                .toList();
+        when(recipes.effectiveRecipeSummaries()).thenReturn(candidates);
+        for (Map<String, Object> candidate : candidates) {
+            when(recipes.effectiveRecipeMaterials(candidate.get("id").toString())).thenReturn(
+                    List.of(Map.of("itemId", COTTON, "name", "Cotton", "quantity", 1)));
+        }
+
+        var result = service.discover("Tailoring", null, "LOWEST_ASK", "7", false, 100);
+
+        assertTrue(result.candidateLimitReached());
+        assertTrue(result.resultsTruncated());
+        assertTrue(result.limitations().contains("CRAFTING_CANDIDATE_LIMIT_REACHED"));
+        assertEquals("candidate-000", result.crafting().getFirst().recipeId());
+        assertEquals("candidate-099", result.crafting().getLast().recipeId());
+        assertTrue(result.crafting().stream()
+                .noneMatch(candidate -> "candidate-300".equals(candidate.recipeId())));
+        verify(recipes, times(1)).effectiveRecipeSummaries();
+    }
+
+    @Test
+    void capsAcquisitionEvaluationAndReportsIncompleteOwnedMaterialSearch() {
+        List<Map<String, Object>> candidates = java.util.stream.IntStream.range(0, 51)
+                .mapToObj(index -> recipe("batch-" + String.format("%02d", index),
+                        "Tailoring", 1000L + index, "Batch " + index, 1))
+                .toList();
+        when(recipes.effectiveRecipeSummaries()).thenReturn(candidates);
+        for (Map<String, Object> candidate : candidates) {
+            when(recipes.effectiveRecipeMaterials(candidate.get("id").toString())).thenReturn(
+                    List.of(Map.of("itemId", 9000L, "name", "Thread", "quantity", 1)));
+        }
+        when(inventory.inventoryForCharacter(characterId)).thenReturn(Map.of(
+                9000L, new CharacterInventoryRead.Entry(1, NOW)));
+
+        var result = service.discover(null, characterId, "LOWEST_ASK", "7", true, 100);
+
+        assertFalse(result.acquisitionEvaluationComplete());
+        assertFalse(result.ownedMaterialSearchComplete());
+        assertFalse(result.candidateLimitReached());
+        assertTrue(result.resultsTruncated());
+        assertTrue(result.limitations().contains("OWNED_MATERIAL_SEARCH_INCOMPLETE"));
+        assertEquals("EVALUATED", result.crafting().get(0).acquisitionEvaluationStatus());
+        assertNotNull(result.crafting().get(0).acquisition());
+        assertEquals("NOT_EVALUATED_LIMIT",
+                result.crafting().getLast().acquisitionEvaluationStatus());
+        assertNull(result.crafting().getLast().acquisition());
+        verify(recipes, times(1)).effectiveRecipeSummaries();
+    }
+
+    private void snapshot(long itemId, Long ask, Long median, Instant observedAt) {
+        when(market.publishedSnapshot(itemId)).thenReturn(Optional.of(Map.of(
+                "minimumCopper", ask,
+                "quantityWeightedMedianCopper", median,
+                "observedAt", observedAt,
+                "retrievedAt", NOW,
+                "provenance", "Fixture")));
+    }
+
+    private static Map<String, Object> recipe(
+            String id, String profession, long outputItemId, String name, int learnedSkill) {
+        return recipe(id, profession, outputItemId, name, learnedSkill, true);
+    }
+
+    private static Map<String, Object> unverifiedRecipe(
+            String id, String profession, long outputItemId, String name, int learnedSkill) {
+        return recipe(id, profession, outputItemId, name, learnedSkill, false);
+    }
+
+    private static Map<String, Object> recipe(
+            String id, String profession, long outputItemId, String name, int learnedSkill,
+            boolean verified) {
+        return Map.of(
+                "id", id,
+                "profession", profession,
+                "name", name,
+                "outputItemId", outputItemId,
+                "outputItemName", name,
+                "outputQuantity", 1,
+                "learnedSkill", learnedSkill,
+                "effectiveFields", Map.of(
+                        "learnedSkill", verified
+                                ? verifiedField(learnedSkill)
+                                : unverifiedField(learnedSkill)));
+    }
+
+    private static Map<String, Object> gathering(
+            String profession, String itemId, String name, int minimumSkill,
+            String eligibility, boolean verified) {
+        return Map.of(
+                "profession", profession,
+                "subjectType", "gathering",
+                "subjectKey", itemId,
+                "displayName", name,
+                "minimumSkill", minimumSkill,
+                "eligibilityStatus", eligibility,
+                "fields", Map.of(
+                        "minimumSkill", verifiedField(minimumSkill),
+                        "eligibilityStatus", verified
+                                ? verifiedField(eligibility)
+                                : unverifiedField(eligibility)));
+    }
+
+    private static ReferenceEffectiveRead.FieldValue verifiedField(Object value) {
+        return new ReferenceEffectiveRead.FieldValue(
+                value, List.of(), List.of(), value, "PRIMARY_SOURCE", "VERIFIED",
+                "Fixture", "Fixture", NOW, NOW, null, null, null, null, false);
+    }
+
+    private static ReferenceEffectiveRead.FieldValue unverifiedField(Object value) {
+        return new ReferenceEffectiveRead.FieldValue(
+                value, List.of(), List.of(), value, "PRIMARY_SOURCE", "UNVERIFIED",
+                "Fixture", "Fixture", NOW, NOW, null, null, null, null, false);
+    }
+}

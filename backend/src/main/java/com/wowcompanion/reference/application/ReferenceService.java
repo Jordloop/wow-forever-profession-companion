@@ -81,6 +81,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         return rows.stream().map(row -> withGatheringItemName(row, itemLabels)).toList();
     }
 
+    @Override
     public List<Map<String, Object>> professionReference(String profession) {
         String selectedProfession = profession == null || profession.isBlank()
                 ? "" : CanonicalReferenceIdentity.requireProfession(profession);
