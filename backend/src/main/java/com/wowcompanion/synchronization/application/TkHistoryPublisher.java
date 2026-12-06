@@ -33,7 +33,7 @@ public class TkHistoryPublisher {
                         point.provenance()))
                 .toList();
         publication.publish(new MarketHistoryPublication.Batch(
-                market, "TK", retrievedAt, observations, retrievedAt.minus(Duration.ofDays(7))));
+                market, "TK", retrievedAt, observations, retrievedAt.minus(Duration.ofDays(30))));
         cache.markFetched(market.key(), canonicalItemId, providerItemId, retrievedAt);
     }
 }

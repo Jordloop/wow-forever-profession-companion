@@ -52,7 +52,7 @@ public final class TkApiClient {
         if (providerItemId <= 0) {
             throw new IllegalArgumentException("TK item identity must be positive.");
         }
-        return get("/api/m/us-2-111/item/" + providerItemId + "?hours=168");
+        return get("/api/m/us-2-111/item/" + providerItemId + "?hours=720");
     }
 
     private Response get(String path) {

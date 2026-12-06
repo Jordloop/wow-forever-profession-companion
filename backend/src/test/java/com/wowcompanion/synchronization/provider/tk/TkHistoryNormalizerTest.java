@@ -52,13 +52,14 @@ class TkHistoryNormalizerTest {
     }
 
     @Test
-    void retainsOnlyTheRollingSevenDayWindow() {
+    void retainsOnlyTheRollingThirtyDayWindow() {
         var points = normalizer.normalize(mapper.readTree(HISTORY), 10, 101,
-                Instant.ofEpochMilli(1000).plusSeconds(7 * 24 * 60 * 60));
+                Instant.ofEpochMilli(1000).plusSeconds(30 * 24 * 60 * 60));
         assertEquals(2, points.size());
         var later = normalizer.normalize(mapper.readTree(HISTORY), 10, 101,
-                Instant.ofEpochMilli(1001).plusSeconds(7 * 24 * 60 * 60));
+                Instant.ofEpochMilli(1001).plusSeconds(30 * 24 * 60 * 60));
         assertEquals(1, later.size());
+        assertEquals(3_601_000L, later.get(0).observedAt().toEpochMilli());
     }
 
     private java.util.List<com.wowcompanion.synchronization.domain.NormalizedBatch.HistoricalObservation>

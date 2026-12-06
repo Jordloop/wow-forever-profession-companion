@@ -27,7 +27,7 @@ public class TkHistoryCleanup {
             int total = 0;
             int batch;
             do {
-                batch = repository.cleanupTkHistory(clock.instant().minus(Duration.ofDays(7)), 5000);
+                batch = repository.cleanupTkHistory(clock.instant().minus(Duration.ofDays(30)), 5000);
                 total += batch;
             } while (batch != 0);
             repository.enforceTkHistoryBudget();

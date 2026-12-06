@@ -290,22 +290,29 @@ class DatabaseIntegrationTest {
         Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         try {
             jdbcTemplate.update("INSERT INTO market_watchlist (item_id) VALUES (?)", internal);
-            for (String provider : List.of("TK", "OTHER")) {
+            for (long ageDays : List.of(31L, 29L)) {
                 jdbcTemplate.update("""
                         INSERT INTO market_history
                           (item_id, region, ruleset, faction, observed_at, provenance, source_provider)
                         VALUES (?, 'US', 'Normal', 'Alliance', ?, 'test', ?)
-                        """, internal, java.sql.Timestamp.from(now.minusSeconds(
-                                provider.equals("TK") ? 8 * 86400L : 9 * 86400L)), provider);
+                        """, internal, java.sql.Timestamp.from(now.minusSeconds(ageDays * 86400L)), "TK");
             }
+            jdbcTemplate.update("""
+                    INSERT INTO market_history
+                      (item_id, region, ruleset, faction, observed_at, provenance, source_provider)
+                    VALUES (?, 'US', 'Normal', 'Alliance', ?, 'test', 'OTHER')
+                    """, internal, java.sql.Timestamp.from(now.minusSeconds(9 * 86400L)));
             assertEquals(1, historyCleanup.cleanup());
             assertEquals(1L, jdbcTemplate.queryForObject(
                     "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'OTHER'",
                     Long.class, internal));
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'TK'",
+                    Long.class, internal));
             var point = new MarketHistoryPublication.Observation(canonical, now.minusSeconds(3600),
                     10L, null, 12L, null, 2L, 3L, true, "TK_UNIT_WEIGHTED_MEDIAN", "test");
             var batch = new MarketHistoryPublication.Batch(market, "TK", now,
-                    List.of(point), now.minusSeconds(7 * 86400L));
+                    List.of(point), now.minusSeconds(30 * 86400L));
             historyPublication.publish(batch);
             long before = jdbcTemplate.queryForObject(
                     "SELECT logical_bytes FROM tk_history_budget WHERE singleton_id = 1", Long.class);
@@ -328,12 +335,18 @@ class DatabaseIntegrationTest {
                     .executeWithoutResult(status -> limited.publishHistory(batch, List.of(nextPoint))));
             assertEquals(before, jdbcTemplate.queryForObject(
                     "SELECT logical_bytes FROM tk_history_budget WHERE singleton_id = 1", Long.class));
-            assertEquals(1L, jdbcTemplate.queryForObject(
+            assertEquals(2L, jdbcTemplate.queryForObject(
                     "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'TK'",
                     Long.class, internal));
             assertEquals(1L, jdbcTemplate.queryForObject(
                     "SELECT count(*) FROM market_watchlist WHERE item_id = ?", Long.class, internal));
-            historyPublisher.publish(market, canonical, 987, now, List.of());
+            var stalePoint = new NormalizedBatch.HistoricalObservation(canonical,
+                    now.minusSeconds(31 * 86400L), 10L, null, 12L, null, 2L, 3L,
+                    true, "TK_UNIT_WEIGHTED_MEDIAN", "test");
+            historyPublisher.publish(market, canonical, 987, now, List.of(stalePoint));
+            assertEquals(2L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_history WHERE item_id = ? AND source_provider = 'TK'",
+                    Long.class, internal));
             assertTrue(historyCache.fresh(market.key(), canonical, 987,
                     now.minusSeconds(3600), now));
             assertFalse(historyCache.fresh(market.key(), canonical, 987,
@@ -374,7 +387,7 @@ class DatabaseIntegrationTest {
                     now.minusSeconds(3600), 10L, null, 12L, null, 2L, 3L,
                     true, "TK_UNIT_WEIGHTED_MEDIAN", "test");
             var batch = new MarketHistoryPublication.Batch(market, "TK", now,
-                    List.of(), now.minusSeconds(7 * 86400L));
+                    List.of(), now.minusSeconds(30 * 86400L));
             new TransactionTemplate(transactionManager)
                     .executeWithoutResult(status -> limited.publishHistory(batch, List.of(point)));
             assertEquals(1L, jdbcTemplate.queryForObject(

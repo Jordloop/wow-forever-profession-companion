@@ -18,7 +18,7 @@ import tools.jackson.databind.JsonNode;
 
 @Component
 public final class TkHistoryNormalizer {
-    private static final Duration WINDOW = Duration.ofDays(7);
+    private static final Duration WINDOW = Duration.ofDays(30);
     private static final int MAX_POINTS = 10000;
     private static final Logger LOGGER = LoggerFactory.getLogger(TkHistoryNormalizer.class);
     private final boolean acceptanceSamples;

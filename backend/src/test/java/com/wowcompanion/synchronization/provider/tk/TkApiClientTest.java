@@ -10,6 +10,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.sun.net.httpserver.HttpServer;
 import com.wowcompanion.synchronization.domain.SyncProviderException;
@@ -31,6 +32,7 @@ class TkApiClientTest {
     private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
     private final TkMarketPollLimiter limiter = mock(TkMarketPollLimiter.class);
     private final AtomicInteger requests = new AtomicInteger();
+    private final AtomicReference<String> requestQuery = new AtomicReference<>();
     private HttpServer server;
     private TkApiClient client;
 
@@ -40,6 +42,7 @@ class TkApiClientTest {
                 new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         server.createContext("/api/m/us-2-111", exchange -> {
             requests.incrementAndGet();
+            requestQuery.set(exchange.getRequestURI().getRawQuery());
             if (exchange.getRequestURI().getPath().endsWith("/item/11")) {
                 exchange.getResponseHeaders().add("Retry-After", "90");
                 exchange.sendResponseHeaders(503, -1);
@@ -90,6 +93,7 @@ class TkApiClientTest {
         assertEquals("TK_RATE_LIMITED", exception.code());
         assertEquals(NOW.plusSeconds(90), exception.retryAfter());
         assertEquals(1, requests.get());
+        assertEquals("hours=720", requestQuery.get());
         verify(limiter).deferUntil(NOW.plusSeconds(90));
     }
 
