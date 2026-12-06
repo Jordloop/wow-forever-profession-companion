@@ -256,7 +256,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
                 ? UNKNOWN : command.eligibilityStatus();
         if (!Set.of("ELIGIBLE", "INELIGIBLE", UNKNOWN).contains(eligibility)) {
             throw invalid("GATHERING_ELIGIBILITY_INVALID",
-                    "Gathering eligibility must be ELIGIBLE, INELIGIBLE, or UNKNOWN.");
+                    "Gathering reference eligibility must be ELIGIBLE, INELIGIBLE, or UNKNOWN.");
         }
         Evidence evidence = validateEvidence(
                 command.evidenceKind(), command.evidenceUrl(), command.evidenceNote());
@@ -488,7 +488,7 @@ public class ReferenceService implements ProfessionReferencePublication, Referen
         if ("eligibilityStatus".equals(fieldName)) {
             if (!Set.of("ELIGIBLE", "INELIGIBLE", UNKNOWN).contains(value)) {
                 throw invalid("CORRECTION_VALUE_INVALID",
-                        "Eligibility must be ELIGIBLE, INELIGIBLE, or UNKNOWN.");
+                        "Reference eligibility must be ELIGIBLE, INELIGIBLE, or UNKNOWN.");
             }
             return value;
         }

@@ -15,6 +15,7 @@ import {
   type RecipeMaterial,
   type GatheringOpportunity,
   type OpportunityEligibilityFilter,
+  type SellVersusProcessResponse,
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { InventoryDrafts } from '../inventory/inventory-drafts';
@@ -121,8 +122,9 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
       </p>
     } @else if (!context.characterId()) {
       <p class="notice">
-        No character is selected. Skill and inventory context are unknown, so available-now
-        results are conditional rather than confirmed executable activities.
+        No character is selected. Available now excludes activities whose skill requirements cannot
+        be verified. Select a character or use Potential opportunities or All opportunities to
+        explore unresolved activities.
       </p>
     }
 
@@ -259,7 +261,7 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                         </button>
                         <small class="secondary">{{ activity.profession }}</small>
                         <small [class]="statusClass(activity.eligibility)">
-                          {{ eligibilityLabel(activity.eligibility) }} ·
+                          {{ craftingEligibilityLabel(activity) }} ·
                           {{ executionLabel(activity.executionStatus) }}
                         </small>
                         @if (craftingFreshness(activity) !== 'Fresh') {
@@ -296,8 +298,15 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                           <small class="coverage-warning">Limited</small>
                         }
                       </td>
-                      <td [class.incomplete]="activity.historicalProfitability.thirtyDay.positiveProfitPeriodPercent == null"
-                          [title]="historicalCoverageLabel(activity.historicalProfitability.thirtyDay)">
+                      <td
+                        [class.incomplete]="
+                          activity.historicalProfitability.thirtyDay.positiveProfitPeriodPercent ==
+                          null
+                        "
+                        [title]="
+                          historicalCoverageLabel(activity.historicalProfitability.thirtyDay)
+                        "
+                      >
                         {{
                           percentage(
                             activity.historicalProfitability.thirtyDay.positiveProfitPeriodPercent
@@ -324,8 +333,11 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
             <h2>Gathering</h2>
             <label>
               <span class="sr-only">Gathering sort</span>
-              <select aria-label="Gathering sort" [ngModel]="gatheringSort()"
-                      (ngModelChange)="setGatheringSort($event)">
+              <select
+                aria-label="Gathering sort"
+                [ngModel]="gatheringSort()"
+                (ngModelChange)="setGatheringSort($event)"
+              >
                 <option value="CURRENT">Current market value</option>
                 <option value="HISTORICAL">Typical value (30d)</option>
                 <option value="PRICE_CHANGE">Current vs history</option>
@@ -362,11 +374,12 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                         </button>
                         <small class="secondary">{{ activity.profession }}</small>
                         <small [class]="statusClass(activity.eligibility)">
-                          {{ eligibilityLabel(activity.eligibility) }}
+                          {{ gatheringEligibilityLabel(activity) }}
                         </small>
                         @if (activity.marketPrice.freshness !== 'FRESH') {
                           <small [class]="freshnessClass(activity.marketPrice.freshness)">
-                            Market {{ freshnessLabel(activity.marketPrice.freshness).toLowerCase() }}
+                            Market
+                            {{ freshnessLabel(activity.marketPrice.freshness).toLowerCase() }}
                           </small>
                         }
                       </th>
@@ -380,16 +393,34 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                             : currency(activity.marketPrice.unitCopper)
                         }}
                       </td>
-                      <td [class.incomplete]="activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper.value == null"
-                          [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)">
-                        {{ economicAmount(activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper) }}
+                      <td
+                        [class.incomplete]="
+                          activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper
+                            .value == null
+                        "
+                        [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)"
+                      >
+                        {{
+                          economicAmount(
+                            activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper
+                          )
+                        }}
                         @if (!activity.historicalMarketPrice.thirtyDay.sufficientCoverage) {
                           <small class="coverage-warning">Limited</small>
                         }
                       </td>
-                      <td [class.incomplete]="activity.historicalMarketPrice.thirtyDay.currentPriceVsHistoricalPercent == null"
-                          [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)">
-                        {{ percentage(activity.historicalMarketPrice.thirtyDay.currentPriceVsHistoricalPercent) }}
+                      <td
+                        [class.incomplete]="
+                          activity.historicalMarketPrice.thirtyDay
+                            .currentPriceVsHistoricalPercent == null
+                        "
+                        [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)"
+                      >
+                        {{
+                          priceChange(
+                            activity.historicalMarketPrice.thirtyDay.currentPriceVsHistoricalPercent
+                          )
+                        }}
                       </td>
                     </tr>
                   }
@@ -413,8 +444,8 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
               >
             </div>
             <p class="muted">
-              Material acquisition: {{ acquisitionLabel(activity) }}. This describes feasible
-              input paths, not character execution eligibility.
+              Material acquisition: {{ acquisitionLabel(activity) }}. This describes feasible input
+              paths, not character execution eligibility.
             </p>
             <app-activity-details
               [recipe]="selectedRecipe()"
@@ -426,6 +457,116 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
               [opportunityExecutionStatus]="activity.executionStatus"
               [acquisitionEvaluationStatus]="activity.acquisitionEvaluationStatus"
             />
+            <section class="sell-process-details" aria-label="Sell versus process comparison">
+              <h3>Sell inputs or process?</h3>
+              <p class="muted">
+                Compares estimated proceeds for the selected pricing scenario. It does not predict
+                whether or when any listing will sell.
+              </p>
+              <label>
+                Craft quantity
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  [ngModel]="comparisonBatches()"
+                  (ngModelChange)="setComparisonBatches($event)"
+                />
+              </label>
+              @if (sellProcessLoading()) {
+                <p role="status">Calculating comparison…</p>
+              } @else if (sellProcessError()) {
+                <p class="warning" role="alert">{{ sellProcessError() }}</p>
+              } @else if (sellProcess(); as comparisonData) {
+                @if (comparisonData.comparison; as comparison) {
+                  @if (!comparisonData.skillRequirementsMet) {
+                    <p class="warning">
+                      This character's skill requirements are not verified as met; processing values
+                      are hypothetical.
+                    </p>
+                  }
+                  <div class="comparison-grid">
+                    <article>
+                      <h4>Sell required inputs</h4>
+                      <dl>
+                        <div>
+                          <dt>Per craft</dt>
+                          <dd>{{ economicAmount(comparison.sellingInputs.perCraft) }}</dd>
+                        </div>
+                        <div>
+                          <dt>{{ count(comparisonBatches()) }} crafts</dt>
+                          <dd>{{ economicAmount(comparison.sellingInputs.requestedCrafts) }}</dd>
+                        </div>
+                        <div>
+                          <dt>All owned inputs</dt>
+                          <dd>{{ economicAmount(comparison.sellingInputs.ownedStock) }}</dd>
+                        </div>
+                      </dl>
+                    </article>
+                    <article>
+                      <h4>Process and sell outputs</h4>
+                      <dl>
+                        <div>
+                          <dt>Per craft</dt>
+                          <dd>{{ economicAmount(comparison.processingOutputs.perCraft) }}</dd>
+                        </div>
+                        <div>
+                          <dt>{{ count(comparisonBatches()) }} crafts</dt>
+                          <dd>
+                            {{ economicAmount(comparison.processingOutputs.requestedCrafts) }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Owned stock, including saleable leftovers</dt>
+                          <dd>{{ economicAmount(comparison.processingOutputs.ownedStock) }}</dd>
+                        </div>
+                      </dl>
+                    </article>
+                  </div>
+                  <dl class="processing-advantage">
+                    <div>
+                      <dt>Additional proceeds per craft</dt>
+                      <dd>{{ economicAmount(comparison.processingAdvantagePerCraft) }}</dd>
+                    </div>
+                    <div>
+                      <dt>Additional proceeds for selected quantity</dt>
+                      <dd>{{ economicAmount(comparison.processingAdvantageRequested) }}</dd>
+                    </div>
+                    <div>
+                      <dt>Additional proceeds from owned stock</dt>
+                      <dd>{{ economicAmount(comparison.processingAdvantageOwnedStock) }}</dd>
+                    </div>
+                  </dl>
+                  <details class="methodology">
+                    <summary>Fee and listing assumptions</summary>
+                    <p class="muted">
+                      Primary estimates apply the
+                      {{ comparisonData.direct.policy.saleCutPercent }}% auction fee with per-unit
+                      floor rounding. Listing each item as one stack instead gives
+                      {{ economicAmount(comparison.singleStackProcessingAdvantageRequested) }}
+                      additional proceeds for the selected quantity and
+                      {{ economicAmount(comparison.singleStackProcessingAdvantageOwnedStock) }}
+                      for owned stock. Deposits, sale probability, and realized profits are not
+                      estimated.
+                    </p>
+                  </details>
+                  @if (comparisonData.direct.warnings.length || comparisonData.limitations.length) {
+                    <p class="muted">
+                      Estimates have market freshness or data limitations:
+                      {{
+                        describeCodes(
+                          comparisonData.direct.warnings.concat(comparisonData.limitations)
+                        )
+                      }}.
+                    </p>
+                  }
+                } @else {
+                  <p class="notice">
+                    A comparison is unavailable because the recipe or its references are incomplete.
+                  </p>
+                }
+              }
+            </section>
             <section class="historical-details" aria-label="Historical profitability">
               <h3>Historical estimated profitability</h3>
               <p class="muted">
@@ -458,7 +599,7 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                           {{ economicAmount(entry.period.currentOutputPriceCopper) }} /
                           {{ economicAmount(entry.period.medianHistoricalOutputPriceCopper) }}
                           @if (entry.period.currentPriceVsHistoricalPercent != null) {
-                            ({{ percentage(entry.period.currentPriceVsHistoricalPercent) }})
+                            ({{ priceChange(entry.period.currentPriceVsHistoricalPercent) }})
                           }
                         </dd>
                       </div>
@@ -491,6 +632,7 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
               </details>
             </section>
           } @else if (view() === 'GATHERING' && selectedGathering(); as activity) {
+            <h2>{{ missing(activity.name) }}</h2>
             <div class="context-links">
               <a
                 routerLink="/professions"
@@ -501,6 +643,19 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                 >View resource in Market</a
               >
             </div>
+            <section class="related-processing" aria-label="Recipes using this resource">
+              <h3>Processing options</h3>
+              @for (recipe of processingRecipes(activity); track recipe.recipeId) {
+                <button type="button" class="secondary" (click)="openProcessingRecipe(recipe)">
+                  Compare {{ missing(recipe.name) }}
+                </button>
+              } @empty {
+                <p class="muted">
+                  No matching recipe appears in the current crafting results. Try a broader
+                  eligibility filter to explore more recipes.
+                </p>
+              }
+            </section>
             <p>
               Estimated market value per item:
               {{ currency(activity.marketPrice.unitCopper) }} ·
@@ -526,7 +681,7 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                         <dd>
                           {{ currency(activity.marketPrice.unitCopper) }} /
                           {{ economicAmount(entry.period.medianHistoricalPriceCopper) }}
-                          ({{ percentage(entry.period.currentPriceVsHistoricalPercent) }})
+                          ({{ priceChange(entry.period.currentPriceVsHistoricalPercent) }})
                         </dd>
                       </div>
                       <div>
@@ -612,6 +767,59 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
       }
       .historical-details {
         margin-top: 16px;
+      }
+      .sell-process-details,
+      .related-processing {
+        margin-top: 16px;
+      }
+      .sell-process-details > label {
+        display: inline-grid;
+        gap: 3px;
+        margin: 4px 0 10px;
+      }
+      .comparison-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+        gap: 8px;
+      }
+      .comparison-grid article {
+        min-width: 0;
+        padding: 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      .comparison-grid h4 {
+        margin: 0 0 6px;
+      }
+      .comparison-grid dl,
+      .processing-advantage {
+        display: grid;
+        gap: 7px;
+        margin: 0;
+      }
+      .comparison-grid dl > div,
+      .processing-advantage > div {
+        display: grid;
+        grid-template-columns: minmax(100px, 0.8fr) minmax(0, 1fr);
+        gap: 8px;
+      }
+      .comparison-grid dt,
+      .processing-advantage dt {
+        color: var(--muted);
+      }
+      .comparison-grid dd,
+      .processing-advantage dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .processing-advantage {
+        margin-top: 10px;
+        padding: 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      .related-processing button {
+        margin: 0 6px 6px 0;
       }
       .historical-cards {
         display: grid;
@@ -795,6 +1003,7 @@ export class OpportunitiesPage {
   readonly craftSortAscending = signal(false);
   readonly gatheringSort = signal<GatheringSort>('CURRENT');
   readonly gatheringSortAscending = signal(false);
+  readonly comparisonBatches = signal(1);
   readonly retryVersion = signal(0);
   readonly characterRetryVersion = signal(0);
   readonly selectedRecipeId = signal<string | null>(null);
@@ -805,6 +1014,9 @@ export class OpportunitiesPage {
   readonly character = signal<Character | null>(null);
   readonly characterLoading = signal(false);
   readonly characterError = signal<string | null>(null);
+  readonly sellProcess = signal<SellVersusProcessResponse | null>(null);
+  readonly sellProcessLoading = signal(false);
+  readonly sellProcessError = signal<string | null>(null);
   readonly professions = computed(() => this.response()?.availableProfessions ?? []);
   private readonly marketPublication = computed(() => {
     const market = this.context.market();
@@ -824,6 +1036,7 @@ export class OpportunitiesPage {
   readonly economicAmount = formatEconomicAmount;
 
   private characterRequest = 0;
+  private comparisonRequest = 0;
 
   constructor() {
     effect((onCleanup) => {
@@ -904,6 +1117,37 @@ export class OpportunitiesPage {
           );
         }
       }
+    });
+
+    effect((onCleanup) => {
+      const activity = this.selectedCrafting();
+      const batches = this.comparisonBatches();
+      const scenario = this.scenario();
+      const characterId = this.context.characterId();
+      const freshnessInterval = String(this.context.inventoryFreshnessInterval());
+      const request = ++this.comparisonRequest;
+      this.sellProcess.set(null);
+      this.sellProcessError.set(null);
+      if (!activity) {
+        this.sellProcessLoading.set(false);
+        return;
+      }
+      this.sellProcessLoading.set(true);
+      const subscription = this.api
+        .sellVersusProcess(activity.recipeId, batches, scenario, characterId, freshnessInterval)
+        .subscribe({
+          next: (value) => {
+            if (request !== this.comparisonRequest) return;
+            this.sellProcess.set(value);
+            this.sellProcessLoading.set(false);
+          },
+          error: () => {
+            if (request !== this.comparisonRequest) return;
+            this.sellProcessLoading.set(false);
+            this.sellProcessError.set('Sell-versus-process comparison could not be loaded.');
+          },
+        });
+      onCleanup(() => subscription.unsubscribe());
     });
   }
 
@@ -1071,6 +1315,11 @@ export class OpportunitiesPage {
     return value == null || !Number.isFinite(value) ? '--' : `${value.toFixed(2)}%`;
   }
 
+  priceChange(value: number | null): string {
+    if (value == null || !Number.isFinite(value)) return '--';
+    return `${value > 0 ? '+' : ''}${value.toFixed(2)}%`;
+  }
+
   scenarioLabel(): string {
     return this.response()?.scenario === 'QUANTITY_WEIGHTED_MEDIAN'
       ? 'quantity-weighted median'
@@ -1088,6 +1337,25 @@ export class OpportunitiesPage {
 
   selectGathering(activity: GatheringOpportunity): void {
     this.selectedGatheringKey.set(this.gatheringKey(activity));
+  }
+
+  setComparisonBatches(value: number | null): void {
+    if (value != null && Number.isSafeInteger(value) && value > 0) {
+      this.comparisonBatches.set(value);
+    }
+  }
+
+  processingRecipes(activity: GatheringOpportunity): CraftingOpportunity[] {
+    const itemId = this.itemId(activity.itemId);
+    if (itemId == null) return [];
+    return (this.response()?.crafting ?? [])
+      .filter((recipe) => recipe.direct.materials.some((material) => material.itemId === itemId))
+      .slice(0, 5);
+  }
+
+  openProcessingRecipe(activity: CraftingOpportunity): void {
+    this.view.set('CRAFTING');
+    this.selectedRecipeId.set(activity.recipeId);
   }
 
   gatheringKey(activity: GatheringOpportunity): string {
@@ -1182,6 +1450,51 @@ export class OpportunitiesPage {
       UNKNOWN: 'Unknown',
     };
     return labels[status] ?? 'Unknown';
+  }
+
+  craftingEligibilityLabel(activity: CraftingOpportunity): string {
+    if (activity.eligibilityReasons.includes('RECIPE_SKILL_REQUIREMENT_UNKNOWN')) {
+      return 'Skill requirement unknown';
+    }
+    if (activity.eligibilityReasons.includes('RECIPE_SKILL_REQUIREMENT_UNVERIFIED')) {
+      return 'Skill requirement unverified';
+    }
+    if (activity.eligibility === 'CONFIRMED') return 'Skill requirement met';
+    if (activity.eligibility === 'INELIGIBLE') return 'Skill requirement unmet';
+    if (activity.eligibilityReasons.includes('CHARACTER_NOT_SELECTED')) {
+      return 'Character not selected';
+    }
+    if (activity.eligibilityReasons.includes('CHARACTER_SKILL_UNKNOWN')) {
+      return 'Character skill unknown';
+    }
+    return this.eligibilityLabel(activity.eligibility);
+  }
+
+  gatheringEligibilityLabel(activity: GatheringOpportunity): string {
+    if (activity.eligibilityReasons.includes('CHARACTER_NOT_SELECTED')) {
+      return 'Character not selected';
+    }
+    if (activity.eligibilityReasons.includes('CHARACTER_SKILL_UNKNOWN')) {
+      return 'Character skill unknown';
+    }
+    if (activity.eligibilityReasons.includes('GATHERING_SKILL_REQUIREMENT_UNKNOWN')) {
+      return 'Skill requirement unknown';
+    }
+    if (activity.eligibilityReasons.includes('GATHERING_SKILL_REQUIREMENT_UNVERIFIED')) {
+      return 'Skill requirement unverified';
+    }
+    if (activity.eligibilityReasons.includes('CHARACTER_SKILL_BELOW_GATHERING_REQUIREMENT')) {
+      return 'Skill requirement unmet';
+    }
+    if (activity.eligibilityReasons.includes('REFERENCE_MARKS_INELIGIBLE')) {
+      return 'Reference marked ineligible';
+    }
+    if (activity.eligibilityReasons.includes('GATHERING_ELIGIBILITY_UNCONFIRMED')) {
+      return 'Skill met; reference unconfirmed';
+    }
+    return activity.eligibility === 'CONFIRMED'
+      ? 'Skill and reference confirmed'
+      : this.eligibilityLabel(activity.eligibility);
   }
 
   executionLabel(status: string): string {

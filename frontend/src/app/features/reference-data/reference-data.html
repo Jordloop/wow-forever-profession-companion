@@ -987,6 +987,12 @@
           {{ correction.profession || 'Profession unresolved' }} ·
           {{ subjectTypeLabel(correction.subjectType) }} · {{ fieldLabel(correction.fieldName) }}
         </p>
+        @if (correction.fieldName === 'eligibilityStatus') {
+          <p class="muted">
+            This is a general gathering reference status. Character eligibility is calculated
+            separately from verified minimum-skill requirements.
+          </p>
+        }
         @if (correction.resolutionIssue) {
           <p class="error" role="alert">{{ correction.resolutionIssue }}</p>
         }
@@ -1144,7 +1150,7 @@
               <th scope="col">Resource</th>
               <th scope="col">Profession</th>
               <th scope="col">Min. skill</th>
-              <th scope="col">Eligibility</th>
+              <th scope="col">Reference eligibility</th>
               <th scope="col">Evidence</th>
             </tr>
           </thead>
@@ -1200,8 +1206,12 @@
       <div class="selected-details">
         <h3>{{ assertion.displayName }}</h3>
         <p>
-          {{ assertion.profession }} · {{ eligibilityLabel(assertion.eligibilityStatus) }} · Min.
-          skill {{ formatMissing(assertion.minimumSkill) }}
+          {{ assertion.profession }} · Reference:
+          {{ eligibilityLabel(assertion.eligibilityStatus) }} · Min. skill
+          {{ formatMissing(assertion.minimumSkill) }}
+        </p>
+        <p class="muted">
+          Character eligibility is calculated separately from verified minimum-skill requirements.
         </p>
         <p>{{ verificationLabel(assertion.verificationStatus) }} · {{ assertion.provenance }}</p>
         @if (assertion.verificationStatus === 'USER_CONFIRMED') {
@@ -1282,7 +1292,7 @@
               <th scope="col">Resource</th>
               <th scope="col">Profession</th>
               <th scope="col">Min. skill</th>
-              <th scope="col">Eligibility</th>
+              <th scope="col">Reference eligibility</th>
               <th scope="col">Source</th>
             </tr>
           </thead>
@@ -1366,8 +1376,9 @@
         <div>
           <h2 id="gathering-form-title">Add gathering reference</h2>
           <p class="muted">
-            Record an existing catalog item and the generic GATHERING activity. Eligibility defaults
-            to unknown; no rates or unsupported activity types are inferred.
+            Record an existing catalog item and the generic GATHERING activity. Reference
+            eligibility defaults to unknown; character skill eligibility is calculated separately.
+            No rates or unsupported activity types are inferred.
           </p>
         </div>
         <button
@@ -1450,13 +1461,17 @@
           />
         </label>
         <label
-          >Eligibility
+          >Reference eligibility
           <select [(ngModel)]="assertionEligibility" [disabled]="saving()">
             <option value="UNKNOWN">Unknown</option>
             <option value="ELIGIBLE">Eligible</option>
             <option value="INELIGIBLE">Ineligible</option>
           </select>
         </label>
+        <p class="muted">
+          This records reference status only; it cannot override a character's verified minimum
+          skill requirement.
+        </p>
         <label
           >Evidence type
           <select [(ngModel)]="assertionEvidenceKind" [disabled]="saving()">
@@ -1607,6 +1622,12 @@
             />
           }
         </label>
+        @if (fieldName === 'eligibilityStatus') {
+          <p class="muted">
+            This is a general gathering reference status, not character-specific skill eligibility.
+            Available-now results still require verified, met skill requirements.
+          </p>
+        }
         <label
           >Evidence type
           <select [(ngModel)]="evidenceKind" [disabled]="saving()">

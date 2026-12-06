@@ -108,6 +108,14 @@ public class OpportunityService {
             List<String> limitations,
             List<String> warnings) {}
 
+    public record SellVersusProcessResponse(
+            ProfitabilityService.Response direct,
+            ProcessingCalculator.SellVersusProcess comparison,
+            String eligibility,
+            List<String> eligibilityReasons,
+            boolean skillRequirementsMet,
+            List<String> limitations) {}
+
     private static final class CraftCandidate {
         private final String recipeId;
         private final String profession;
@@ -149,7 +157,8 @@ public class OpportunityService {
         }
     }
 
-    private record EligibilityResult(String status, List<String> reasons) {}
+    private record EligibilityResult(
+            String status, List<String> reasons, boolean skillRequirementsMet) {}
     private record CraftSummary(
             Map<String, Object> fields, EligibilityResult eligibility) {}
     private record GatheringCandidate(
@@ -161,6 +170,7 @@ public class OpportunityService {
     private final ProfitabilityService profitability;
     private final AcquisitionService acquisition;
     private final HistoricalProfitabilityService historicalProfitability;
+    private final ProcessingCalculator processingCalculator = new ProcessingCalculator();
 
     public OpportunityService(
             EffectiveRecipeRead recipes,
@@ -175,6 +185,84 @@ public class OpportunityService {
         this.profitability = profitability;
         this.acquisition = acquisition;
         this.historicalProfitability = historicalProfitability;
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public SellVersusProcessResponse compareSellVersusProcess(
+            String recipeId,
+            long batches,
+            String scenarioValue,
+            UUID characterId,
+            String inventoryInterval) {
+        if (recipeId == null || recipeId.isBlank() || batches < 1) {
+            throw new InvalidRequestException("PROFITABILITY_REQUEST_INVALID",
+                    "A recipe and positive craft batch count are required.");
+        }
+        EconomicPolicy.PricingScenario scenario = EconomicPolicy.scenario(scenarioValue);
+        EconomicPolicy.validateInventoryInterval(inventoryInterval);
+        EffectiveRecipeRead.Recipe recipe = recipes.effectiveRecipe(recipeId).orElse(null);
+        ProfitabilityService.EvaluationContext context = profitability.evaluationContext(characterId);
+        ProfitabilityService.Response direct = profitability.calculate(
+                recipeId, batches, scenario, characterId, inventoryInterval, recipe, context);
+        if (recipe == null || direct.calculation() == null) {
+            return new SellVersusProcessResponse(direct, null, "UNKNOWN",
+                    List.of("RECIPE_OR_ACTIVITY_UNSUPPORTED"), false,
+                    List.of("SELL_VERSUS_PROCESS_UNAVAILABLE"));
+        }
+
+        String profession = text(recipe.fields().get("profession"));
+        Map<String, Integer> skills = characterId == null
+                ? Map.of() : professions.professionSkillsForCharacter(characterId);
+        EligibilityResult eligibility = craftEligibility(
+                recipe, profession, characterId, skills);
+
+        Map<Long, Map<String, Object>> materialReferences = new HashMap<>();
+        boolean materialReferenceComplete = !recipe.materials().isEmpty();
+        for (Map<String, Object> reference : recipe.materials()) {
+            Long itemId = positiveLong(reference.get("itemId"));
+            if (itemId == null || materialReferences.putIfAbsent(itemId, reference) != null) {
+                materialReferenceComplete = false;
+            }
+        }
+        if (materialReferences.size() != recipe.materials().size()
+                || direct.materials().size() != recipe.materials().size()) {
+            materialReferenceComplete = false;
+        }
+        List<ProcessingCalculator.Material> materialInputs = direct.materials().stream()
+                .map(material -> {
+                    Map<String, Object> reference = materialReferences.get(material.itemId());
+                    return new ProcessingCalculator.Material(
+                            material.itemId(),
+                            reference == null ? null : positiveInteger(reference.get("quantity")),
+                            material.inventory().quantity(),
+                            material.market().unitCopper());
+                })
+                .toList();
+
+        Long outputId = positiveLong(recipe.fields().get("outputItemId"));
+        Integer outputQuantity = positiveInteger(recipe.fields().get("outputQuantity"));
+        ProfitabilityService.OutputContext outputContext = direct.outputs().stream()
+                .filter(output -> outputId != null && output.itemId() == outputId)
+                .findFirst().orElse(null);
+        boolean outputReferenceComplete = outputId != null && outputContext != null;
+        List<ProcessingCalculator.Output> outputInputs = outputContext == null
+                ? List.of()
+                : List.of(new ProcessingCalculator.Output(
+                        outputContext.itemId(), outputQuantity, outputContext.market().unitCopper()));
+        ProcessingCalculator.SellVersusProcess comparison =
+                processingCalculator.compareSellVersusProcess(
+                        batches, materialInputs, outputInputs,
+                        materialReferenceComplete, outputReferenceComplete);
+        Set<String> limitations = new LinkedHashSet<>(direct.reasons());
+        limitations.add("SALES_PROBABILITY_UNKNOWN");
+        limitations.add("REALIZED_PROFIT_UNKNOWN");
+        return new SellVersusProcessResponse(
+                direct,
+                comparison,
+                eligibility.status(),
+                eligibility.reasons(),
+                eligibility.skillRequirementsMet(),
+                List.copyOf(limitations));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -382,7 +470,7 @@ public class OpportunityService {
                 .map(row -> new GatheringCandidate(
                         row, gatheringEligibility(row, characterId, skills)))
                 .filter(candidate -> includeEligibility(
-                        eligibilityFilter, candidate.eligibility(), true))
+                        eligibilityFilter, candidate.eligibility(), false))
                 .toList();
         List<GatheringCandidate> filteredGatheringRows = eligibleGatheringRows.stream()
                 .limit(MAX_CANDIDATES)
@@ -543,24 +631,25 @@ public class OpportunityService {
         Integer required = nonNegativeInteger(recipe.fields().get("learnedSkill"));
         Integer actual = skills.get(profession);
         if (characterId == null) {
-            return new EligibilityResult("UNKNOWN", List.of("CHARACTER_NOT_SELECTED"));
+            return new EligibilityResult("UNKNOWN", List.of("CHARACTER_NOT_SELECTED"), false);
         }
         if (actual == null) {
-            return new EligibilityResult("UNKNOWN", List.of("CHARACTER_SKILL_UNKNOWN"));
+            return new EligibilityResult("UNKNOWN", List.of("CHARACTER_SKILL_UNKNOWN"), false);
         }
         if (required == null) {
-            return new EligibilityResult("UNKNOWN", List.of("RECIPE_SKILL_REQUIREMENT_UNKNOWN"));
+            return new EligibilityResult("UNKNOWN", List.of("RECIPE_SKILL_REQUIREMENT_UNKNOWN"), false);
         }
         boolean verified = verifiedField(recipe.fields(), "learnedSkill");
         if (actual < required) {
             return new EligibilityResult(verified ? "INELIGIBLE" : "CONDITIONAL",
                     List.of(verified
                             ? "CHARACTER_SKILL_BELOW_RECIPE_REQUIREMENT"
-                            : "RECIPE_SKILL_REQUIREMENT_UNVERIFIED"));
+                            : "RECIPE_SKILL_REQUIREMENT_UNVERIFIED"), false);
         }
         return verified
-                ? new EligibilityResult("CONFIRMED", List.of())
-                : new EligibilityResult("CONDITIONAL", List.of("RECIPE_SKILL_REQUIREMENT_UNVERIFIED"));
+                ? new EligibilityResult("CONFIRMED", List.of(), true)
+                : new EligibilityResult("CONDITIONAL",
+                        List.of("RECIPE_SKILL_REQUIREMENT_UNVERIFIED"), false);
     }
 
     private static EligibilityResult gatheringEligibility(
@@ -570,34 +659,39 @@ public class OpportunityService {
         boolean eligibilityVerified = verifiedField(row, "eligibilityStatus");
         Integer required = nonNegativeInteger(row.get("minimumSkill"));
         Integer actual = skills.get(profession);
-        if ("INELIGIBLE".equals(status) && eligibilityVerified) {
-            return new EligibilityResult("INELIGIBLE", List.of("REFERENCE_MARKS_INELIGIBLE"));
-        }
         if (characterId == null) {
-            return new EligibilityResult("UNKNOWN", List.of("CHARACTER_NOT_SELECTED"));
+            return new EligibilityResult("UNKNOWN", List.of("CHARACTER_NOT_SELECTED"), false);
         }
         if (actual == null) {
-            return new EligibilityResult("UNKNOWN", List.of("CHARACTER_SKILL_UNKNOWN"));
+            return new EligibilityResult("UNKNOWN", List.of("CHARACTER_SKILL_UNKNOWN"), false);
         }
         if (required == null) {
-            return new EligibilityResult("UNKNOWN", List.of("GATHERING_SKILL_REQUIREMENT_UNKNOWN"));
+            return new EligibilityResult(
+                    "UNKNOWN", List.of("GATHERING_SKILL_REQUIREMENT_UNKNOWN"), false);
+        }
+        if (!verifiedField(row, "minimumSkill")) {
+            return new EligibilityResult("CONDITIONAL",
+                    List.of("GATHERING_SKILL_REQUIREMENT_UNVERIFIED"), false);
         }
         if (actual < required) {
-            return new EligibilityResult(eligibilityVerified ? "INELIGIBLE" : "CONDITIONAL",
-                    List.of(eligibilityVerified
-                            ? "CHARACTER_SKILL_BELOW_GATHERING_REQUIREMENT"
-                            : "GATHERING_REFERENCE_UNVERIFIED"));
+            return new EligibilityResult("INELIGIBLE",
+                    List.of("CHARACTER_SKILL_BELOW_GATHERING_REQUIREMENT"), false);
+        }
+        if ("INELIGIBLE".equals(status) && eligibilityVerified) {
+            return new EligibilityResult("INELIGIBLE",
+                    List.of("REFERENCE_MARKS_INELIGIBLE"), false);
         }
         if (!"ELIGIBLE".equals(status) || !eligibilityVerified) {
-            return new EligibilityResult("CONDITIONAL", List.of("GATHERING_ELIGIBILITY_UNCONFIRMED"));
+            return new EligibilityResult("CONDITIONAL",
+                    List.of("GATHERING_ELIGIBILITY_UNCONFIRMED"), true);
         }
-        return new EligibilityResult("CONFIRMED", List.of());
+        return new EligibilityResult("CONFIRMED", List.of(), true);
     }
 
     private static boolean includeEligibility(
             EligibilityFilter filter, EligibilityResult eligibility, boolean recipeKnowledgeUnknown) {
         return switch (filter) {
-            case AVAILABLE -> !"INELIGIBLE".equals(eligibility.status());
+            case AVAILABLE -> eligibility.skillRequirementsMet();
             case POTENTIAL -> !"CONFIRMED".equals(eligibility.status()) || recipeKnowledgeUnknown;
             case ALL -> true;
         };
@@ -609,7 +703,8 @@ public class OpportunityService {
         if (!(rawFields instanceof Map<?, ?> fields)) return false;
         Object rawValue = fields.get(fieldName);
         if (rawValue instanceof ReferenceEffectiveRead.FieldValue value) {
-            return "VERIFIED".equalsIgnoreCase(value.verificationStatus());
+            return "FOREVER_VERIFIED".equalsIgnoreCase(value.verificationStatus())
+                    || "USER_CONFIRMED".equalsIgnoreCase(value.verificationStatus());
         }
         return false;
     }

@@ -112,4 +112,61 @@ class ProcessingCalculatorTest {
         assertThrows(InvalidRequestException.class, () -> calculator.calculate(1,
                 List.of(new ProcessingCalculator.Material(1, 1, -1, 1L)), List.of()));
     }
+
+    @Test
+    void comparesSellingOwnedOreWithProcessingAndDistinguishesStackRounding() {
+        var result = calculator.compareSellVersusProcess(57,
+                List.of(new ProcessingCalculator.Material(2772, 1, 57, 369L)),
+                List.of(new ProcessingCalculator.Output(3575, 1, 460L)),
+                true, true);
+
+        assertEquals("351", result.sellingInputs().perCraft().value());
+        assertEquals("437", result.processingOutputs().perCraft().value());
+        assertEquals("86", result.processingAdvantagePerCraft().value());
+        assertEquals("20007", result.sellingInputs().requestedCrafts().value());
+        assertEquals("24909", result.processingOutputs().requestedCrafts().value());
+        assertEquals("4902", result.processingAdvantageRequested().value());
+        assertEquals("57", result.ownedCraftsAvailable().value());
+        assertEquals("20007", result.sellingInputs().ownedStock().value());
+        assertEquals("24909", result.processingOutputs().ownedStock().value());
+        assertEquals("4902", result.processingAdvantageOwnedStock().value());
+        assertEquals("4927", result.singleStackProcessingAdvantageRequested().value());
+    }
+
+    @Test
+    void retainsUnknownInventoryAndMarketPricesInSellVersusProcessResults() {
+        var result = calculator.compareSellVersusProcess(2,
+                List.of(new ProcessingCalculator.Material(1, 2, null, 369L)),
+                List.of(new ProcessingCalculator.Output(2, 1, null)),
+                true, true);
+
+        assertEquals("702", result.sellingInputs().perCraft().value());
+        assertNull(result.processingOutputs().perCraft().value());
+        assertTrue(result.processingOutputs().perCraft().reasons().contains("MARKET_PRICE_UNKNOWN"));
+        assertNull(result.ownedCraftsAvailable().value());
+        assertTrue(result.ownedCraftsAvailable().reasons().contains("INVENTORY_QUANTITY_UNKNOWN"));
+        assertNull(result.processingAdvantageOwnedStock().value());
+        assertTrue(result.processingAdvantageOwnedStock().reasons()
+                .contains("INVENTORY_QUANTITY_UNKNOWN"));
+    }
+
+    @Test
+    void processesMultipleInputsAndOutputsAndSellsOwnedRemainders() {
+        var result = calculator.compareSellVersusProcess(4,
+                List.of(
+                        new ProcessingCalculator.Material(1, 2, 10, 100L),
+                        new ProcessingCalculator.Material(2, 1, 4, 50L)),
+                List.of(
+                        new ProcessingCalculator.Output(3, 1, 200L),
+                        new ProcessingCalculator.Output(4, 2, 100L)),
+                true, true);
+
+        assertEquals("238", result.sellingInputs().perCraft().value());
+        assertEquals("380", result.processingOutputs().perCraft().value());
+        assertEquals("142", result.processingAdvantagePerCraft().value());
+        assertEquals("4", result.ownedCraftsAvailable().value());
+        assertEquals("1142", result.sellingInputs().ownedStock().value());
+        assertEquals("1710", result.processingOutputs().ownedStock().value());
+        assertEquals("568", result.processingAdvantageOwnedStock().value());
+    }
 }

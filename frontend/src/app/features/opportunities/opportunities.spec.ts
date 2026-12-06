@@ -16,6 +16,7 @@ import {
   type ProfitabilityAmount,
   type ProfitabilityMarket,
   type ProfitabilityResponse,
+  type SellVersusProcessResponse,
   type ProfessionRecipe,
   type ProfessionReference,
   type OpportunityEligibilityFilter,
@@ -114,6 +115,37 @@ function estimate(
       netSaleProceeds: amount('190'),
       economicProfit: amount(profit, profit === null ? ['MARKET_PRICE_UNKNOWN'] : []),
     },
+  };
+}
+
+function sellVersusProcess(recipeId: string, batches: number): SellVersusProcessResponse {
+  const proceeds = (perCraft: string, requestedCrafts: string, ownedStock: string) => ({
+    perCraft: amount(perCraft),
+    singleStackPerCraft: amount(perCraft),
+    requestedCrafts: amount(requestedCrafts),
+    singleStackRequestedCrafts: amount(requestedCrafts === '20007' ? '19982' : requestedCrafts),
+    ownedStock: amount(ownedStock),
+    singleStackOwnedStock: amount(ownedStock === '20007' ? '19982' : ownedStock),
+  });
+  return {
+    direct: estimate(recipeId, 'Tailoring', 'Tailoring Shirt', '100'),
+    comparison: {
+      ownedCraftsAvailable: amount('57'),
+      sellingInputs: proceeds('351', String(351 * batches), '20007'),
+      processingOutputs: proceeds('437', String(437 * batches), '24909'),
+      processingAdvantagePerCraft: amount('86'),
+      singleStackProcessingAdvantagePerCraft: amount('86'),
+      processingAdvantageRequested: amount(String(86 * batches)),
+      singleStackProcessingAdvantageRequested: amount(
+        batches === 57 ? '4927' : String(86 * batches),
+      ),
+      processingAdvantageOwnedStock: amount('4902'),
+      singleStackProcessingAdvantageOwnedStock: amount('4927'),
+    },
+    eligibility: 'CONFIRMED',
+    eligibilityReasons: [],
+    skillRequirementsMet: true,
+    limitations: ['SALES_PROBABILITY_UNKNOWN', 'REALIZED_PROFIT_UNKNOWN'],
   };
 }
 
@@ -288,9 +320,7 @@ function historicalPricePeriod(
   sufficientCoverage: boolean,
   expectedObservationCount: number,
 ): HistoricalMarketPricePeriod {
-  const validObservationCount = sufficientCoverage
-    ? Math.ceil(expectedObservationCount * 0.7)
-    : 0;
+  const validObservationCount = sufficientCoverage ? Math.ceil(expectedObservationCount * 0.7) : 0;
   return {
     medianHistoricalPriceCopper: amount(median),
     currentPriceCopper: amount('125'),
@@ -393,6 +423,7 @@ describe('OpportunitiesPage', () => {
     character: ReturnType<typeof vi.fn>;
     profitability: ReturnType<typeof vi.fn>;
     acquisition: ReturnType<typeof vi.fn>;
+    sellVersusProcess: ReturnType<typeof vi.fn>;
     market: ReturnType<typeof vi.fn>;
     item: ReturnType<typeof vi.fn>;
     watchlist: ReturnType<typeof vi.fn>;
@@ -426,6 +457,7 @@ describe('OpportunitiesPage', () => {
       ),
       profitability: vi.fn(() => of(estimate('TAILOR-1', 'Tailoring', 'Tailoring Shirt', '100'))),
       acquisition: vi.fn(),
+      sellVersusProcess: vi.fn((recipeId, batches) => of(sellVersusProcess(recipeId, batches))),
       market: vi.fn(() => of(liveMarket)),
       item: vi.fn(() => of({ id: 2770, name: 'Copper Ore', vendorSellCopper: 2 })),
       watchlist: vi.fn(() => of([])),
@@ -455,7 +487,9 @@ describe('OpportunitiesPage', () => {
     expect(fixture.nativeElement.textContent).toContain('Conditional');
     expect(fixture.nativeElement.textContent).toContain('Material acquisition:');
     expect(fixture.nativeElement.textContent).toContain('Incomplete estimate');
-    expect(fixture.nativeElement.textContent).toContain('Known skill eligibility: Conditional');
+    expect(fixture.nativeElement.textContent).toContain(
+      'Character skill requirements: Conditional',
+    );
     expect(fixture.nativeElement.textContent).toContain('Recipe knowledge is not tracked');
     expect(fixture.nativeElement.textContent).toContain('Character eligibility');
     expect(fixture.nativeElement.textContent).toContain('Current ranking');
@@ -687,5 +721,42 @@ describe('OpportunitiesPage', () => {
     expect(fixture.nativeElement.textContent).toContain('View resource in Market');
     expect(api.market).toHaveBeenCalledWith(2770);
     expect(api.item).toHaveBeenCalledWith(2770);
+  });
+
+  it('shows signed historical changes and links gathering materials to processing comparisons', async () => {
+    const gatheringTab = (
+      Array.from(fixture.nativeElement.querySelectorAll('.tabs button')) as HTMLButtonElement[]
+    ).find((button) => button.textContent?.trim() === 'Gathering') as HTMLButtonElement;
+    gatheringTab.click();
+    await settle();
+
+    expect(fixture.nativeElement.textContent).toContain('+13.64%');
+    expect(fixture.nativeElement.querySelector('.detail-panel h2')?.textContent).toContain(
+      'Copper Ore',
+    );
+    const compareButton = (
+      Array.from(
+        fixture.nativeElement.querySelectorAll('.related-processing button'),
+      ) as HTMLButtonElement[]
+    )[0];
+    expect(compareButton.textContent).toContain('Compare Tailoring Shirt');
+    compareButton.click();
+    await settle();
+
+    expect(fixture.nativeElement.textContent).toContain('Sell inputs or process?');
+    expect(fixture.nativeElement.textContent).toContain('3s 51c');
+    expect(fixture.nativeElement.textContent).toContain('4s 37c');
+    expect(fixture.nativeElement.textContent).toContain('86c');
+    expect(api.sellVersusProcess).toHaveBeenLastCalledWith('TAILOR-1', 1, 'LOWEST_ASK', null, '7');
+
+    const batches = fixture.nativeElement.querySelector(
+      '.sell-process-details input[type="number"]',
+    ) as HTMLInputElement;
+    batches.value = '57';
+    batches.dispatchEvent(new Event('input'));
+    await settle();
+    expect(api.sellVersusProcess).toHaveBeenLastCalledWith('TAILOR-1', 57, 'LOWEST_ASK', null, '7');
+    expect(fixture.nativeElement.textContent).toContain('49s 2c');
+    expect(fixture.nativeElement.textContent).toContain('49s 27c');
   });
 });

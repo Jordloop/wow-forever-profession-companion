@@ -96,15 +96,14 @@ export function formatEconomicAmount(amount: ProfitabilityAmount | null | undefi
         {{ formatMissing(item.outputItemName) }}
       </p>
       <p>
-        Known skill eligibility: {{ opportunityEligibilityText() }}
+        Character skill requirements: {{ opportunityEligibilityText() }}
         @if (opportunityExecutionStatus()) {
           · Character execution: {{ opportunityExecutionText() }}
         }
         · Complete crafts supported: {{ count(crafts()) }}
       </p>
       @if (
-        opportunityEligibilityReasons().length ||
-        opportunityExecutionStatus() === 'CONDITIONAL'
+        opportunityEligibilityReasons().length || opportunityExecutionStatus() === 'CONDITIONAL'
       ) {
         <p class="warning">
           @if (opportunityEligibilityReasons().length) {
@@ -587,11 +586,16 @@ export function formatEconomicAmount(amount: ProfitabilityAmount | null | undefi
     } @else if (reference(); as item) {
       <h2>{{ referenceName(item) }}</h2>
       <p>
-        Minimum skill: {{ count(item.minimumSkill) }} · Eligibility:
-        {{ opportunityEligibilityText() }}
+        Minimum skill: {{ count(item.minimumSkill) }} · Reference eligibility:
+        {{ eligibility(item) }}
       </p>
-      @if (opportunityEligibilityReasons().length) {
-        <p class="warning">Eligibility limits: {{ reasons(opportunityEligibilityReasons()) }}</p>
+      @if (opportunityEligibilityStatus()) {
+        <p>Character skill eligibility: {{ opportunityEligibilityText() }}</p>
+        @if (opportunityEligibilityReasons().length) {
+          <p class="warning">
+            Skill or reference limitations: {{ reasons(opportunityEligibilityReasons()) }}
+          </p>
+        }
       }
       @if (resourceId(); as itemId) {
         <button

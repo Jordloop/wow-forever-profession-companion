@@ -57,6 +57,37 @@ function historicalProfit(median: string | null, valid: number, expected: number
   };
 }
 
+function sellVersusProcess(batches: number) {
+  const advantage = 86 * batches;
+  const amountValue = (value: number) => amount(String(value));
+  const proceeds = (perCraft: number, total: number) => ({
+    perCraft: amountValue(perCraft),
+    singleStackPerCraft: amountValue(perCraft),
+    requestedCrafts: amountValue(total),
+    singleStackRequestedCrafts: amountValue(total + 25),
+    ownedStock: amountValue(total),
+    singleStackOwnedStock: amountValue(total + 25),
+  });
+  return {
+    direct: { policy: { saleCutPercent: 5 }, warnings: [] },
+    comparison: {
+      ownedCraftsAvailable: amount('57'),
+      sellingInputs: proceeds(351, 351 * batches),
+      processingOutputs: proceeds(437, 437 * batches),
+      processingAdvantagePerCraft: amount('86'),
+      singleStackProcessingAdvantagePerCraft: amount('86'),
+      processingAdvantageRequested: amountValue(advantage),
+      singleStackProcessingAdvantageRequested: amountValue(advantage + 25),
+      processingAdvantageOwnedStock: amount('4902'),
+      singleStackProcessingAdvantageOwnedStock: amount('4927'),
+    },
+    eligibility: 'VERIFIED',
+    eligibilityReasons: [],
+    skillRequirementsMet: true,
+    limitations: ['SALES_PROBABILITY_UNKNOWN', 'REALIZED_PROFIT_UNKNOWN'],
+  };
+}
+
 function opportunities(url: URL) {
   const profession = url.searchParams.get('profession');
   const scenario = url.searchParams.get('scenario') ?? 'LOWEST_ASK';
@@ -239,7 +270,7 @@ function opportunities(url: URL) {
           minimumSkill: 1,
           rankCap: null,
           eligibilityStatus: 'ELIGIBLE',
-          verificationStatus: 'VERIFIED',
+          verificationStatus: 'FOREVER_VERIFIED',
           provenance: 'Synthetic E2E fixture',
           fields: {},
         },
@@ -252,6 +283,7 @@ function opportunities(url: URL) {
 
 test('renders ranked views, scenario filters, and responsive details', async ({ page }) => {
   const requestedScenarios: string[] = [];
+  const comparisonBatches: string[] = [];
   await page.route('**/api/v1/opportunities**', async (route) => {
     const url = new URL(route.request().url());
     requestedScenarios.push(url.searchParams.get('scenario') ?? '');
@@ -259,6 +291,16 @@ test('renders ranked views, scenario filters, and responsive details', async ({ 
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify(opportunities(url)),
+    });
+  });
+  await page.route('**/api/v1/opportunities/recipes/**/sell-versus-process**', async (route) => {
+    const url = new URL(route.request().url());
+    const batches = url.searchParams.get('batches') ?? '1';
+    comparisonBatches.push(batches);
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(sellVersusProcess(Number(batches))),
     });
   });
   await page.route('**/api/v1/markets/watchlist', (route) => route.fulfill({ json: [] }));
@@ -306,6 +348,11 @@ test('renders ranked views, scenario filters, and responsive details', async ({ 
   await expect(page.locator('.detail-panel h2')).toHaveText('Smelt Bronze');
   await page.getByRole('button', { name: 'Weave Linen Bag', exact: true }).click();
   await expect(page.locator('.detail-panel h2')).toHaveText('Weave Linen Bag');
+  await expect(page.getByRole('heading', { name: 'Sell inputs or process?' })).toBeVisible();
+  await page.getByLabel('Craft quantity').fill('57');
+  await expect.poll(() => comparisonBatches.at(-1)).toBe('57');
+  await expect(page.locator('.processing-advantage dd').nth(0)).toHaveText('86c');
+  await expect(page.locator('.processing-advantage dd').nth(1)).toHaveText('49s 2c');
   await page.getByLabel('Profession filter').selectOption('Tailoring');
   await expect(page.locator('table[aria-label="Crafting opportunities"] tbody tr')).toHaveCount(1);
   await page.getByLabel('Pricing scenario').selectOption('QUANTITY_WEIGHTED_MEDIAN');
@@ -315,7 +362,9 @@ test('renders ranked views, scenario filters, and responsive details', async ({ 
 
   await page.getByRole('button', { name: 'Gathering', exact: true }).click();
   await expect(page.locator('table[aria-label="Gathering opportunities"]')).toBeVisible();
-  await expect(page.getByText('Estimated market value per item')).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Current value / unit' })).toBeVisible();
+  await page.getByRole('button', { name: 'Copper Ore', exact: true }).click();
+  await expect(page.locator('.detail-panel > h2')).toHaveText('Copper Ore');
   await expect(page.getByRole('link', { name: 'View resource in Market' })).toHaveAttribute(
     'href',
     /itemId=2770/,

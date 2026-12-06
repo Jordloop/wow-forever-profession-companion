@@ -197,6 +197,36 @@ export interface ProfitabilityResponse {
   } | null;
 }
 
+export interface SellVersusProcessProceeds {
+  perCraft: ProfitabilityAmount;
+  singleStackPerCraft: ProfitabilityAmount;
+  requestedCrafts: ProfitabilityAmount;
+  singleStackRequestedCrafts: ProfitabilityAmount;
+  ownedStock: ProfitabilityAmount;
+  singleStackOwnedStock: ProfitabilityAmount;
+}
+
+export interface SellVersusProcessComparison {
+  ownedCraftsAvailable: ProfitabilityAmount;
+  sellingInputs: SellVersusProcessProceeds;
+  processingOutputs: SellVersusProcessProceeds;
+  processingAdvantagePerCraft: ProfitabilityAmount;
+  singleStackProcessingAdvantagePerCraft: ProfitabilityAmount;
+  processingAdvantageRequested: ProfitabilityAmount;
+  singleStackProcessingAdvantageRequested: ProfitabilityAmount;
+  processingAdvantageOwnedStock: ProfitabilityAmount;
+  singleStackProcessingAdvantageOwnedStock: ProfitabilityAmount;
+}
+
+export interface SellVersusProcessResponse {
+  direct: ProfitabilityResponse;
+  comparison: SellVersusProcessComparison | null;
+  eligibility: string;
+  eligibilityReasons: string[];
+  skillRequirementsMet: boolean;
+  limitations: string[];
+}
+
 export interface AcquisitionStep {
   action: 'USE_OWNED' | 'BUY' | 'CRAFT' | 'USE_SURPLUS';
   itemId: number;
@@ -777,6 +807,25 @@ export class ApiService {
     if (characterId) params['characterId'] = characterId;
     return this.http.get<AcquisitionResponse>(
       `/api/v1/profitability/recipes/${encodeURIComponent(recipeId)}/acquisition`,
+      { params },
+    );
+  }
+
+  sellVersusProcess(
+    recipeId: string,
+    batches: number,
+    scenario: PricingScenario,
+    characterId: string | null,
+    inventoryFreshnessInterval: string,
+  ) {
+    const params: Record<string, string> = {
+      batches: String(batches),
+      scenario,
+      inventoryFreshnessInterval,
+    };
+    if (characterId) params['characterId'] = characterId;
+    return this.http.get<SellVersusProcessResponse>(
+      `/api/v1/opportunities/recipes/${encodeURIComponent(recipeId)}/sell-versus-process`,
       { params },
     );
   }

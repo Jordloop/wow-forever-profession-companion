@@ -81,7 +81,8 @@ class OpportunityServiceTest {
 
     @Test
     void discoversSyntheticCraftingOnlyProfessionAndRanksDeterministically() {
-        var result = service.discover(null, null, "LOWEST_ASK", "7", false, 50);
+        var result = service.discover(null, null, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.ALL, 50);
 
         assertEquals(List.of("Herbalism", "Runecrafting", "Tailoring"), result.availableProfessions());
         assertEquals(List.of(CRAFTING, INTERMEDIATE, "loss-recipe", "rune-cloak"),
@@ -123,7 +124,8 @@ class OpportunityServiceTest {
     void preservesConditionalEligibilityUnknownInventoryAndIncompleteEconomics() {
         when(inventory.inventoryForCharacter(characterId)).thenReturn(Map.of());
         var result = service.discover(
-                "Runecrafting", characterId, "QUANTITY_WEIGHTED_MEDIAN", "7", false, 50);
+                "Runecrafting", characterId, "QUANTITY_WEIGHTED_MEDIAN", "7", false,
+                OpportunityService.EligibilityFilter.ALL, 50);
 
         var opportunity = result.crafting().getFirst();
         assertEquals("CONDITIONAL", opportunity.eligibility());
@@ -138,7 +140,8 @@ class OpportunityServiceTest {
     @Test
     void gatheringRankingUsesRequestedPriceAndKeepsUnknownValuesLast() {
         var result = service.discover(
-                "Herbalism", null, "QUANTITY_WEIGHTED_MEDIAN", "7", false, 50);
+                "Herbalism", null, "QUANTITY_WEIGHTED_MEDIAN", "7", false,
+                OpportunityService.EligibilityFilter.ALL, 50);
 
         assertEquals(List.of("201", "202"), result.gathering().stream()
                 .map(OpportunityService.GatheringOpportunity::itemId).toList());
@@ -171,7 +174,8 @@ class OpportunityServiceTest {
         snapshot(106, 20L, 20L, NOW.minusSeconds(60));
         snapshot(107, 20L, 20L, NOW.minusSeconds(60));
 
-        var ties = service.discover(null, null, "LOWEST_ASK", "7", false, 50);
+        var ties = service.discover(null, null, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.ALL, 50);
         assertEquals(List.of("tie-a", "tie-z"), ties.crafting().stream()
                 .map(OpportunityService.CraftingOpportunity::recipeId).toList());
     }
@@ -180,7 +184,8 @@ class OpportunityServiceTest {
     void rejectsUnsupportedLimitAndKeepsKnownLossSeparateFromUnknownEstimate() {
         assertThrows(InvalidRequestException.class,
                 () -> service.discover(null, null, "LOWEST_ASK", "7", false, 101));
-        var result = service.discover(null, null, "LOWEST_ASK", "7", false, 50);
+        var result = service.discover(null, null, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.ALL, 50);
         assertEquals("PROFITABLE", result.crafting().get(1).profitabilityStatus());
         assertEquals("UNPROFITABLE", result.crafting().get(2).profitabilityStatus());
         assertEquals("INCOMPLETE", result.crafting().getLast().profitabilityStatus());
@@ -199,7 +204,8 @@ class OpportunityServiceTest {
                     List.of(Map.of("itemId", COTTON, "name", "Cotton", "quantity", 1)));
         }
 
-        var result = service.discover("Tailoring", null, "LOWEST_ASK", "7", false, 100);
+        var result = service.discover("Tailoring", null, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.ALL, 100);
 
         assertTrue(result.candidateLimitReached());
         assertTrue(result.resultsTruncated());
@@ -235,12 +241,122 @@ class OpportunityServiceTest {
         when(recipes.effectiveRecipeSummaries()).thenReturn(
                 List.of(recipe(CRAFTING, "Tailoring", CLOAK, "Cloak", 20)));
         var withoutCharacter = service.discover("Tailoring", null, "LOWEST_ASK", "7", false,
-                OpportunityService.EligibilityFilter.AVAILABLE, 50);
+                OpportunityService.EligibilityFilter.ALL, 50);
         assertEquals("UNKNOWN", withoutCharacter.crafting().getFirst().eligibility());
         assertEquals(List.of("CHARACTER_NOT_SELECTED"),
                 withoutCharacter.crafting().getFirst().eligibilityReasons());
-        assertEquals(OpportunityService.EligibilityFilter.AVAILABLE,
+        assertEquals(OpportunityService.EligibilityFilter.ALL,
                 withoutCharacter.eligibilityFilter());
+    }
+
+    @Test
+    void availableRequiresVerifiedSkillAndManualGatheringStatusCannotOverrideSkillGap() {
+        when(recipes.effectiveRecipeSummaries()).thenReturn(List.of(
+                recipe("verified-skill", "Tailoring", 301, "Verified", 20),
+                unverifiedRecipe("unverified-skill", "Tailoring", 302, "Unverified", 0),
+                recipeWithUnknownSkill("unknown-skill", "Tailoring", 303, "Unknown")));
+        when(references.professionReference("")).thenReturn(List.of(
+                gathering("Mining", "2770", "Copper Ore", 65, "ELIGIBLE", false),
+                gathering("Mining", "2772", "Copper Vein", 1, "ELIGIBLE", false),
+                gatheringWithUnverifiedSkill("Mining", "2771", "Tin Ore",
+                        null, "ELIGIBLE", false)));
+        when(professions.professionSkillsForCharacter(characterId)).thenReturn(Map.of(
+                "Tailoring", 100, "Mining", 1));
+
+        var available = service.discover(null, characterId, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.AVAILABLE, 50);
+        var potential = service.discover(null, characterId, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.POTENTIAL, 50);
+        var withoutCharacter = service.discover(null, null, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.AVAILABLE, 50);
+
+        assertEquals(List.of("verified-skill"), available.crafting().stream()
+                .map(OpportunityService.CraftingOpportunity::recipeId).toList());
+        assertEquals(List.of("2772"), available.gathering().stream()
+                .map(OpportunityService.GatheringOpportunity::itemId).toList());
+        assertEquals(List.of("GATHERING_ELIGIBILITY_UNCONFIRMED"),
+                available.gathering().getFirst().eligibilityReasons());
+        assertTrue(potential.crafting().stream()
+                .anyMatch(item -> "unverified-skill".equals(item.recipeId())));
+        assertTrue(potential.crafting().stream()
+                .anyMatch(item -> "unknown-skill".equals(item.recipeId())));
+        assertEquals(3, potential.gathering().size());
+        assertEquals(List.of("CHARACTER_SKILL_BELOW_GATHERING_REQUIREMENT"),
+                potential.gathering().stream().filter(item -> "2770".equals(item.itemId()))
+                        .findFirst().orElseThrow().eligibilityReasons());
+        assertEquals(List.of("GATHERING_SKILL_REQUIREMENT_UNKNOWN"),
+                potential.gathering().stream().filter(item -> "2771".equals(item.itemId()))
+                        .findFirst().orElseThrow().eligibilityReasons());
+        assertTrue(withoutCharacter.crafting().isEmpty());
+        assertTrue(withoutCharacter.gathering().isEmpty());
+    }
+
+    @Test
+    void acceptsUserConfirmedSkillEvidenceAsVerified() {
+        String recipeId = "user-confirmed-skill";
+        when(recipes.effectiveRecipeSummaries()).thenReturn(List.of(
+                recipeWithSkillStatus(
+                        recipeId, "Tailoring", 304, "Confirmed", 20, "USER_CONFIRMED")));
+        when(recipes.effectiveRecipeMaterials(recipeId)).thenReturn(List.of(
+                Map.of("itemId", COTTON, "name", "Cotton", "quantity", 1)));
+
+        var result = service.discover("Tailoring", characterId, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.AVAILABLE, 50);
+
+        assertEquals(List.of(recipeId), result.crafting().stream()
+                .map(OpportunityService.CraftingOpportunity::recipeId).toList());
+        assertEquals("CONFIRMED", result.crafting().getFirst().eligibility());
+    }
+
+    @Test
+    void excludesUnverifiedCandidatesBeforeCraftingAndGatheringLimits() {
+        List<Map<String, Object>> candidates = java.util.stream.IntStream.range(0, 301)
+                .mapToObj(index -> index == 300
+                        ? recipe("candidate-300", "Tailoring", 30300, "Verified", 0)
+                        : unverifiedRecipe("candidate-" + String.format("%03d", index),
+                                "Tailoring", 30000L + index, "Unverified", 0))
+                .toList();
+        when(recipes.effectiveRecipeSummaries()).thenReturn(candidates);
+        when(references.professionReference("")).thenReturn(java.util.stream.IntStream.range(0, 301)
+                .mapToObj(index -> index == 300
+                        ? gathering("Mining", "30300", "Verified Ore", 0, "ELIGIBLE", false)
+                        : gatheringWithUnverifiedSkill("Mining", String.valueOf(30000 + index),
+                                "Unverified Ore", 0, "ELIGIBLE", false, false))
+                .toList());
+        when(professions.professionSkillsForCharacter(characterId)).thenReturn(Map.of(
+                "Tailoring", 100, "Mining", 100));
+
+        var result = service.discover(null, characterId, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.AVAILABLE, 100);
+
+        assertFalse(result.candidateLimitReached());
+        assertEquals(List.of("candidate-300"), result.crafting().stream()
+                .map(OpportunityService.CraftingOpportunity::recipeId).toList());
+        assertEquals(List.of("30300"), result.gathering().stream()
+                .map(OpportunityService.GatheringOpportunity::itemId).toList());
+    }
+
+    @Test
+    void sellVersusProcessUsesCurrentScenarioInventoryAndVerifiedSkillEligibility() {
+        Map<String, Object> recipe = recipe(CRAFTING, "Tailoring", CLOAK, "Cloak", 20);
+        when(recipes.effectiveRecipe(CRAFTING)).thenReturn(Optional.of(
+                new EffectiveRecipeRead.Recipe(recipe, List.of(
+                        Map.of("itemId", CLOTH, "name", "Cloth", "quantity", 1)))));
+        when(inventory.inventoryForCharacter(characterId)).thenReturn(Map.of(
+                CLOTH, new CharacterInventoryRead.Entry(57, NOW)));
+        when(professions.professionSkillsForCharacter(characterId)).thenReturn(Map.of("Tailoring", 100));
+        snapshot(CLOTH, 369L, 369L, NOW.minusSeconds(60));
+        snapshot(CLOAK, 460L, 460L, NOW.minusSeconds(60));
+
+        var result = service.compareSellVersusProcess(
+                CRAFTING, 57, "LOWEST_ASK", characterId, "7");
+
+        assertEquals("CONFIRMED", result.eligibility());
+        assertTrue(result.skillRequirementsMet());
+        assertEquals("351", result.comparison().sellingInputs().perCraft().value());
+        assertEquals("437", result.comparison().processingOutputs().perCraft().value());
+        assertEquals("4902", result.comparison().processingAdvantageRequested().value());
+        assertEquals("57", result.comparison().ownedCraftsAvailable().value());
     }
 
     @Test
@@ -330,26 +446,76 @@ class OpportunityServiceTest {
                                 : unverifiedField(learnedSkill)));
     }
 
+    private static Map<String, Object> recipeWithSkillStatus(
+            String id,
+            String profession,
+            long outputItemId,
+            String name,
+            int learnedSkill,
+            String verificationStatus) {
+        Map<String, Object> fields = new java.util.LinkedHashMap<>(
+                recipe(id, profession, outputItemId, name, learnedSkill));
+        fields.put("effectiveFields", Map.of(
+                "learnedSkill", verifiedField(learnedSkill, verificationStatus)));
+        return fields;
+    }
+
+    private static Map<String, Object> recipeWithUnknownSkill(
+            String id, String profession, long outputItemId, String name) {
+        Map<String, Object> fields = new java.util.LinkedHashMap<>();
+        fields.put("id", id);
+        fields.put("profession", profession);
+        fields.put("name", name);
+        fields.put("outputItemId", outputItemId);
+        fields.put("outputItemName", name);
+        fields.put("outputQuantity", 1);
+        fields.put("learnedSkill", null);
+        fields.put("effectiveFields", Map.of("learnedSkill", unverifiedField(0)));
+        return fields;
+    }
+
     private static Map<String, Object> gathering(
             String profession, String itemId, String name, int minimumSkill,
             String eligibility, boolean verified) {
-        return Map.of(
-                "profession", profession,
-                "subjectType", "gathering",
-                "subjectKey", itemId,
-                "displayName", name,
-                "minimumSkill", minimumSkill,
-                "eligibilityStatus", eligibility,
-                "fields", Map.of(
-                        "minimumSkill", verifiedField(minimumSkill),
-                        "eligibilityStatus", verified
+        return gatheringWithUnverifiedSkill(
+                profession, itemId, name, minimumSkill, eligibility, verified, true);
+    }
+
+    private static Map<String, Object> gatheringWithUnverifiedSkill(
+            String profession, String itemId, String name, Integer minimumSkill,
+            String eligibility, boolean eligibilityVerified) {
+        return gatheringWithUnverifiedSkill(
+                profession, itemId, name, minimumSkill, eligibility, eligibilityVerified, false);
+    }
+
+    private static Map<String, Object> gatheringWithUnverifiedSkill(
+            String profession, String itemId, String name, Integer minimumSkill,
+            String eligibility, boolean eligibilityVerified, boolean skillVerified) {
+        Map<String, Object> fields = new java.util.LinkedHashMap<>();
+        fields.put("profession", profession);
+        fields.put("subjectType", "gathering");
+        fields.put("subjectKey", itemId);
+        fields.put("displayName", name);
+        fields.put("minimumSkill", minimumSkill);
+        fields.put("eligibilityStatus", eligibility);
+        fields.put("fields", Map.of(
+                "minimumSkill", skillVerified
+                                ? verifiedField(minimumSkill)
+                                : unverifiedField(minimumSkill == null ? 0 : minimumSkill),
+                "eligibilityStatus", eligibilityVerified
                                 ? verifiedField(eligibility)
                                 : unverifiedField(eligibility)));
+        return fields;
     }
 
     private static ReferenceEffectiveRead.FieldValue verifiedField(Object value) {
+        return verifiedField(value, "FOREVER_VERIFIED");
+    }
+
+    private static ReferenceEffectiveRead.FieldValue verifiedField(
+            Object value, String verificationStatus) {
         return new ReferenceEffectiveRead.FieldValue(
-                value, List.of(), List.of(), value, "PRIMARY_SOURCE", "VERIFIED",
+                value, List.of(), List.of(), value, "PRIMARY_SOURCE", verificationStatus,
                 "Fixture", "Fixture", NOW, NOW, null, null, null, null, false);
     }
 

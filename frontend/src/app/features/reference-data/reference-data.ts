@@ -1257,7 +1257,7 @@ export class ReferenceDataPage {
       displayName: 'Display name',
       minimumSkill: 'Minimum skill',
       rankCap: 'Rank cap',
-      eligibilityStatus: 'Eligibility',
+      eligibilityStatus: 'Reference eligibility',
       learnedSkill: 'Required skill',
       outputQuantity: 'Output quantity',
       outputItemId: 'Output item',
@@ -1823,7 +1823,7 @@ export class ReferenceDataPage {
         return [{ value: 'quantity', label: 'Material quantity' }];
       case 'gathering':
         return [
-          { value: 'eligibilityStatus', label: 'Eligibility' },
+          { value: 'eligibilityStatus', label: 'Reference eligibility' },
           { value: 'minimumSkill', label: 'Minimum skill' },
         ];
       default:

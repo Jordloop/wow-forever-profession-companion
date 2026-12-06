@@ -775,6 +775,7 @@ describe('ReferenceDataPage', () => {
     expect(fixture.componentInstance.fieldValue('minimumSkill', 0)).toBe('0');
     expect(fixture.componentInstance.fieldValue('minimumSkill', null)).toBe('--');
     expect(fixture.componentInstance.fieldValue('eligibilityStatus', 'UNKNOWN')).toBe('Unknown');
+    expect(fixture.componentInstance.fieldLabel('eligibilityStatus')).toBe('Reference eligibility');
   });
 
   it('keeps provider links out of default tables while retaining detailed provenance', () => {
