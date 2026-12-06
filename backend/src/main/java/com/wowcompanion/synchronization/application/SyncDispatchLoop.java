@@ -192,13 +192,8 @@ public class SyncDispatchLoop {
     }
 
     private void scheduleDueWorkflows() {
-        for (SyncWorkflow workflow : SyncWorkflow.values()) {
-            if (workflow.marketScoped()) {
-                service.defaultMarket().ifPresent(market -> service.schedule(workflow, market));
-            } else {
-                service.schedule(workflow, null);
-            }
-        }
+        service.defaultMarket().ifPresent(
+                market -> service.schedule(SyncWorkflow.CURRENT_MARKET, market));
     }
 
     private void discardStaging(Execution execution) {

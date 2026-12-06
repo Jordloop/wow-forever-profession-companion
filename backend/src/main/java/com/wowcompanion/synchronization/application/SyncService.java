@@ -46,7 +46,7 @@ public class SyncService {
             SyncRetryPolicy retryPolicy,
             Clock clock,
             @Value("${app.synchronization.queue-timeout-seconds:300}") long queueTimeoutSeconds,
-            @Value("${app.synchronization.scheduled-interval-hours:24}") long scheduledIntervalHours,
+            @Value("${app.synchronization.scheduled-interval-hours:1}") long scheduledIntervalHours,
             @Value("${app.synchronization.default-market.region:${app.market.region:US}}") String region,
             @Value("${app.synchronization.default-market.ruleset:${app.market.ruleset:Normal}}") String ruleset,
             @Value("${app.synchronization.default-market.faction:${app.market.faction:Alliance}}") String faction) {
@@ -241,16 +241,14 @@ public class SyncService {
         if (state.fixtureBacked()) {
             return Instant.MIN;
         }
-        Instant basis = state.lastSuccessAt() != null
-                ? state.lastSuccessAt()
-                : state.lastAttemptAt();
-        if (basis == null) {
-            return Instant.MIN;
-        }
-        if (state.nextEligibleAt() != null && state.lastSuccessAt() != null) {
-            return state.nextEligibleAt();
-        }
-        return basis.plus(scheduledInterval);
+        Instant basis = state.lastAttemptAt() != null
+                ? state.lastAttemptAt()
+                : state.lastSuccessAt();
+        Instant intervalDueAt = basis == null ? Instant.MIN : basis.plus(scheduledInterval);
+        Instant providerDueAt = state.nextEligibleAt();
+        return providerDueAt != null && providerDueAt.isAfter(intervalDueAt)
+                ? providerDueAt
+                : intervalDueAt;
     }
 
     private static WorkflowStatus status(

@@ -182,6 +182,14 @@ public interface SyncRepository {
             String failureCode,
             String failureReason);
 
+    void finishExecution(
+            UUID executionId,
+            SyncExecutionStatus status,
+            Instant completedAt,
+            String failureCode,
+            String failureReason,
+            Instant nextEligibleAt);
+
     void finishSuccess(
             UUID executionId,
             Instant sourceObservedAt,

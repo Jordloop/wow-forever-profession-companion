@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DataAccessResourceFailureException;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -138,13 +139,67 @@ class SyncExecutionWorkerTest {
 
         worker.execute(executionId);
 
-        assertTrue(fetchCount.get() == 1);
+        assertEquals(1, fetchCount.get());
         verify(repository).finishExecution(
                 executionId,
                 SyncExecutionStatus.FAILED_PERMANENT,
                 NOW,
                 "FOREVERDB_TRANSPORT_FAILED",
                 "Automatic retries are disabled for ForeverDB requests.");
+        verify(repository, never()).setRetryWait(
+                eq(executionId), any(), any(), any(), any());
+    }
+
+    @Test
+    void recordsTkRetryAfterWithoutRetryingOrLosingTheNextEligibleTime() {
+        SyncRepository repository = mock(SyncRepository.class);
+        SyncPublicationCoordinator publication = mock(SyncPublicationCoordinator.class);
+        MarketCurrentPublicationPort market = mock(MarketCurrentPublicationPort.class);
+        ProfessionReferencePublication reference = mock(ProfessionReferencePublication.class);
+        UUID executionId = UUID.randomUUID();
+        Instant retryAfter = NOW.plusSeconds(3600);
+        Execution execution = execution(
+                executionId, SyncWorkflow.CURRENT_MARKET, "US|Normal|Alliance",
+                NOW.plusSeconds(24 * 3600), "TK");
+        when(repository.markRunning(executionId, NOW)).thenReturn(true);
+        when(repository.execution(executionId)).thenReturn(Optional.of(execution));
+        when(repository.nextAttemptNumber(executionId)).thenReturn(1);
+        AtomicInteger fetchCount = new AtomicInteger();
+        SyncProvider provider = new SyncProvider() {
+            @Override
+            public String providerId() {
+                return "TK";
+            }
+
+            @Override
+            public SyncWorkflow workflow() {
+                return SyncWorkflow.CURRENT_MARKET;
+            }
+
+            @Override
+            public ProviderAvailability availability() {
+                return ProviderAvailability.READY;
+            }
+
+            @Override
+            public NormalizedBatch fetch(SyncRequest request, SyncProgress progress) {
+                fetchCount.incrementAndGet();
+                throw new SyncProviderException(
+                        FailureClassification.RATE_LIMITED, "TK_MARKET_POLL_LIMIT", retryAfter);
+            }
+        };
+        SyncExecutionWorker worker = worker(repository, provider, publication, market, reference);
+
+        worker.execute(executionId);
+
+        assertEquals(1, fetchCount.get());
+        verify(repository).finishExecution(
+                executionId,
+                SyncExecutionStatus.DEFERRED_RATE_LIMIT,
+                NOW,
+                "TK_MARKET_POLL_LIMIT",
+                "The provider rate limit prevented synchronization.",
+                retryAfter);
         verify(repository, never()).setRetryWait(
                 eq(executionId), any(), any(), any(), any());
     }

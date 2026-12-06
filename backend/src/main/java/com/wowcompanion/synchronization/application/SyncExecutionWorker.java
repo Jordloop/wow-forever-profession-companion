@@ -60,7 +60,7 @@ public class SyncExecutionWorker {
             Clock clock,
             SyncMetrics metrics,
             SyncMaintenance maintenance,
-            @Value("${app.synchronization.market-publication-interval-minutes:15}")
+            @Value("${app.synchronization.market-publication-interval-minutes:60}")
                     long marketIntervalMinutes) {
         if (marketIntervalMinutes < 1) {
             throw new IllegalArgumentException("Market publication interval must be positive.");
@@ -467,14 +467,15 @@ public class SyncExecutionWorker {
                 exception, attemptNumber, now, execution.executionDeadlineAt());
         if (decision.retry() && ("FOREVERDB".equals(execution.provider())
                 || "TK".equals(execution.provider()))) {
-            repository.finishExecution(
+            finishTerminalFailure(
                     execution.id(),
                     SyncExecutionStatus.FAILED_PERMANENT,
                     now,
                     decision.failureCode(),
                     "FOREVERDB".equals(execution.provider())
                             ? "Automatic retries are disabled for ForeverDB requests."
-                            : "Automatic retries are disabled for TK requests.");
+                            : "Automatic retries are disabled for TK requests.",
+                    exception.retryAfter());
         } else if (decision.retry()) {
             repository.setRetryWait(
                     execution.id(),
@@ -483,12 +484,29 @@ public class SyncExecutionWorker {
                     decision.failureCode(),
                     decision.safeFailureReason());
         } else {
-            repository.finishExecution(
+            finishTerminalFailure(
                     execution.id(),
                     decision.terminalStatus(),
                     now,
                     decision.failureCode(),
-                    decision.safeFailureReason());
+                    decision.safeFailureReason(),
+                    exception.retryAfter());
+        }
+    }
+
+    private void finishTerminalFailure(
+            UUID executionId,
+            SyncExecutionStatus status,
+            Instant completedAt,
+            String failureCode,
+            String failureReason,
+            Instant nextEligibleAt) {
+        if (nextEligibleAt == null) {
+            repository.finishExecution(
+                    executionId, status, completedAt, failureCode, failureReason);
+        } else {
+            repository.finishExecution(
+                    executionId, status, completedAt, failureCode, failureReason, nextEligibleAt);
         }
     }
 

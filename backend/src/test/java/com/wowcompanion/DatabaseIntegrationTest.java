@@ -6,6 +6,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -1906,7 +1907,7 @@ class DatabaseIntegrationTest {
     @Test
     void persistsQueueRetryAndInterruptedRunOutcomesAcrossRecoveryScans() {
         String datasetKey = "TEST|Normal|Recovery-" + UUID.randomUUID();
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         UUID queuedId = UUID.randomUUID();
         UUID retryId = UUID.randomUUID();
         UUID expiredId = UUID.randomUUID();
@@ -1919,11 +1920,17 @@ class DatabaseIntegrationTest {
             assertTrue(syncRepository.queuedExecutions(now, 10).stream()
                     .anyMatch(execution -> execution.id().equals(queuedId)));
             assertTrue(syncRepository.markRunning(queuedId, now));
+            syncRepository.startProviderAttempt(queuedId, 1, "test-provider", now);
             syncRepository.interruptRunning(now.plusSeconds(1));
             SyncRepository.Execution interrupted =
                     syncRepository.execution(queuedId).orElseThrow();
             assertEquals(SyncExecutionStatus.INTERRUPTED, interrupted.status());
             assertEquals("CLEANUP_PENDING", interrupted.phase());
+            SyncRepository.ProviderAttempt interruptedAttempt =
+                    syncRepository.providerAttempts(queuedId).getFirst();
+            assertEquals("INTERRUPTED", interruptedAttempt.status());
+            assertEquals(now.plusSeconds(1), interruptedAttempt.completedAt());
+            assertEquals("WORKER_ABANDONED", interruptedAttempt.failureCode());
             assertTrue(syncRepository.pendingStagingCleanup(10).stream()
                     .anyMatch(execution -> execution.id().equals(queuedId)));
             assertTrue(syncRepository.completeStagingCleanup(queuedId));
@@ -1936,9 +1943,19 @@ class DatabaseIntegrationTest {
             syncRepository.startProviderAttempt(
                     retryId, 1, "test-provider", now);
             Instant retryAt = now.plusSeconds(60);
+            syncRepository.finishProviderAttempt(
+                    retryId,
+                    1,
+                    now.plusSeconds(1),
+                    "RATE_LIMITED",
+                    retryAt,
+                    null,
+                    now.plusSeconds(1),
+                    "HTTP_429",
+                    "The provider rate limit prevented synchronization.");
             syncRepository.setRetryWait(
                     retryId,
-                    now,
+                    now.plusSeconds(1),
                     retryAt,
                     "HTTP_429",
                     "The provider rate limit prevented synchronization.");
@@ -1978,6 +1995,61 @@ class DatabaseIntegrationTest {
                     DELETE FROM sync_workflow
                     WHERE workflow = 'current-market' AND dataset_key LIKE ?
                     """, datasetKey + "%");
+        }
+    }
+
+    @Test
+    void persistsProviderRetryAfterAsTheNextEligibleTime() {
+        String datasetKey = "TEST|Normal|RetryAfter-" + UUID.randomUUID();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        Instant retryAfter = now.plusSeconds(2 * 3600);
+        UUID successfulExecutionId = UUID.randomUUID();
+        UUID deferredExecutionId = UUID.randomUUID();
+        Instant observedAt = now.minusSeconds(60);
+        Instant retrievedAt = now.minusSeconds(30);
+        Instant publishedAt = now.minusSeconds(10);
+        Instant lastSuccessAt = now.minusSeconds(5);
+        try {
+            createExecution(
+                    successfulExecutionId, datasetKey, SyncExecutionStatus.QUEUED, now.minusSeconds(10));
+            assertTrue(syncRepository.markRunning(successfulExecutionId, now.minusSeconds(10)));
+            syncRepository.finishSuccess(
+                    successfulExecutionId,
+                    observedAt,
+                    retrievedAt,
+                    lastSuccessAt,
+                    publishedAt,
+                    "successful-fingerprint",
+                    false,
+                    now.plusSeconds(3600));
+
+            createExecution(deferredExecutionId, datasetKey, SyncExecutionStatus.QUEUED, now);
+            assertTrue(syncRepository.markRunning(deferredExecutionId, now));
+
+            syncRepository.finishExecution(
+                    deferredExecutionId,
+                    SyncExecutionStatus.DEFERRED_RATE_LIMIT,
+                    now.plusSeconds(1),
+                    "TK_MARKET_POLL_LIMIT",
+                    "The provider rate limit prevented synchronization.",
+                    retryAfter);
+
+            SyncRepository.WorkflowState state = syncRepository.workflowState(
+                    SyncWorkflow.CURRENT_MARKET, datasetKey).orElseThrow();
+            assertEquals("DEFERRED_RATE_LIMIT", state.status());
+            assertEquals(lastSuccessAt, state.lastSuccessAt());
+            assertEquals(observedAt, state.observedAt());
+            assertEquals(retrievedAt, state.retrievedAt());
+            assertEquals(publishedAt, state.publishedAt());
+            assertEquals(retryAfter, state.nextEligibleAt());
+        } finally {
+            jdbcTemplate.update(
+                    "DELETE FROM sync_execution WHERE id IN (?, ?)",
+                    successfulExecutionId, deferredExecutionId);
+            jdbcTemplate.update("""
+                    DELETE FROM sync_workflow
+                    WHERE workflow = 'current-market' AND dataset_key = ?
+                    """, datasetKey);
         }
     }
 

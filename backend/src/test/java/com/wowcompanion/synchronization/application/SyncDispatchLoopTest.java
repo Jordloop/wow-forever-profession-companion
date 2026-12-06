@@ -121,9 +121,9 @@ class SyncDispatchLoopTest {
                 repository, worker, service, Runnable::run, market, reference, CLOCK, 1, true);
         enabled.tick();
         verify(service).schedule(SyncWorkflow.CURRENT_MARKET, scope);
-        verify(service).schedule(SyncWorkflow.HISTORICAL_MARKET, scope);
-        verify(service).schedule(SyncWorkflow.CATALOG, null);
-        verify(service).schedule(SyncWorkflow.PROFESSION_REFERENCE, null);
+        verify(service, never()).schedule(SyncWorkflow.HISTORICAL_MARKET, scope);
+        verify(service, never()).schedule(SyncWorkflow.CATALOG, null);
+        verify(service, never()).schedule(SyncWorkflow.PROFESSION_REFERENCE, null);
     }
 
     @Test

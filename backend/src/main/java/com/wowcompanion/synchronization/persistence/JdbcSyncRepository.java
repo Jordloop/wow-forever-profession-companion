@@ -15,6 +15,7 @@ import com.wowcompanion.synchronization.domain.SyncWorkflow;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 public class JdbcSyncRepository implements SyncRepository {
@@ -253,6 +254,7 @@ public class JdbcSyncRepository implements SyncRepository {
     }
 
     @Override
+    @Transactional
     public List<Execution> interruptRunning(Instant now) {
         List<Execution> running = jdbc.query(
                 EXECUTION_SELECT + " WHERE e.status = 'RUNNING'", EXECUTION_ROW);
@@ -266,6 +268,7 @@ public class JdbcSyncRepository implements SyncRepository {
     }
 
     @Override
+    @Transactional
     public boolean interruptRunning(UUID executionId, Instant now) {
         Optional<Execution> maybeExecution = execution(executionId);
         if (maybeExecution.isEmpty()) {
@@ -285,6 +288,15 @@ public class JdbcSyncRepository implements SyncRepository {
         if (changed != 1) {
             return false;
         }
+        jdbc.update("""
+                UPDATE sync_attempt
+                SET completed_at = ?,
+                    status = 'INTERRUPTED',
+                    failure_code = 'WORKER_ABANDONED',
+                    safe_failure_reason = 'The synchronization worker stopped before this run completed.',
+                    failure_reason = 'The synchronization worker stopped before this run completed.'
+                WHERE execution_id = ? AND status = 'RUNNING'
+                """, timestamp(now), executionId);
         updateWorkflow(
                 execution.workflow(),
                 execution.datasetKey(),
@@ -492,12 +504,36 @@ public class JdbcSyncRepository implements SyncRepository {
     }
 
     @Override
+    @Transactional
     public void finishExecution(
             UUID executionId,
             SyncExecutionStatus status,
             Instant completedAt,
             String failureCode,
             String failureReason) {
+        finishExecutionInternal(executionId, status, completedAt, failureCode, failureReason, null);
+    }
+
+    @Override
+    @Transactional
+    public void finishExecution(
+            UUID executionId,
+            SyncExecutionStatus status,
+            Instant completedAt,
+            String failureCode,
+            String failureReason,
+            Instant nextEligibleAt) {
+        finishExecutionInternal(
+                executionId, status, completedAt, failureCode, failureReason, nextEligibleAt);
+    }
+
+    private void finishExecutionInternal(
+            UUID executionId,
+            SyncExecutionStatus status,
+            Instant completedAt,
+            String failureCode,
+            String failureReason,
+            Instant nextEligibleAt) {
         if (!status.isTerminal()) {
             throw new IllegalArgumentException("Only terminal execution statuses can finish a run.");
         }
@@ -540,6 +576,17 @@ public class JdbcSyncRepository implements SyncRepository {
                 failureReason,
                 execution.previousFingerprint(),
                 false);
+        if (nextEligibleAt != null) {
+            jdbc.update("""
+                    UPDATE sync_workflow
+                    SET next_eligible_at = GREATEST(COALESCE(next_eligible_at, ?), ?)
+                    WHERE workflow = ? AND dataset_key = ?
+                    """,
+                    timestamp(nextEligibleAt),
+                    timestamp(nextEligibleAt),
+                    execution.workflow().key(),
+                    execution.datasetKey());
+        }
     }
 
     @Override
