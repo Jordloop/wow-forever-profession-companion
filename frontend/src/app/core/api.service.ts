@@ -137,6 +137,62 @@ export interface RecipeMaterial {
   effectiveFields: Record<string, EffectiveReferenceField>;
 }
 
+export type PricingScenario = 'LOWEST_ASK' | 'QUANTITY_WEIGHTED_MEDIAN';
+export interface ProfitabilityAmount {
+  value: string | null;
+  reasons: string[];
+}
+export interface ProfitabilityMarket {
+  unitCopper: number | null;
+  availability: string;
+  provenance: string | null;
+  observedAt: string | null;
+  retrievedAt: string | null;
+  publishedAt: string | null;
+  freshness: 'FRESH' | 'STALE' | 'UNKNOWN' | 'DISABLED';
+}
+export interface ProfitabilityResponse {
+  recipeId: string;
+  characterId: string | null;
+  batches: number;
+  scenario: PricingScenario;
+  marketScope: { region: string; ruleset: string; faction: string };
+  mappingCoverage: MarketMappingCoverage | null;
+  policy: {
+    saleCutPercent: number;
+    feeRounding: string;
+    feeAggregation: string;
+    depositLossesIncluded: boolean;
+    priceDisclaimer: string;
+  };
+  warnings: string[];
+  reasons: string[];
+  availability: string;
+  materials: Array<{
+    itemId: number;
+    market: ProfitabilityMarket;
+    inventory: { quantity: number | null; updatedAt: string | null; freshness: string };
+  }>;
+  outputs: Array<{ itemId: number; market: ProfitabilityMarket }>;
+  calculation: {
+    materials: Array<{
+      itemId: number;
+      required: ProfitabilityAmount;
+      owned: ProfitabilityAmount;
+      additionalNeeded: ProfitabilityAmount;
+    }>;
+    outputs: Array<{ itemId: number; quantity: ProfitabilityAmount }>;
+    totalMaterialMarketValue: ProfitabilityAmount;
+    buyAllAcquisitionCost: ProfitabilityAmount;
+    inventoryCashRequired: ProfitabilityAmount;
+    ownedOpportunityCost: ProfitabilityAmount;
+    grossOutputValue: ProfitabilityAmount;
+    auctionFee: ProfitabilityAmount;
+    netSaleProceeds: ProfitabilityAmount;
+    economicProfit: ProfitabilityAmount;
+  } | null;
+}
+
 export interface ReferenceCorrection {
   id: number;
   profession: string | null;
@@ -524,6 +580,25 @@ export class ApiService {
   recipeMaterials(recipeId: string) {
     return this.http.get<RecipeMaterial[]>(
       `/api/v1/catalog/recipes/${encodeURIComponent(recipeId)}/materials`,
+    );
+  }
+
+  profitability(
+    recipeId: string,
+    batches: number,
+    scenario: PricingScenario,
+    characterId: string | null,
+    inventoryFreshnessInterval: string,
+  ) {
+    const params: Record<string, string> = {
+      batches: String(batches),
+      scenario,
+      inventoryFreshnessInterval,
+    };
+    if (characterId) params['characterId'] = characterId;
+    return this.http.get<ProfitabilityResponse>(
+      `/api/v1/profitability/recipes/${encodeURIComponent(recipeId)}`,
+      { params },
     );
   }
 

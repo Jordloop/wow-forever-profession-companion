@@ -35,245 +35,242 @@ const PAGE_SIZE = 25;
   template: `
     <h1>{{ workspace.title }}</h1>
     @if (!context.characterId()) {
-      <section class="panel">Select a character before opening profession features.</section>
-    } @else {
-      <div class="tabs" role="group" aria-label="Profession">
-        @for (name of professions; track name) {
-          <button
-            type="button"
-            [class.primary]="profession() === name"
-            [attr.aria-pressed]="profession() === name"
-            (click)="choose(name)"
-          >
-            {{ name }}
-          </button>
-        }
-      </div>
-      <section class="panel summary">
-        <h2>{{ profession() }}</h2>
-        @if (characterLoading()) {
-          <span role="status">Loading character skills…</span>
-        } @else if (characterError()) {
-          <span role="alert">{{ characterError() }}</span>
-          <button type="button" (click)="loadCharacter()">Retry character skills</button>
-        } @else if (character(); as selectedCharacter) {
-          <span>Skill: {{ characterSkill(selectedCharacter) }}</span>
-        }
-        @for (rank of training(); track rank.contextKey + rank.subjectKey) {
-          <details class="rank">
-            <summary>{{ referenceName(rank) }}: {{ rankRange(rank) }}</summary>
-            <div>
-              @for (field of fieldEntries(rank.fields); track field.name) {
-                <div>
-                  {{ field.name }}: {{ formatMissing(field.value.effectiveValue) }} ·
-                  {{ field.value.precedence }} · {{ field.value.verificationStatus }}
-                  @if (field.value.sourceValue != null) {
-                    · Source: {{ formatMissing(field.value.sourceValue) }}
-                  }
-                  <app-source-attribution
-                    [sources]="fieldSources(field.value)"
-                    [providerSources]="providerSources(field.value)"
-                  />
-                  @for (assertion of field.value.assertions; track $index) {
-                    <div>
-                      Correction: {{ formatMissing(assertion.value) }} ·
-                      {{ formatMissing(assertion.evidenceKind) }}
-                      @if (assertion.evidenceUrl) {
-                        <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer"
-                          >Evidence</a
-                        >
-                      }
-                      {{ formatMissing(assertion.evidenceNote) }}
-                    </div>
-                  }
-                </div>
-              }
-            </div>
-          </details>
-        }
-      </section>
-      @if (loading()) {
-        <p role="status">Loading profession data…</p>
+      <p class="muted">No character selected; inventory-aware values are unavailable.</p>
+    }
+    <div class="tabs" role="group" aria-label="Profession">
+      @for (name of professions; track name) {
+        <button
+          type="button"
+          [class.primary]="profession() === name"
+          [attr.aria-pressed]="profession() === name"
+          (click)="choose(name)"
+        >
+          {{ name }}
+        </button>
       }
-      @if (error()) {
-        <div class="panel error" role="alert">
-          {{ error() }}
-          <button type="button" (click)="load(profession())" [disabled]="loading()">
-            Retry profession data
-          </button>
-        </div>
+    </div>
+    <section class="panel summary">
+      <h2>{{ profession() }}</h2>
+      @if (characterLoading()) {
+        <span role="status">Loading character skills…</span>
+      } @else if (characterError()) {
+        <span role="alert">{{ characterError() }}</span>
+        <button type="button" (click)="loadCharacter()">Retry character skills</button>
+      } @else if (character(); as selectedCharacter) {
+        <span>Skill: {{ characterSkill(selectedCharacter) }}</span>
       }
-      <div
-        class="workspace-grid"
-        [class.hybrid]="capabilities().recipes && capabilities().gathering"
-        [class.crafting-only]="capabilities().recipes && !capabilities().gathering"
-      >
-        @if (capabilities().recipes) {
-          <section class="panel">
-            <h2>Recipes</h2>
-            <label
-              >Filter recipes
-              <input
-                type="search"
-                [ngModel]="recipeFilter()"
-                (ngModelChange)="setRecipeFilter($event)"
-                placeholder="Filter recipes…"
-              />
-            </label>
-            @if (!loading() && !error() && filteredRecipes().length === 0) {
-              <p>
-                {{
-                  recipeFilter().trim()
-                    ? 'No recipes match this filter.'
-                    : 'No recipe reference is available for this profession.'
-                }}
-              </p>
-            } @else if (filteredRecipes().length) {
-              <div class="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Recipe</th>
-                      <th>Skill</th>
-                      <th>Output</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (recipe of visibleRecipes(); track recipe.id) {
-                      <tr [class.selected-row]="selectedRecipe() === recipe.id">
-                        <td>
-                          <button
-                            class="row-select"
-                            type="button"
-                            [attr.aria-pressed]="selectedRecipe() === recipe.id"
-                            (click)="showMaterials(recipe.id)"
-                          >
-                            {{ formatMissing(recipe.name) }}
-                          </button>
-                        </td>
-                        <td>{{ count(recipe.learnedSkill) }}</td>
-                        <td>{{ output(recipe) }}</td>
-                      </tr>
+      @for (rank of training(); track rank.contextKey + rank.subjectKey) {
+        <details class="rank">
+          <summary>{{ referenceName(rank) }}: {{ rankRange(rank) }}</summary>
+          <div>
+            @for (field of fieldEntries(rank.fields); track field.name) {
+              <div>
+                {{ field.name }}: {{ formatMissing(field.value.effectiveValue) }} ·
+                {{ field.value.precedence }} · {{ field.value.verificationStatus }}
+                @if (field.value.sourceValue != null) {
+                  · Source: {{ formatMissing(field.value.sourceValue) }}
+                }
+                <app-source-attribution
+                  [sources]="fieldSources(field.value)"
+                  [providerSources]="providerSources(field.value)"
+                />
+                @for (assertion of field.value.assertions; track $index) {
+                  <div>
+                    Correction: {{ formatMissing(assertion.value) }} ·
+                    {{ formatMissing(assertion.evidenceKind) }}
+                    @if (assertion.evidenceUrl) {
+                      <a [href]="assertion.evidenceUrl" target="_blank" rel="noopener noreferrer"
+                        >Evidence</a
+                      >
                     }
-                  </tbody>
-                </table>
+                    {{ formatMissing(assertion.evidenceNote) }}
+                  </div>
+                }
               </div>
-              <nav class="pagination" aria-label="Recipes pagination">
-                <span>{{ filteredRecipes().length }} recipes</span>
-                <div>
-                  <button
-                    type="button"
-                    [disabled]="recipePage() === 0"
-                    (click)="recipePage.set(recipePage() - 1)"
-                  >
-                    Previous
-                  </button>
-                  Page {{ recipePage() + 1 }} of {{ pageCount(filteredRecipes().length) }}
-                  <button
-                    type="button"
-                    [disabled]="recipePage() + 1 >= pageCount(filteredRecipes().length)"
-                    (click)="recipePage.set(recipePage() + 1)"
-                  >
-                    Next
-                  </button>
-                </div>
-              </nav>
             }
-          </section>
-        }
-        @if (capabilities().gathering) {
-          <section class="panel">
-            <h2>Gathering</h2>
-            <label
-              >Filter gathering
-              <input
-                type="search"
-                [ngModel]="gatheringFilter()"
-                (ngModelChange)="setGatheringFilter($event)"
-                placeholder="Filter resources…"
-              />
-            </label>
-            @if (!loading() && !error() && filteredGathering().length === 0) {
-              <p>
-                {{
-                  gatheringFilter().trim()
-                    ? 'No resources match this filter.'
-                    : 'No gathering reference is available for this profession.'
-                }}
-              </p>
-            } @else if (filteredGathering().length) {
-              <div class="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Resource</th>
-                      <th>Min. skill</th>
-                      <th>Eligibility</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (
-                      resource of visibleGathering();
-                      track resource.contextKey + resource.subjectKey
-                    ) {
-                      <tr [class.selected-row]="selectedReference() === resource">
-                        <td>
-                          <button
-                            class="row-select"
-                            type="button"
-                            [attr.aria-pressed]="selectedReference() === resource"
-                            (click)="selectReference(resource)"
-                          >
-                            {{ referenceName(resource) }}
-                          </button>
-                        </td>
-                        <td>{{ count(resource.minimumSkill) }}</td>
-                        <td>{{ eligibility(resource) }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              </div>
-              <nav class="pagination" aria-label="Gathering pagination">
-                <span>{{ filteredGathering().length }} resources</span>
-                <div>
-                  <button
-                    type="button"
-                    [disabled]="gatheringPage() === 0"
-                    (click)="gatheringPage.set(gatheringPage() - 1)"
-                  >
-                    Previous
-                  </button>
-                  Page {{ gatheringPage() + 1 }} of {{ pageCount(filteredGathering().length) }}
-                  <button
-                    type="button"
-                    [disabled]="gatheringPage() + 1 >= pageCount(filteredGathering().length)"
-                    (click)="gatheringPage.set(gatheringPage() + 1)"
-                  >
-                    Next
-                  </button>
-                </div>
-              </nav>
-            }
-          </section>
-        }
-        <section class="panel activity">
-          <app-activity-details
-            [recipe]="selectedRecipeRecord()"
-            [reference]="selectedReference()"
-            [materials]="materials()"
-            [materialsLoading]="materialsLoading()"
-            [materialsError]="materialsError()"
-            [character]="character()"
-          />
-          @if (materialsError() && selectedRecipe()) {
-            <button type="button" (click)="showMaterials(selectedRecipe()!)">
-              Retry materials
-            </button>
-          }
-        </section>
+          </div>
+        </details>
+      }
+    </section>
+    @if (loading()) {
+      <p role="status">Loading profession data…</p>
+    }
+    @if (error()) {
+      <div class="panel error" role="alert">
+        {{ error() }}
+        <button type="button" (click)="load(profession())" [disabled]="loading()">
+          Retry profession data
+        </button>
       </div>
     }
+    <div
+      class="workspace-grid"
+      [class.hybrid]="capabilities().recipes && capabilities().gathering"
+      [class.crafting-only]="capabilities().recipes && !capabilities().gathering"
+    >
+      @if (capabilities().recipes) {
+        <section class="panel">
+          <h2>Recipes</h2>
+          <label
+            >Filter recipes
+            <input
+              type="search"
+              [ngModel]="recipeFilter()"
+              (ngModelChange)="setRecipeFilter($event)"
+              placeholder="Filter recipes…"
+            />
+          </label>
+          @if (!loading() && !error() && filteredRecipes().length === 0) {
+            <p>
+              {{
+                recipeFilter().trim()
+                  ? 'No recipes match this filter.'
+                  : 'No recipe reference is available for this profession.'
+              }}
+            </p>
+          } @else if (filteredRecipes().length) {
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Recipe</th>
+                    <th>Skill</th>
+                    <th>Output</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (recipe of visibleRecipes(); track recipe.id) {
+                    <tr [class.selected-row]="selectedRecipe() === recipe.id">
+                      <td>
+                        <button
+                          class="row-select"
+                          type="button"
+                          [attr.aria-pressed]="selectedRecipe() === recipe.id"
+                          (click)="showMaterials(recipe.id)"
+                        >
+                          {{ formatMissing(recipe.name) }}
+                        </button>
+                      </td>
+                      <td>{{ count(recipe.learnedSkill) }}</td>
+                      <td>{{ output(recipe) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            <nav class="pagination" aria-label="Recipes pagination">
+              <span>{{ filteredRecipes().length }} recipes</span>
+              <div>
+                <button
+                  type="button"
+                  [disabled]="recipePage() === 0"
+                  (click)="recipePage.set(recipePage() - 1)"
+                >
+                  Previous
+                </button>
+                Page {{ recipePage() + 1 }} of {{ pageCount(filteredRecipes().length) }}
+                <button
+                  type="button"
+                  [disabled]="recipePage() + 1 >= pageCount(filteredRecipes().length)"
+                  (click)="recipePage.set(recipePage() + 1)"
+                >
+                  Next
+                </button>
+              </div>
+            </nav>
+          }
+        </section>
+      }
+      @if (capabilities().gathering) {
+        <section class="panel">
+          <h2>Gathering</h2>
+          <label
+            >Filter gathering
+            <input
+              type="search"
+              [ngModel]="gatheringFilter()"
+              (ngModelChange)="setGatheringFilter($event)"
+              placeholder="Filter resources…"
+            />
+          </label>
+          @if (!loading() && !error() && filteredGathering().length === 0) {
+            <p>
+              {{
+                gatheringFilter().trim()
+                  ? 'No resources match this filter.'
+                  : 'No gathering reference is available for this profession.'
+              }}
+            </p>
+          } @else if (filteredGathering().length) {
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Resource</th>
+                    <th>Min. skill</th>
+                    <th>Eligibility</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (
+                    resource of visibleGathering();
+                    track resource.contextKey + resource.subjectKey
+                  ) {
+                    <tr [class.selected-row]="selectedReference() === resource">
+                      <td>
+                        <button
+                          class="row-select"
+                          type="button"
+                          [attr.aria-pressed]="selectedReference() === resource"
+                          (click)="selectReference(resource)"
+                        >
+                          {{ referenceName(resource) }}
+                        </button>
+                      </td>
+                      <td>{{ count(resource.minimumSkill) }}</td>
+                      <td>{{ eligibility(resource) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            <nav class="pagination" aria-label="Gathering pagination">
+              <span>{{ filteredGathering().length }} resources</span>
+              <div>
+                <button
+                  type="button"
+                  [disabled]="gatheringPage() === 0"
+                  (click)="gatheringPage.set(gatheringPage() - 1)"
+                >
+                  Previous
+                </button>
+                Page {{ gatheringPage() + 1 }} of {{ pageCount(filteredGathering().length) }}
+                <button
+                  type="button"
+                  [disabled]="gatheringPage() + 1 >= pageCount(filteredGathering().length)"
+                  (click)="gatheringPage.set(gatheringPage() + 1)"
+                >
+                  Next
+                </button>
+              </div>
+            </nav>
+          }
+        </section>
+      }
+      <section class="panel activity">
+        <app-activity-details
+          [recipe]="selectedRecipeRecord()"
+          [reference]="selectedReference()"
+          [materials]="materials()"
+          [materialsLoading]="materialsLoading()"
+          [materialsError]="materialsError()"
+          [character]="character()"
+        />
+        @if (materialsError() && selectedRecipe()) {
+          <button type="button" (click)="showMaterials(selectedRecipe()!)">Retry materials</button>
+        }
+      </section>
+    </div>
   `,
   styles: [
     `
@@ -445,10 +442,9 @@ export class ProfessionsPage {
       this.loadCharacter(characterId);
     });
     effect(() => {
-      const characterId = this.context.characterId();
       const profession = this.profession();
       this.clearData();
-      if (characterId) this.load(profession, characterId);
+      this.load(profession);
     });
   }
 
@@ -548,8 +544,7 @@ export class ProfessionsPage {
     this.gatheringPage.set(0);
   }
   showMaterials(recipeId: string) {
-    const characterId = this.context.characterId();
-    if (!characterId || !this.recipes().some((recipe) => recipe.id === recipeId)) return;
+    if (!this.recipes().some((recipe) => recipe.id === recipeId)) return;
     const request = ++this.materialsRequest;
     const profession = this.profession();
     this.selectedRecipe.set(recipeId);
@@ -561,7 +556,6 @@ export class ProfessionsPage {
       next: (value) => {
         if (
           request !== this.materialsRequest ||
-          this.context.characterId() !== characterId ||
           this.selectedRecipe() !== recipeId ||
           this.profession() !== profession
         )
@@ -572,7 +566,6 @@ export class ProfessionsPage {
       error: () => {
         if (
           request !== this.materialsRequest ||
-          this.context.characterId() !== characterId ||
           this.selectedRecipe() !== recipeId ||
           this.profession() !== profession
         )
@@ -582,19 +575,12 @@ export class ProfessionsPage {
       },
     });
   }
-  load(profession: Profession, characterId = this.context.characterId()) {
-    if (!characterId) {
-      this.clearData();
-      return;
-    }
+  load(profession: Profession) {
     const request = ++this.loadRequest;
     this.loading.set(true);
     this.error.set(null);
     let remaining = 2;
-    const current = () =>
-      request === this.loadRequest &&
-      characterId === this.context.characterId() &&
-      profession === this.profession();
+    const current = () => request === this.loadRequest && profession === this.profession();
     const finished = () => {
       if (current() && --remaining === 0) this.loading.set(false);
     };

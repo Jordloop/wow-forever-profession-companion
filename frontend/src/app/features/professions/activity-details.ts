@@ -1,6 +1,7 @@
 import { Component, computed, effect, inject, input, signal } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
+import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { catchError, from, map, mergeMap, of, toArray } from 'rxjs';
 import {
@@ -12,8 +13,12 @@ import {
   ProfessionRecipe,
   ProfessionReference,
   RecipeMaterial,
+  type PricingScenario,
+  type ProfitabilityAmount,
+  type ProfitabilityResponse,
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
+import { InventoryDrafts } from '../inventory/inventory-drafts';
 import { SynchronizationCoordinator } from '../../core/synchronization-coordinator';
 import {
   formatCount,
@@ -64,11 +69,14 @@ export function providerSources(field: EffectiveReferenceField) {
 
 @Component({
   selector: 'app-activity-details',
-  imports: [NgTemplateOutlet, RouterLink, SourceAttribution],
+  imports: [NgTemplateOutlet, RouterLink, SourceAttribution, FormsModule],
   template: `
     @if (recipe(); as item) {
       <h2>{{ formatMissing(item.name) }}</h2>
-      <p>Required skill: {{ count(item.learnedSkill) }} · Output: {{ output(item) }}</p>
+      <p>
+        Required skill: {{ count(item.learnedSkill) }} · Output: {{ outputQuantity() }}
+        {{ formatMissing(item.outputItemName) }}
+      </p>
       <p>Eligibility: -- · Complete crafts supported: {{ count(crafts()) }}</p>
       <p class="muted">
         Eligibility requires more than a skill threshold; recipe knowledge is not available.
@@ -99,12 +107,34 @@ export function providerSources(field: EffectiveReferenceField) {
               @for (material of materials(); track material.itemId) {
                 <tr>
                   <th scope="row">{{ formatMissing(material.name) }}</th>
-                  <td>{{ count(material.quantity) }}</td>
-                  <td>{{ count(owned(material.itemId)) }}</td>
+                  <td>{{ amountCount(materialResult(material.itemId)?.required) }}</td>
                   <td>
-                    <span [class]="neededClass(material)">{{ count(needed(material)) }}</span>
+                    {{ amountCount(materialResult(material.itemId)?.owned) }}
+                    @if (inventoryFreshness(material.itemId) === 'STALE') {
+                      <span
+                        class="warning"
+                        title="Recorded inventory may be out of date."
+                        aria-label="Inventory may be out of date"
+                        >◷</span
+                      >
+                    } @else if (
+                      inventoryFreshness(material.itemId) === 'UNKNOWN' &&
+                      materialResult(material.itemId)?.owned?.value != null
+                    ) {
+                      <span
+                        class="warning"
+                        title="Inventory update time is unknown."
+                        aria-label="Inventory update time unknown"
+                        >◷</span
+                      >
+                    }
                   </td>
-                  <td>{{ money(median(markets()[material.itemId])) }}</td>
+                  <td>
+                    <span [class]="neededClass(material)">{{
+                      amountCount(materialResult(material.itemId)?.additionalNeeded)
+                    }}</span>
+                  </td>
+                  <td>{{ money(materialMarket(material.itemId)?.unitCopper) }}</td>
                 </tr>
               }
             </tbody>
@@ -112,18 +142,97 @@ export function providerSources(field: EffectiveReferenceField) {
         </div>
       }
       <h3>Crafting economics</h3>
-      <p class="muted">
-        Per craft · Median asking prices. Economics are unavailable until calculation and fee rules
-        are implemented.
-      </p>
-      <div class="summary-stats">
-        <div><span>Material value</span><strong>--</strong></div>
-        <div><span>Output value</span><strong>--</strong></div>
-        <div><span>Auction fee</span><strong>--</strong></div>
-        <div><span>Cash required</span><strong>--</strong></div>
-        <div><span>Estimated net sale proceeds</span><strong>--</strong></div>
-        <div><span>Estimated economic profit</span><strong>--</strong></div>
+      <div class="controls">
+        <label
+          >Crafts
+          <input
+            type="number"
+            min="1"
+            step="1"
+            [ngModel]="batches()"
+            (ngModelChange)="setBatches($event)"
+        /></label>
+        <label
+          >Prices
+          <select [ngModel]="scenario()" (ngModelChange)="scenario.set($event)">
+            <option value="LOWEST_ASK">Lowest ask</option>
+            <option value="QUANTITY_WEIGHTED_MEDIAN">Quantity-weighted median</option>
+          </select></label
+        >
       </div>
+      @if (batchInvalid()) {
+        <p class="error" role="alert">Enter a positive whole number of crafts.</p>
+      } @else if (profitabilityLoading()) {
+        <p role="status">Calculating economics…</p>
+      } @else if (profitabilityError()) {
+        <p class="error" role="alert">
+          {{ profitabilityError() }}
+          <button type="button" (click)="retryProfitability()">Retry</button>
+        </p>
+      } @else if (profitability()?.availability === 'UNAVAILABLE') {
+        <p class="muted">Calculation unavailable: {{ reasons(profitability()?.reasons) }}</p>
+      }
+      @if (profitability()?.warnings?.includes('MARKET_STALE')) {
+        <p class="warning">Market data is stale; estimates are indicative.</p>
+      }
+      @if (profitability()?.warnings?.includes('MARKET_OBSERVATION_TIME_UNKNOWN')) {
+        <p class="warning">Some market observation times are unknown.</p>
+      }
+      @if (profitability()?.warnings?.includes('INVENTORY_STALE')) {
+        <p class="warning">Some recorded inventory may be out of date.</p>
+      }
+      @if (profitability(); as estimate) {
+        <p class="muted">
+          Estimated {{ estimate.policy.saleCutPercent }}% auction cut; rounding is provisional.
+          Deposit losses {{ estimate.policy.depositLossesIncluded ? 'included' : 'excluded' }}.
+          Prices do not guarantee purchases or sales.
+        </p>
+      }
+      <div class="summary-stats">
+        <div>
+          <span>Material value</span
+          ><strong
+            [title]="reasons(profitability()?.calculation?.totalMaterialMarketValue?.reasons)"
+            >{{ amountMoney(profitability()?.calculation?.totalMaterialMarketValue) }}</strong
+          >
+        </div>
+        <div>
+          <span>Output value</span
+          ><strong [title]="reasons(profitability()?.calculation?.grossOutputValue?.reasons)">{{
+            amountMoney(profitability()?.calculation?.grossOutputValue)
+          }}</strong>
+        </div>
+        <div>
+          <span>Estimated auction fee</span
+          ><strong [title]="reasons(profitability()?.calculation?.auctionFee?.reasons)">{{
+            amountMoney(profitability()?.calculation?.auctionFee)
+          }}</strong>
+        </div>
+        <div>
+          <span>Cash required</span
+          ><strong
+            [title]="reasons(profitability()?.calculation?.inventoryCashRequired?.reasons)"
+            >{{ amountMoney(profitability()?.calculation?.inventoryCashRequired) }}</strong
+          >
+        </div>
+        <div>
+          <span>Estimated net sale proceeds</span
+          ><strong [title]="reasons(profitability()?.calculation?.netSaleProceeds?.reasons)">{{
+            amountMoney(profitability()?.calculation?.netSaleProceeds)
+          }}</strong>
+        </div>
+        <div>
+          <span>Estimated economic profit</span
+          ><strong
+            [class]="profitClass()"
+            [title]="reasons(profitability()?.calculation?.economicProfit?.reasons)"
+            >{{ amountMoney(profitability()?.calculation?.economicProfit) }}</strong
+          >
+        </div>
+      </div>
+      @if (unavailableReasons().length) {
+        <p class="muted">Unavailable: {{ reasons(unavailableReasons()) }}</p>
+      }
       <p>
         Oldest market snapshot: {{ dateTime(recipeSnapshot()) }}
         <span class="muted">{{ relativeTime(recipeSnapshot()) }}</span>
@@ -140,6 +249,27 @@ export function providerSources(field: EffectiveReferenceField) {
       }
       <details>
         <summary>Data details</summary>
+        @if (profitability(); as estimate) {
+          <p>
+            Buy-all acquisition cost:
+            {{ amountMoney(estimate.calculation?.buyAllAcquisitionCost) }} · Owned-material
+            opportunity cost: {{ amountMoney(estimate.calculation?.ownedOpportunityCost) }}
+          </p>
+          <p>
+            Market: {{ estimate.marketScope.region }} · {{ estimate.marketScope.ruleset }} ·
+            {{ estimate.marketScope.faction }}
+            @if (estimate.mappingCoverage; as coverage) {
+              · Mapped {{ count(coverage.mappedItems) }} of {{ count(coverage.totalItems) }};
+              unresolved {{ count(coverage.unresolvedItems) }}
+            } @else {
+              · Mapping coverage unknown
+            }
+          </p>
+          <p>
+            Fee rounded down once per output item across the batch; separate listings may differ.
+            Batch prices are not guaranteed.
+          </p>
+        }
         <app-source-attribution
           [sources]="attribution(item.sourceProvider, item.provenance)"
           [providerSources]="item.sources ?? []"
@@ -165,7 +295,10 @@ export function providerSources(field: EffectiveReferenceField) {
         <ng-container *ngTemplateOutlet="fields; context: { $implicit: item.effectiveFields }" />
         @if (item.outputItemId != null) {
           <ng-container
-            *ngTemplateOutlet="marketDetails; context: { $implicit: markets()[item.outputItemId] }"
+            *ngTemplateOutlet="
+              marketDetails;
+              context: { $implicit: outputMarket(item.outputItemId) }
+            "
           />
         }
         @for (material of materials(); track material.itemId) {
@@ -190,7 +323,10 @@ export function providerSources(field: EffectiveReferenceField) {
             *ngTemplateOutlet="fields; context: { $implicit: material.effectiveFields }"
           />
           <ng-container
-            *ngTemplateOutlet="marketDetails; context: { $implicit: markets()[material.itemId] }"
+            *ngTemplateOutlet="
+              marketDetails;
+              context: { $implicit: materialMarket(material.itemId) }
+            "
           />
         }
       </details>
@@ -222,7 +358,8 @@ export function providerSources(field: EffectiveReferenceField) {
             ><strong>{{ money(markets()[itemId]?.minimumCopper) }}</strong>
           </div>
           <div>
-            <span>Median asking price</span><strong>{{ money(median(markets()[itemId])) }}</strong>
+            <span>Quantity-weighted median asking price</span
+            ><strong>{{ money(median(markets()[itemId])) }}</strong>
           </div>
           <div>
             <span>Vendor sell</span><strong>{{ money(catalogItem()?.vendorSellCopper) }}</strong>
@@ -387,6 +524,18 @@ export function providerSources(field: EffectiveReferenceField) {
       .unknown {
         color: #929292;
       }
+      .warning {
+        color: #c9a76b;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+        font-size: 12px;
+      }
+      .controls input {
+        width: 70px;
+      }
       .summary-stats {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
@@ -424,6 +573,7 @@ export class ActivityDetails {
   private readonly api = inject(ApiService);
   private readonly context = inject(ApplicationContext);
   private readonly synchronization = inject(SynchronizationCoordinator);
+  private readonly drafts = inject(InventoryDrafts);
   readonly recipe = input<ProfessionRecipe | null>(null);
   readonly reference = input<ProfessionReference | null>(null);
   readonly materials = input<RecipeMaterial[]>([]);
@@ -450,6 +600,12 @@ export class ActivityDetails {
   readonly watchLoading = signal(true);
   readonly watchPending = signal(false);
   readonly watchError = signal<string | null>(null);
+  readonly scenario = signal<PricingScenario>('LOWEST_ASK');
+  readonly batches = signal<number | null>(1);
+  readonly profitability = signal<ProfitabilityResponse | null>(null);
+  readonly profitabilityLoading = signal(false);
+  readonly profitabilityError = signal<string | null>(null);
+  private readonly retryVersion = signal(0);
   private watchRequest = 0;
   readonly resourceId = computed(() => {
     const reference = this.reference();
@@ -476,21 +632,49 @@ export class ActivityDetails {
   constructor() {
     this.loadWatchlist();
     effect((onCleanup) => {
+      const recipeId = this.recipe()?.id;
+      const characterId = this.context.characterId();
+      const inventoryVersion = this.drafts.savedVersionFor(characterId);
+      const interval = String(this.context.inventoryFreshnessInterval());
+      const scenario = this.scenario();
+      const batches = this.batches();
+      const publication = this.marketPublication();
+      const retry = this.retryVersion();
+      this.profitability.set(null);
+      this.profitabilityError.set(null);
+      this.profitabilityLoading.set(false);
+      if (!recipeId || batches == null || !Number.isSafeInteger(batches) || batches < 1) return;
+      this.profitabilityLoading.set(true);
+      const current = () =>
+        this.recipe()?.id === recipeId &&
+        this.context.characterId() === characterId &&
+        this.drafts.savedVersionFor(characterId) === inventoryVersion &&
+        String(this.context.inventoryFreshnessInterval()) === interval &&
+        this.scenario() === scenario &&
+        this.batches() === batches &&
+        this.marketPublication() === publication &&
+        this.retryVersion() === retry;
+      const subscription = this.api
+        .profitability(recipeId, batches, scenario, characterId, interval)
+        .subscribe({
+          next: (value) => {
+            if (!current()) return;
+            this.profitability.set(value);
+            this.profitabilityLoading.set(false);
+          },
+          error: () => {
+            if (!current()) return;
+            this.profitabilityLoading.set(false);
+            this.profitabilityError.set('Economics could not be calculated.');
+          },
+        });
+      onCleanup(() => subscription.unsubscribe());
+    });
+    effect((onCleanup) => {
       this.context.market();
       this.marketPublication();
       const resource = this.resourceId();
-      const recipe = this.recipe();
-      const ids =
-        resource != null
-          ? [resource]
-          : recipe
-            ? [
-                ...new Set([
-                  ...this.materials().map((material) => material.itemId),
-                  ...(recipe.outputItemId == null ? [] : [recipe.outputItemId]),
-                ]),
-              ]
-            : [];
+      const ids = resource != null ? [resource] : [];
       this.markets.set({});
       this.marketError.set(null);
       this.marketLoading.set(ids.length > 0);
@@ -538,7 +722,98 @@ export class ActivityDetails {
   }
 
   median(market: MarketItem | null | undefined): number | null {
-    return market?.quantityWeightedMedianCopper ?? market?.medianCopper ?? null;
+    return market?.quantityWeightedMedianCopper ?? null;
+  }
+
+  setBatches(value: number | null): void {
+    this.batches.set(value);
+  }
+
+  batchInvalid(): boolean {
+    const value = this.batches();
+    return value == null || !Number.isSafeInteger(value) || value < 1;
+  }
+
+  retryProfitability(): void {
+    this.retryVersion.update((value) => value + 1);
+  }
+
+  materialResult(itemId: number) {
+    return this.profitability()?.calculation?.materials.find((item) => item.itemId === itemId);
+  }
+
+  materialMarket(itemId: number) {
+    return this.profitability()?.materials.find((item) => item.itemId === itemId)?.market;
+  }
+
+  outputMarket(itemId: number) {
+    return this.profitability()?.outputs.find((item) => item.itemId === itemId)?.market;
+  }
+
+  inventoryFreshness(itemId: number) {
+    return this.profitability()?.materials.find((item) => item.itemId === itemId)?.inventory
+      .freshness;
+  }
+
+  amountCount(amount: ProfitabilityAmount | null | undefined): string {
+    return amount?.value == null
+      ? '--'
+      : new Intl.NumberFormat('en-US').format(BigInt(amount.value));
+  }
+
+  amountMoney(amount: ProfitabilityAmount | null | undefined): string {
+    if (amount?.value == null) return '--';
+    const value = BigInt(amount.value);
+    if (value === 0n) return '0c';
+    const abs = value < 0n ? -value : value;
+    const parts = [
+      abs / 10000n ? `${abs / 10000n}g` : '',
+      (abs % 10000n) / 100n ? `${(abs % 10000n) / 100n}s` : '',
+      abs % 100n ? `${abs % 100n}c` : '',
+    ].filter(Boolean);
+    return `${value < 0n ? '-' : ''}${parts.join(' ')}`;
+  }
+
+  outputQuantity(): string {
+    const output = this.profitability()?.calculation?.outputs[0];
+    return this.amountCount(output?.quantity);
+  }
+
+  profitClass(): string {
+    const value = this.profitability()?.calculation?.economicProfit.value;
+    if (value == null) return 'unknown';
+    return BigInt(value) > 0n ? 'sufficient' : BigInt(value) < 0n ? 'shortage' : '';
+  }
+
+  unavailableReasons(): string[] {
+    const calculation = this.profitability()?.calculation;
+    if (!calculation) return [];
+    return [
+      ...new Set(
+        [
+          calculation.totalMaterialMarketValue,
+          calculation.grossOutputValue,
+          calculation.auctionFee,
+          calculation.inventoryCashRequired,
+          calculation.netSaleProceeds,
+          calculation.economicProfit,
+        ].flatMap((amount) => amount.reasons),
+      ),
+    ];
+  }
+
+  reasons(reasons: string[] | null | undefined): string {
+    const labels: Record<string, string> = {
+      INVENTORY_QUANTITY_UNKNOWN: 'inventory quantity unknown',
+      MARKET_PRICE_UNKNOWN: 'market price unavailable or unmapped',
+      MATERIAL_REFERENCE_INCOMPLETE: 'material reference incomplete',
+      REFERENCE_QUANTITY_UNKNOWN: 'reference quantity unknown',
+      OUTPUT_REFERENCE_UNKNOWN: 'output reference unknown',
+      RECIPE_OR_ACTIVITY_UNSUPPORTED: 'recipe or activity unsupported',
+    };
+    return (reasons ?? [])
+      .map((reason) => labels[reason] ?? reason.replaceAll('_', ' ').toLowerCase())
+      .join(', ');
   }
 
   stockValue(itemId: number): number | null {
@@ -562,14 +837,11 @@ export class ActivityDetails {
   }
 
   recipeSnapshot(): string | null {
-    const ids = [
-      ...new Set([
-        ...this.materials().map((material) => material.itemId),
-        ...(this.recipe()?.outputItemId == null ? [] : [this.recipe()!.outputItemId!]),
-      ]),
-    ];
-    if (!ids.length || ids.some((id) => !this.markets()[id]?.observedAt)) return null;
-    return ids.map((id) => this.markets()[id]!.observedAt).sort()[0];
+    const data = this.profitability();
+    if (!data) return null;
+    const markets = [...data.materials, ...data.outputs].map((item) => item.market);
+    if (!markets.length || markets.some((market) => !market.observedAt)) return null;
+    return markets.map((market) => market.observedAt!).sort()[0];
   }
 
   loadWatchlist(): void {
@@ -625,8 +897,8 @@ export class ActivityDetails {
   }
 
   neededClass(material: RecipeMaterial): string {
-    const needed = this.needed(material);
-    return needed == null ? 'unknown' : needed === 0 ? 'sufficient' : 'shortage';
+    const needed = this.materialResult(material.itemId)?.additionalNeeded.value;
+    return needed == null ? 'unknown' : needed === '0' ? 'sufficient' : 'shortage';
   }
 
   entries(fields: Record<string, EffectiveReferenceField>) {

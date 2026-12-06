@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,12 +10,14 @@ import {
   type ProfessionReference,
   type ProfessionRecipe,
   type RecipeMaterial,
+  type ProfitabilityResponse,
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { SynchronizationCoordinator } from '../../core/synchronization-coordinator';
 import { formatDateTime } from '../../shared/formatting';
 import { InventoryDrafts } from '../inventory/inventory-drafts';
 import { ProfessionsPage } from './professions';
+import { ActivityDetails } from './activity-details';
 
 describe('ProfessionsPage effective reference consumption', () => {
   let fixture: ComponentFixture<ProfessionsPage>;
@@ -22,6 +25,7 @@ describe('ProfessionsPage effective reference consumption', () => {
     recipes: ReturnType<typeof vi.fn>;
     professionReference: ReturnType<typeof vi.fn>;
     recipeMaterials: ReturnType<typeof vi.fn>;
+    profitability: ReturnType<typeof vi.fn>;
     character: ReturnType<typeof vi.fn>;
     market: ReturnType<typeof vi.fn>;
     item: ReturnType<typeof vi.fn>;
@@ -88,8 +92,60 @@ describe('ProfessionsPage effective reference consumption', () => {
     effectiveFields: {},
   });
 
+  const amount = (value: string | null, reasons: string[] = []) => ({ value, reasons });
+  const estimate = (): ProfitabilityResponse => ({
+    recipeId: 'RECIPE_1',
+    characterId: 'test-character',
+    batches: 1,
+    scenario: 'LOWEST_ASK',
+    marketScope: { region: 'US', ruleset: 'Normal', faction: 'Alliance' },
+    mappingCoverage: null,
+    policy: {
+      saleCutPercent: 5,
+      feeRounding: 'FLOOR_WHOLE_COPPER',
+      feeAggregation: 'PER_OUTPUT_ITEM_FOR_ALL_BATCHES',
+      depositLossesIncluded: false,
+      priceDisclaimer:
+        'Snapshot asking prices are indicative, not guaranteed purchase or sale prices.',
+    },
+    warnings: [],
+    reasons: [],
+    availability: 'CALCULATED',
+    materials: [
+      {
+        itemId: 2770,
+        market: {
+          unitCopper: 0,
+          availability: 'AVAILABLE',
+          provenance: 'TK',
+          observedAt: '2026-01-01T10:00:00Z',
+          retrievedAt: null,
+          publishedAt: null,
+          freshness: 'FRESH',
+        },
+        inventory: { quantity: 0, updatedAt: null, freshness: 'DISABLED' },
+      },
+    ],
+    outputs: [],
+    calculation: {
+      materials: [
+        { itemId: 2770, required: amount('8'), owned: amount('0'), additionalNeeded: amount('8') },
+      ],
+      outputs: [{ itemId: 2840, quantity: amount('2') }],
+      totalMaterialMarketValue: amount('0'),
+      buyAllAcquisitionCost: amount('0'),
+      inventoryCashRequired: amount('0'),
+      ownedOpportunityCost: amount('0'),
+      grossOutputValue: amount(null, ['MARKET_PRICE_UNKNOWN']),
+      auctionFee: amount(null, ['MARKET_PRICE_UNKNOWN']),
+      netSaleProceeds: amount(null, ['MARKET_PRICE_UNKNOWN']),
+      economicProfit: amount(null, ['MARKET_PRICE_UNKNOWN']),
+    },
+  });
+
   beforeEach(async () => {
     api = {
+      profitability: vi.fn(() => of(estimate())),
       market: vi.fn(() => of(null)),
       item: vi.fn(() => of({ id: 2770, name: 'Copper Ore', vendorSellCopper: null })),
       watchlist: vi.fn(() => of([])),
@@ -308,21 +364,22 @@ describe('ProfessionsPage effective reference consumption', () => {
     expect(fixture.nativeElement.textContent).not.toContain('99 /');
   });
 
-  it('hides profession data when no character is selected', async () => {
+  it('allows profession browsing without a character', async () => {
     TestBed.inject(ApplicationContext).selectCharacter(null);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain(
-      'Select a character before opening profession features.',
+      'No character selected; inventory-aware values are unavailable.',
     );
-    expect(fixture.nativeElement.textContent).not.toContain('Corrected recipe name');
-    expect(fixture.componentInstance.recipes()).toEqual([]);
-    expect(fixture.componentInstance.referenceData()).toEqual([]);
+    expect(fixture.nativeElement.textContent).toContain('Corrected recipe name');
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    fixture.detectChanges();
+    expect(api.profitability).toHaveBeenLastCalledWith('RECIPE_1', 1, 'LOWEST_ASK', null, '7');
   });
 
-  it('ignores profession data responses from a previous character selection', () => {
+  it('retains shared profession data when character changes', () => {
     const oldRecipes = new Subject<ProfessionRecipe[]>();
     const oldReferences = new Subject<ProfessionReference[]>();
     const oldRecipe = recipe('OLD_HERBALISM_RECIPE', 'Herbalism');
@@ -351,8 +408,8 @@ describe('ProfessionsPage effective reference consumption', () => {
       },
     ]);
 
-    expect(fixture.componentInstance.recipes()).not.toContain(oldRecipe);
-    expect(fixture.componentInstance.referenceData()).toEqual([]);
+    expect(fixture.componentInstance.recipes()).toContain(oldRecipe);
+    expect(fixture.componentInstance.referenceData()).toHaveLength(1);
   });
 
   it('keeps only the latest profession load after stale success and failure responses', () => {
@@ -430,6 +487,22 @@ describe('ProfessionsPage effective reference consumption', () => {
   });
 
   it('renders six materials with shortages, sufficient stock and unknown quantities', () => {
+    const response = estimate();
+    const quantities = [
+      ['8', '3', '5'],
+      ['8', '8', '0'],
+      ['8', '0', '8'],
+      ['8', null, null],
+      ['8', null, null],
+      [null, '10', null],
+    ];
+    response.calculation!.materials = quantities.map(([required, owned, needed], index) => ({
+      itemId: index + 1,
+      required: amount(required),
+      owned: amount(owned),
+      additionalNeeded: amount(needed),
+    }));
+    api.profitability.mockReturnValue(of(response));
     api.recipeMaterials.mockReturnValueOnce(
       of(
         Array.from({ length: 6 }, (_, index) => ({
@@ -501,6 +574,98 @@ describe('ProfessionsPage effective reference consumption', () => {
     expect(detail.textContent).toContain('Complete crafts supported: --');
   });
 
+  it('uses the selected scenario and batch for material and economic results', () => {
+    const response = estimate();
+    response.scenario = 'QUANTITY_WEIGHTED_MEDIAN';
+    response.batches = 3;
+    response.calculation!.materials[0].required = amount('24');
+    response.calculation!.outputs[0].quantity = amount('6');
+    response.calculation!.economicProfit = amount('-105');
+    response.materials[0].market.unitCopper = 15;
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    fixture.detectChanges();
+    const detail = fixture.debugElement.query(By.directive(ActivityDetails))
+      .componentInstance as ActivityDetails;
+    api.profitability.mockReturnValue(of(response));
+    detail.scenario.set('QUANTITY_WEIGHTED_MEDIAN');
+    detail.setBatches(3);
+    fixture.detectChanges();
+    expect(api.profitability).toHaveBeenLastCalledWith(
+      'RECIPE_1',
+      3,
+      'QUANTITY_WEIGHTED_MEDIAN',
+      'test-character',
+      '7',
+    );
+    const text = fixture.nativeElement.querySelector('app-activity-details').textContent;
+    expect(text).toContain('6 Copper Bar');
+    expect(text).toContain('24');
+    expect(text).toContain('15c');
+    expect(text).toContain('-1s 5c');
+    expect(fixture.nativeElement.querySelector('.summary-stats .shortage')).not.toBeNull();
+  });
+
+  it('recalculates after character and saved inventory changes without stale responses', () => {
+    const old = new Subject<ProfitabilityResponse>();
+    api.profitability.mockReturnValueOnce(old);
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    fixture.detectChanges();
+    const response = estimate();
+    response.calculation!.economicProfit = amount('42');
+    api.profitability.mockReturnValue(of(response));
+    TestBed.inject(ApplicationContext).selectCharacter('another-character');
+    old.next(estimate());
+    fixture.detectChanges();
+    expect(api.profitability).toHaveBeenLastCalledWith(
+      'RECIPE_1',
+      1,
+      'LOWEST_ASK',
+      'another-character',
+      '7',
+    );
+    expect(fixture.nativeElement.textContent).toContain('42c');
+    TestBed.inject(InventoryDrafts).markSaved('another-character');
+    fixture.detectChanges();
+    expect(api.profitability).toHaveBeenCalledTimes(3);
+    expect(fixture.componentInstance.selectedRecipe()).toBe('RECIPE_1');
+  });
+
+  it('shows partial unknowns, zero and freshness warnings without fabricating prices', () => {
+    const response = estimate();
+    response.warnings = ['MARKET_STALE', 'INVENTORY_STALE', 'MARKET_MAPPING_INCOMPLETE'];
+    response.materials[0].inventory.freshness = 'STALE';
+    response.calculation!.inventoryCashRequired = amount(null, ['INVENTORY_QUANTITY_UNKNOWN']);
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    api.profitability.mockReturnValue(of(response));
+    fixture.detectChanges();
+    const detail = fixture.nativeElement.querySelector('app-activity-details') as HTMLElement;
+    expect(detail.textContent).toContain('0c');
+    expect(detail.textContent).toContain('inventory quantity unknown');
+    expect(detail.textContent).toContain('market price unavailable or unmapped');
+    expect(detail.textContent).toContain('Market data is stale; estimates are indicative.');
+    expect(detail.textContent).toContain('Some recorded inventory may be out of date.');
+    expect(detail.querySelector('[aria-label="Inventory may be out of date"]')).not.toBeNull();
+  });
+
+  it('shows loading and errors, rejects invalid batches and retries', () => {
+    const pending = new Subject<ProfitabilityResponse>();
+    api.profitability.mockReturnValueOnce(pending);
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    fixture.detectChanges();
+    const detail = fixture.debugElement.query(By.directive(ActivityDetails))
+      .componentInstance as ActivityDetails;
+    expect(fixture.nativeElement.textContent).toContain('Calculating economics');
+    pending.error(new Error('offline'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Economics could not be calculated.');
+    detail.setBatches(0);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Enter a positive whole number of crafts.');
+    detail.setBatches(1);
+    fixture.detectChanges();
+    expect(detail.profitabilityError()).toBeNull();
+  });
+
   it('uses cached gathering prices and known zero inventory without inventing eligibility', () => {
     api.market.mockReturnValue(
       of({
@@ -559,6 +724,11 @@ describe('ProfessionsPage effective reference consumption', () => {
       })),
     );
     fixture.componentInstance.showMaterials('RECIPE_1');
+    const updated = estimate();
+    updated.calculation!.materials[0].owned = amount('5');
+    updated.calculation!.materials[0].additionalNeeded = amount('3');
+    updated.calculation!.outputs[0].quantity = amount(null, ['REFERENCE_QUANTITY_UNKNOWN']);
+    api.profitability.mockReturnValue(of(updated));
     api.character.mockReturnValueOnce(
       of({
         id: 'test-character',
@@ -570,7 +740,7 @@ describe('ProfessionsPage effective reference consumption', () => {
     fixture.detectChanges();
     fixture.detectChanges();
     const detail = fixture.nativeElement.querySelector('app-activity-details') as HTMLElement;
-    expect(detail.textContent).toContain('1–3 Copper Bar');
+    expect(detail.textContent).toContain('-- Copper Bar');
     const cells = detail.querySelectorAll('tbody tr td');
     expect(cells[1].textContent?.trim()).toBe('5');
     expect(cells[2].textContent?.trim()).toBe('3');
