@@ -725,13 +725,21 @@ public class JdbcSyncRepository implements SyncRepository {
     @Override
     public List<WorkflowState> workflowStates() {
         return jdbc.query("""
-                SELECT workflow, dataset_key, status, last_attempt_at, last_success_at,
-                       observed_at, last_retrieved_at, last_published_at, next_eligible_at,
-                       failure_reason, content_fingerprint, source_cached, fixture_backed,
-                       transport_record_count, rights_cleared_record_count, usable_record_count,
-                       excluded_rights_record_count, excluded_contract_record_count
-                FROM sync_workflow
-                ORDER BY workflow, dataset_key
+                SELECT state.workflow, state.dataset_key, state.status,
+                       state.last_attempt_at, state.last_success_at, state.observed_at,
+                       state.last_retrieved_at, state.last_published_at, state.next_eligible_at,
+                       (SELECT execution.failure_code
+                        FROM sync_execution execution
+                        WHERE execution.workflow = state.workflow
+                          AND execution.dataset_key = state.dataset_key
+                        ORDER BY execution.queued_at DESC, execution.id DESC
+                        LIMIT 1) AS failure_code,
+                       state.failure_reason, state.content_fingerprint, state.source_cached,
+                       state.fixture_backed, state.transport_record_count,
+                       state.rights_cleared_record_count, state.usable_record_count,
+                       state.excluded_rights_record_count, state.excluded_contract_record_count
+                FROM sync_workflow state
+                ORDER BY state.workflow, state.dataset_key
                 """,
                 (rs, rowNum) -> new WorkflowState(
                         rs.getString("workflow"),
@@ -743,6 +751,7 @@ public class JdbcSyncRepository implements SyncRepository {
                         instant(rs, "last_retrieved_at"),
                         instant(rs, "last_published_at"),
                         instant(rs, "next_eligible_at"),
+                        rs.getString("failure_code"),
                         rs.getString("failure_reason"),
                         rs.getString("content_fingerprint"),
                         rs.getBoolean("source_cached"),
@@ -753,13 +762,21 @@ public class JdbcSyncRepository implements SyncRepository {
     @Override
     public Optional<WorkflowState> workflowState(SyncWorkflow workflow, String datasetKey) {
         return jdbc.query("""
-                        SELECT workflow, dataset_key, status, last_attempt_at, last_success_at,
-                               observed_at, last_retrieved_at, last_published_at, next_eligible_at,
-                               failure_reason, content_fingerprint, source_cached, fixture_backed,
-                               transport_record_count, rights_cleared_record_count, usable_record_count,
-                               excluded_rights_record_count, excluded_contract_record_count
-                        FROM sync_workflow
-                        WHERE workflow = ? AND dataset_key = ?
+                        SELECT state.workflow, state.dataset_key, state.status,
+                               state.last_attempt_at, state.last_success_at, state.observed_at,
+                               state.last_retrieved_at, state.last_published_at, state.next_eligible_at,
+                               (SELECT execution.failure_code
+                                FROM sync_execution execution
+                                WHERE execution.workflow = state.workflow
+                                  AND execution.dataset_key = state.dataset_key
+                                ORDER BY execution.queued_at DESC, execution.id DESC
+                                LIMIT 1) AS failure_code,
+                               state.failure_reason, state.content_fingerprint, state.source_cached,
+                               state.fixture_backed, state.transport_record_count,
+                               state.rights_cleared_record_count, state.usable_record_count,
+                               state.excluded_rights_record_count, state.excluded_contract_record_count
+                        FROM sync_workflow state
+                        WHERE state.workflow = ? AND state.dataset_key = ?
                         """,
                         (rs, rowNum) -> new WorkflowState(
                                 rs.getString("workflow"),
@@ -771,6 +788,7 @@ public class JdbcSyncRepository implements SyncRepository {
                                 instant(rs, "last_retrieved_at"),
                                 instant(rs, "last_published_at"),
                                 instant(rs, "next_eligible_at"),
+                                rs.getString("failure_code"),
                                 rs.getString("failure_reason"),
                                 rs.getString("content_fingerprint"),
                                 rs.getBoolean("source_cached"),

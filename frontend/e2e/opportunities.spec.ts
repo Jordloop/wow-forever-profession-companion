@@ -18,6 +18,45 @@ const price = {
   freshness: 'STALE',
 };
 
+function historicalPrice(median: string | null, valid: number, expected: number) {
+  return {
+    medianHistoricalPriceCopper: amount(median),
+    currentPriceCopper: amount('125'),
+    currentPriceVsHistoricalPercent: median == null ? null : 13.64,
+    validObservationCount: valid,
+    expectedObservationCount: expected,
+    coveragePercent: (valid / expected) * 100,
+    firstObservedHour: valid ? '2026-12-01T10:00:00Z' : null,
+    lastObservedHour: valid ? '2026-12-05T10:00:00Z' : null,
+    sufficientCoverage: valid >= expected / 2,
+    limitations: valid >= expected ? [] : ['HISTORY_COVERAGE_INCOMPLETE'],
+  };
+}
+
+function historicalProfit(median: string | null, valid: number, expected: number) {
+  const period = (sampleCount: number, expectedHours: number) => ({
+    medianProfitPerCraft: amount(median),
+    percentile25ProfitPerCraft: amount(median),
+    percentile75ProfitPerCraft: amount(median),
+    currentOutputPriceCopper: amount('200'),
+    medianHistoricalOutputPriceCopper: amount('180'),
+    currentPriceVsHistoricalPercent: 11.11,
+    positiveProfitPeriodPercent: median == null ? null : 70,
+    validObservationCount: sampleCount,
+    expectedObservationCount: expectedHours,
+    coveragePercent: (sampleCount / expectedHours) * 100,
+    firstMatchedHour: sampleCount ? '2026-12-01T10:00:00Z' : null,
+    lastMatchedHour: sampleCount ? '2026-12-05T10:00:00Z' : null,
+    sufficientCoverage: sampleCount >= expectedHours / 2,
+    limitations: sampleCount >= expectedHours ? [] : ['HISTORY_COVERAGE_INCOMPLETE'],
+  });
+  return {
+    quantileMethod: 'UTC_HOUR_NEAREST_RANK',
+    sevenDay: period(valid, expected),
+    thirtyDay: period(median == null ? 0 : 500, 720),
+  };
+}
+
 function opportunities(url: URL) {
   const profession = url.searchParams.get('profession');
   const scenario = url.searchParams.get('scenario') ?? 'LOWEST_ASK';
@@ -38,6 +77,7 @@ function opportunities(url: URL) {
       canUseOwnedMaterials: false,
       ownedMaterialStatus: 'UNKNOWN',
       acquisitionEvaluationStatus: 'NOT_EVALUATED_LIMIT',
+      historicalProfitability: historicalProfit('100', 120, 168),
       direct: {
         recipeId: 'TAILOR-1',
         characterId: null,
@@ -105,6 +145,7 @@ function opportunities(url: URL) {
       canUseOwnedMaterials: false,
       ownedMaterialStatus: 'UNKNOWN',
       acquisitionEvaluationStatus: 'NOT_EVALUATED_LIMIT',
+      historicalProfitability: historicalProfit(null, 0, 720),
       direct: {
         recipeId: 'MINING-1',
         characterId: null,
@@ -151,6 +192,7 @@ function opportunities(url: URL) {
     calculatedAt: '2026-12-05T19:00:00Z',
     characterId: null,
     scenario,
+    eligibilityFilter: url.searchParams.get('eligibility') ?? 'AVAILABLE',
     marketScope,
     mappingCoverage: {
       marketKey: 'US|Normal|Alliance',
@@ -182,6 +224,10 @@ function opportunities(url: URL) {
         referenceEligibility: 'ELIGIBLE',
         marketPrice: price,
         marketValueStatus: 'ESTIMATED',
+        historicalMarketPrice: {
+          sevenDay: historicalPrice('100', 120, 168),
+          thirtyDay: historicalPrice('110', 500, 720),
+        },
         reference: {
           profession: 'Mining',
           subjectType: 'gathering',

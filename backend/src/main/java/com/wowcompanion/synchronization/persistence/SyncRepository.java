@@ -95,6 +95,7 @@ public interface SyncRepository {
             Instant retrievedAt,
             Instant publishedAt,
             Instant nextEligibleAt,
+            String failureCode,
             String failureReason,
             String contentFingerprint,
             boolean cached,
@@ -113,9 +114,29 @@ public interface SyncRepository {
                 String failureReason,
                 String contentFingerprint,
                 boolean cached,
+                boolean fixtureBacked,
+                SyncCoverage coverage) {
+            this(workflow, datasetKey, status, lastAttemptAt, lastSuccessAt, observedAt,
+                    retrievedAt, publishedAt, nextEligibleAt, null, failureReason,
+                    contentFingerprint, cached, fixtureBacked, coverage);
+        }
+
+        public WorkflowState(
+                String workflow,
+                String datasetKey,
+                String status,
+                Instant lastAttemptAt,
+                Instant lastSuccessAt,
+                Instant observedAt,
+                Instant retrievedAt,
+                Instant publishedAt,
+                Instant nextEligibleAt,
+                String failureReason,
+                String contentFingerprint,
+                boolean cached,
                 boolean fixtureBacked) {
             this(workflow, datasetKey, status, lastAttemptAt, lastSuccessAt, observedAt,
-                    retrievedAt, publishedAt, nextEligibleAt, failureReason,
+                    retrievedAt, publishedAt, nextEligibleAt, null, failureReason,
                     contentFingerprint, cached, fixtureBacked, null);
         }
     }

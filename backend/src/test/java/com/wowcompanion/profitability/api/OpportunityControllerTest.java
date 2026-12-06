@@ -22,10 +22,12 @@ class OpportunityControllerTest {
         OpportunityService service = mock(OpportunityService.class);
         UUID characterId = UUID.randomUUID();
         when(service.discover("Tailoring", characterId, "QUANTITY_WEIGHTED_MEDIAN",
-                "14", true, 10)).thenReturn(new OpportunityService.Response(
+                "14", true, OpportunityService.EligibilityFilter.POTENTIAL, 10))
+                .thenReturn(new OpportunityService.Response(
                         Instant.parse("2026-12-05T12:00:00Z"),
                         characterId,
                         EconomicPolicy.PricingScenario.QUANTITY_WEIGHTED_MEDIAN,
+                        OpportunityService.EligibilityFilter.POTENTIAL,
                         new MarketScope("US", "Normal", "Alliance"),
                         Map.of("mappingComplete", false),
                         List.of("Tailoring"),
@@ -46,6 +48,7 @@ class OpportunityControllerTest {
                         .param("scenario", "QUANTITY_WEIGHTED_MEDIAN")
                         .param("inventoryFreshnessInterval", "14")
                         .param("ownedMaterialsOnly", "true")
+                        .param("eligibility", "POTENTIAL")
                         .param("limit", "10"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.crafting").isArray())
@@ -53,6 +56,6 @@ class OpportunityControllerTest {
                 .andExpect(jsonPath("$.ownedMaterialsOnly").value(true));
 
         verify(service).discover("Tailoring", characterId, "QUANTITY_WEIGHTED_MEDIAN",
-                "14", true, 10);
+                "14", true, OpportunityService.EligibilityFilter.POTENTIAL, 10);
     }
 }

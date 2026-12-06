@@ -111,6 +111,39 @@ class HistoricalProfitabilityServiceTest {
         assertFalse(estimate.thirtyDay().sufficientCoverage());
     }
 
+    @Test
+    void summarizesGatheringPricesUsingLatestObservationPerHourAndSelectedScenario() {
+        Instant firstHour = END.minus(2, ChronoUnit.HOURS);
+        Instant lastHour = END.minus(1, ChronoUnit.HOURS);
+        when(market.historyForAnalytics(anySet(), eq(MARKET),
+                eq(END.minus(720, ChronoUnit.HOURS)), eq(END))).thenReturn(List.of(
+                observation(ORE, firstHour.plus(5, ChronoUnit.MINUTES), 20L, 30L),
+                observation(ORE, firstHour.plus(50, ChronoUnit.MINUTES), 40L, null),
+                observation(ORE, lastHour.plus(10, ChronoUnit.MINUTES), 60L, 80L)));
+
+        var estimate = service.calculatePrices(
+                Set.of(ORE), Map.of(ORE, 60L), EconomicPolicy.PricingScenario.LOWEST_ASK,
+                MARKET, NOW).get(ORE);
+
+        assertEquals("40", estimate.sevenDay().medianHistoricalPriceCopper().value());
+        assertEquals(2, estimate.sevenDay().validObservationCount());
+        assertEquals("50.00", estimate.sevenDay()
+                .currentPriceVsHistoricalPercent().toPlainString());
+        assertEquals(firstHour, estimate.sevenDay().firstObservedHour());
+        assertEquals(lastHour, estimate.sevenDay().lastObservedHour());
+        assertFalse(estimate.sevenDay().sufficientCoverage());
+
+        var weighted = service.calculatePrices(
+                Set.of(ORE), Map.of(ORE, 60L),
+                EconomicPolicy.PricingScenario.QUANTITY_WEIGHTED_MEDIAN, MARKET, NOW).get(ORE);
+        assertEquals("80", weighted.sevenDay().medianHistoricalPriceCopper().value());
+        assertEquals(1, weighted.sevenDay().validObservationCount());
+        assertEquals(1, weighted.thirtyDay().validObservationCount());
+        assertEquals("80", weighted.thirtyDay().medianHistoricalPriceCopper().value());
+        assertEquals("-25.00", weighted.thirtyDay()
+                .currentPriceVsHistoricalPercent().toPlainString());
+    }
+
     private static HistoricalProfitabilityService.RecipeInput recipe() {
         return new HistoricalProfitabilityService.RecipeInput(
                 "smelt-test-bar",

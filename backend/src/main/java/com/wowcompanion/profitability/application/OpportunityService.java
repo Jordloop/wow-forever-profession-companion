@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -29,6 +30,21 @@ public class OpportunityService {
     private static final int MAX_ACQUISITION_EVALUATIONS = 50;
     private static final int MAX_RESULTS = 100;
     private static final String RECIPE_KNOWLEDGE_UNKNOWN = "RECIPE_KNOWLEDGE_UNKNOWN";
+
+    public enum EligibilityFilter {
+        AVAILABLE,
+        POTENTIAL,
+        ALL;
+
+        public static EligibilityFilter fromRequest(String value) {
+            try {
+                return valueOf(value.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException exception) {
+                throw new InvalidRequestException("OPPORTUNITY_ELIGIBILITY_FILTER_INVALID",
+                        "The opportunity eligibility filter is not supported.");
+            }
+        }
+    }
 
     public record AcquisitionDetails(
             AcquisitionService.PlanView verified,
@@ -71,12 +87,14 @@ public class OpportunityService {
             String referenceEligibility,
             ProfitabilityService.MarketPrice marketPrice,
             String marketValueStatus,
+            HistoricalProfitabilityService.PriceEstimate historicalMarketPrice,
             Map<String, Object> reference) {}
 
     public record Response(
             Instant calculatedAt,
             UUID characterId,
             EconomicPolicy.PricingScenario scenario,
+            EligibilityFilter eligibilityFilter,
             MarketScope marketScope,
             Map<String, Object> mappingCoverage,
             List<String> availableProfessions,
@@ -132,6 +150,10 @@ public class OpportunityService {
     }
 
     private record EligibilityResult(String status, List<String> reasons) {}
+    private record CraftSummary(
+            Map<String, Object> fields, EligibilityResult eligibility) {}
+    private record GatheringCandidate(
+            Map<String, Object> reference, EligibilityResult eligibility) {}
 
     private final EffectiveRecipeRead recipes;
     private final ReferenceEffectiveRead references;
@@ -163,9 +185,26 @@ public class OpportunityService {
             String inventoryInterval,
             boolean ownedMaterialsOnly,
             int resultLimit) {
+        return discover(profession, characterId, scenarioValue, inventoryInterval,
+                ownedMaterialsOnly, EligibilityFilter.AVAILABLE, resultLimit);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Response discover(
+            String profession,
+            UUID characterId,
+            String scenarioValue,
+            String inventoryInterval,
+            boolean ownedMaterialsOnly,
+            EligibilityFilter eligibilityFilter,
+            int resultLimit) {
         if (resultLimit < 1 || resultLimit > MAX_RESULTS) {
             throw new InvalidRequestException("OPPORTUNITY_LIMIT_INVALID",
                     "The opportunity result limit must be between 1 and 100.");
+        }
+        if (eligibilityFilter == null) {
+            throw new InvalidRequestException("OPPORTUNITY_ELIGIBILITY_FILTER_INVALID",
+                    "The opportunity eligibility filter is not supported.");
         }
         EconomicPolicy.PricingScenario scenario = EconomicPolicy.scenario(scenarioValue);
         EconomicPolicy.validateInventoryInterval(inventoryInterval);
@@ -196,14 +235,23 @@ public class OpportunityService {
                         Comparator.nullsLast(String::compareTo))).toList();
         AcquisitionService.OpportunityContext acquisitionContext =
                 new AcquisitionService.OpportunityContext(context, skills, new HashMap<>());
-        List<Map<String, Object>> sortedSummaries = summaries.stream()
+        List<CraftSummary> sortedSummaries = summaries.stream()
                 .filter(row -> isNonBlank(text(row.get("id"))))
                 .filter(row -> selectedProfession == null
                         || selectedProfession.equals(text(row.get("profession"))))
-                .sorted(Comparator.comparing(row -> text(row.get("id"))))
+                .map(row -> new CraftSummary(
+                        row,
+                        craftEligibility(
+                                new EffectiveRecipeRead.Recipe(row, List.of()),
+                                text(row.get("profession")),
+                                characterId,
+                                skills)))
+                .filter(candidate -> includeEligibility(
+                                eligibilityFilter, candidate.eligibility(), true))
+                .sorted(Comparator.comparing(candidate -> text(candidate.fields().get("id"))))
                 .toList();
         boolean candidateLimitReached = sortedSummaries.size() > MAX_CANDIDATES;
-        List<Map<String, Object>> evaluatedSummaries = sortedSummaries.stream()
+        List<CraftSummary> evaluatedSummaries = sortedSummaries.stream()
                 .limit(MAX_CANDIDATES).toList();
 
         List<CraftCandidate> craftCandidates = new ArrayList<>();
@@ -218,7 +266,8 @@ public class OpportunityService {
                 && Boolean.FALSE.equals(context.mappingCoverage().get("mappingComplete"))) {
             warnings.add("MARKET_MAPPING_INCOMPLETE");
         }
-        for (Map<String, Object> summary : evaluatedSummaries) {
+        for (CraftSummary candidateSummary : evaluatedSummaries) {
+            Map<String, Object> summary = candidateSummary.fields();
             String recipeId = text(summary.get("id"));
             String selectedProfessionName = text(summary.get("profession"));
             if (!isNonBlank(selectedProfessionName)) continue;
@@ -227,8 +276,7 @@ public class OpportunityService {
             EffectiveRecipeRead.Recipe recipe = new EffectiveRecipeRead.Recipe(summary, materials);
             ProfitabilityService.Response direct = profitability.calculate(
                     recipeId, 1, scenario, characterId, inventoryInterval, recipe, context);
-            EligibilityResult eligibility = craftEligibility(
-                    recipe, selectedProfessionName, characterId, skills);
+            EligibilityResult eligibility = candidateSummary.eligibility();
             craftCandidates.add(new CraftCandidate(
                     recipeId,
                     selectedProfessionName,
@@ -328,20 +376,24 @@ public class OpportunityService {
                     candidate.historicalProfitability));
         }
 
-        List<Map<String, Object>> filteredGatheringRows = gatheringRows.stream()
+        List<GatheringCandidate> eligibleGatheringRows = gatheringRows.stream()
                 .filter(row -> selectedProfession == null
                         || selectedProfession.equals(text(row.get("profession"))))
+                .map(row -> new GatheringCandidate(
+                        row, gatheringEligibility(row, characterId, skills)))
+                .filter(candidate -> includeEligibility(
+                        eligibilityFilter, candidate.eligibility(), true))
+                .toList();
+        List<GatheringCandidate> filteredGatheringRows = eligibleGatheringRows.stream()
                 .limit(MAX_CANDIDATES)
                 .toList();
-        if (filteredGatheringRows.size() < gatheringRows.stream()
-                .filter(row -> selectedProfession == null
-                        || selectedProfession.equals(text(row.get("profession"))))
-                .count()) {
+        if (eligibleGatheringRows.size() > MAX_CANDIDATES) {
             candidateLimitReached = true;
             limitations.add("GATHERING_CANDIDATE_LIMIT_REACHED");
         }
         List<GatheringOpportunity> gatheringCandidates = new ArrayList<>();
-        for (Map<String, Object> row : filteredGatheringRows) {
+        for (GatheringCandidate gatheringCandidate : filteredGatheringRows) {
+            Map<String, Object> row = gatheringCandidate.reference();
             Long itemId = positiveLong(row.get("subjectKey"));
             if (itemId == null) {
                 limitations.add("GATHERING_ITEM_ID_UNKNOWN");
@@ -349,7 +401,7 @@ public class OpportunityService {
             }
             ProfitabilityService.MarketPrice price = profitability.marketPrice(
                     itemId, scenario, context.calculatedAt(), context);
-            EligibilityResult eligibility = gatheringEligibility(row, characterId, skills);
+            EligibilityResult eligibility = gatheringCandidate.eligibility();
             gatheringCandidates.add(new GatheringOpportunity(
                     0,
                     text(row.get("profession")),
@@ -362,6 +414,7 @@ public class OpportunityService {
                     text(row.get("eligibilityStatus")),
                     price,
                     price.unitCopper() == null ? "INCOMPLETE" : "ESTIMATED",
+                    null,
                     row));
             if (price.freshness() == EconomicPolicy.Freshness.STALE) warnings.add("MARKET_STALE");
             if (price.freshness() == EconomicPolicy.Freshness.UNKNOWN) {
@@ -376,8 +429,38 @@ public class OpportunityService {
                     index + 1, item.profession(), item.itemId(), item.name(), item.eligibility(),
                     item.eligibilityReasons(), item.minimumSkill(), item.characterSkill(),
                     item.referenceEligibility(), item.marketPrice(), item.marketValueStatus(),
-                    item.reference()));
+                    null, item.reference()));
         }
+        Set<Long> gatheringItemIds = gathering.stream()
+                .map(item -> positiveLong(item.itemId()))
+                .filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, Long> gatheringCurrentPrices = gathering.stream()
+                .filter(item -> item.marketPrice().unitCopper() != null)
+                .collect(java.util.stream.Collectors.toMap(
+                        item -> positiveLong(item.itemId()),
+                        item -> item.marketPrice().unitCopper()));
+        Map<Long, HistoricalProfitabilityService.PriceEstimate> historicalGatheringPrices =
+                historicalProfitability.calculatePrices(
+                        gatheringItemIds,
+                        gatheringCurrentPrices,
+                        scenario,
+                        context.marketScope(),
+                        context.calculatedAt());
+        gathering = gathering.stream().map(item -> new GatheringOpportunity(
+                item.rank(),
+                item.profession(),
+                item.itemId(),
+                item.name(),
+                item.eligibility(),
+                item.eligibilityReasons(),
+                item.minimumSkill(),
+                item.characterSkill(),
+                item.referenceEligibility(),
+                item.marketPrice(),
+                item.marketValueStatus(),
+                historicalGatheringPrices.get(positiveLong(item.itemId())),
+                item.reference())).toList();
         boolean resultsTruncated = filteredCraft.size() > resultLimit
                 || gatheringCandidates.size() > resultLimit
                 || candidateLimitReached
@@ -386,6 +469,7 @@ public class OpportunityService {
                 context.calculatedAt(),
                 characterId,
                 scenario,
+                eligibilityFilter,
                 context.marketScope(),
                 context.mappingCoverage(),
                 availableProfessions,
@@ -508,6 +592,15 @@ public class OpportunityService {
             return new EligibilityResult("CONDITIONAL", List.of("GATHERING_ELIGIBILITY_UNCONFIRMED"));
         }
         return new EligibilityResult("CONFIRMED", List.of());
+    }
+
+    private static boolean includeEligibility(
+            EligibilityFilter filter, EligibilityResult eligibility, boolean recipeKnowledgeUnknown) {
+        return switch (filter) {
+            case AVAILABLE -> !"INELIGIBLE".equals(eligibility.status());
+            case POTENTIAL -> !"CONFIRMED".equals(eligibility.status()) || recipeKnowledgeUnknown;
+            case ALL -> true;
+        };
     }
 
     private static boolean verifiedField(Map<String, Object> subject, String fieldName) {

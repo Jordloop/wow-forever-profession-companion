@@ -96,24 +96,25 @@ export function formatEconomicAmount(amount: ProfitabilityAmount | null | undefi
         {{ formatMissing(item.outputItemName) }}
       </p>
       <p>
-        Eligibility: {{ opportunityEligibilityText() }}
+        Known skill eligibility: {{ opportunityEligibilityText() }}
         @if (opportunityExecutionStatus()) {
-          · Execution: {{ opportunityExecutionText() }}
+          · Character execution: {{ opportunityExecutionText() }}
         }
         · Complete crafts supported: {{ count(crafts()) }}
       </p>
-      @if (opportunityEligibilityReasons().length) {
-        <p class="warning">Eligibility limits: {{ reasons(opportunityEligibilityReasons()) }}</p>
-      }
-      @if (opportunityExecutionStatus() === 'CONDITIONAL') {
+      @if (
+        opportunityEligibilityReasons().length ||
+        opportunityExecutionStatus() === 'CONDITIONAL'
+      ) {
         <p class="warning">
-          This estimate is conditional; recipe knowledge and executable availability are not
-          confirmed.
+          @if (opportunityEligibilityReasons().length) {
+            {{ reasons(opportunityEligibilityReasons()) }}.
+          }
+          @if (opportunityExecutionStatus() === 'CONDITIONAL') {
+            Recipe knowledge is not tracked, so character execution is unconfirmed.
+          }
         </p>
       }
-      <p class="muted">
-        Eligibility requires more than a skill threshold; recipe knowledge is not available.
-      </p>
       @if (item.trainingRequirements?.length) {
         <p>Training: {{ item.trainingRequirements?.join(', ') }}</p>
       }
@@ -212,7 +213,8 @@ export function formatEconomicAmount(amount: ProfitabilityAmount | null | undefi
         <p class="muted">
           Selects the lowest known economic material cost among feasible paths, then lower cash.
           Search is bounded and does not guarantee a global optimum. Recipe completeness and market
-          execution are not guaranteed.
+          execution are not guaranteed. Acquisition feasibility does not confirm this character can
+          execute the craft.
         </p>
         @if (analysis.conditional) {
           <div class="controls" role="group" aria-label="Acquisition plan">
@@ -1100,9 +1102,9 @@ export class ActivityDetails {
     const status = this.opportunityExecutionStatus();
     if (!status) return '--';
     return status === 'CONDITIONAL'
-      ? 'Conditional'
+      ? 'Unconfirmed'
       : status === 'INELIGIBLE'
-        ? 'Ineligible'
+        ? 'Known skill gap'
         : status;
   }
 

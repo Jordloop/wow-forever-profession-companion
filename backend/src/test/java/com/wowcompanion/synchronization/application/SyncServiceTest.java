@@ -68,6 +68,60 @@ class SyncServiceTest {
     }
 
     @Test
+    void localPollLimitDoesNotStartANewHourlyDelayFromTheRejectedAttempt() {
+        SyncRepository repository = mock(SyncRepository.class);
+        SyncService service = service(repository);
+        WorkflowState state = new WorkflowState(
+                SyncWorkflow.CURRENT_MARKET.key(),
+                MARKET.key(),
+                "DEFERRED_RATE_LIMIT",
+                NOW.minusSeconds(30 * 60),
+                NOW.minusSeconds(3600),
+                NOW.minusSeconds(3600),
+                NOW.minusSeconds(3600),
+                NOW.minusSeconds(3600),
+                NOW.minusSeconds(30),
+                "TK_MARKET_POLL_LIMIT",
+                "The local hourly market limit delayed this request.",
+                "fingerprint",
+                false,
+                false,
+                null);
+        when(repository.workflowState(SyncWorkflow.CURRENT_MARKET, MARKET.key()))
+                .thenReturn(Optional.of(state));
+
+        assertTrue(service.schedule(SyncWorkflow.CURRENT_MARKET, MARKET).isPresent());
+        verify(repository).createExecution(any());
+    }
+
+    @Test
+    void localPollLimitUsesThePersistedNextEligibleTimeWithoutPriorSuccess() {
+        SyncRepository repository = mock(SyncRepository.class);
+        SyncService service = service(repository);
+        WorkflowState state = new WorkflowState(
+                SyncWorkflow.CURRENT_MARKET.key(),
+                MARKET.key(),
+                "DEFERRED_RATE_LIMIT",
+                NOW.minusSeconds(30 * 60),
+                null,
+                null,
+                null,
+                null,
+                NOW.minusSeconds(1),
+                "TK_MARKET_POLL_LIMIT",
+                "The local hourly market limit delayed this request.",
+                null,
+                false,
+                false,
+                null);
+        when(repository.workflowState(SyncWorkflow.CURRENT_MARKET, MARKET.key()))
+                .thenReturn(Optional.of(state));
+
+        assertTrue(service.schedule(SyncWorkflow.CURRENT_MARKET, MARKET).isPresent());
+        verify(repository).createExecution(any());
+    }
+
+    @Test
     void manualRefreshReturnsTheExistingActiveRunInsteadOfCreatingADuplicate() {
         SyncRepository repository = mock(SyncRepository.class);
         Execution active = activeExecution();

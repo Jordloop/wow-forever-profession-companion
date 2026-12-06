@@ -9,6 +9,7 @@ import {
   type Character,
   type CraftingOpportunity,
   type HistoricalProfitabilityPeriod,
+  type HistoricalMarketPricePeriod,
   type GatheringOpportunity,
   type OpportunitiesResponse,
   type OpportunityAcquisition,
@@ -17,6 +18,7 @@ import {
   type ProfitabilityResponse,
   type ProfessionRecipe,
   type ProfessionReference,
+  type OpportunityEligibilityFilter,
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { routes } from '../../app.routes';
@@ -273,7 +275,33 @@ function gatheringOpportunity(
     referenceEligibility: 'ELIGIBLE',
     marketPrice: marketPrice(freshness),
     marketValueStatus: 'ESTIMATED',
+    historicalMarketPrice: {
+      sevenDay: historicalPricePeriod('100', true, 168),
+      thirtyDay: historicalPricePeriod('110', true, 720),
+    },
     reference,
+  };
+}
+
+function historicalPricePeriod(
+  median: string | null,
+  sufficientCoverage: boolean,
+  expectedObservationCount: number,
+): HistoricalMarketPricePeriod {
+  const validObservationCount = sufficientCoverage
+    ? Math.ceil(expectedObservationCount * 0.7)
+    : 0;
+  return {
+    medianHistoricalPriceCopper: amount(median),
+    currentPriceCopper: amount('125'),
+    currentPriceVsHistoricalPercent: median == null ? null : 13.64,
+    validObservationCount,
+    expectedObservationCount,
+    coveragePercent: sufficientCoverage ? 70 : 0,
+    firstObservedHour: sufficientCoverage ? '2026-12-01T10:00:00Z' : null,
+    lastObservedHour: sufficientCoverage ? '2026-12-05T10:00:00Z' : null,
+    sufficientCoverage,
+    limitations: sufficientCoverage ? [] : ['INSUFFICIENT_HISTORICAL_COVERAGE'],
   };
 }
 
@@ -282,6 +310,7 @@ function response(
   characterId: string | null = null,
   ownedMaterialsOnly = false,
   profession: string | null = null,
+  eligibilityFilter: OpportunityEligibilityFilter = 'AVAILABLE',
 ): OpportunitiesResponse {
   let crafting = [
     craft(1, 'TAILOR-1', 'Tailoring', 'Tailoring Shirt', '100', 'EVALUATED', {
@@ -307,6 +336,7 @@ function response(
     calculatedAt: '2026-12-05T19:00:00Z',
     characterId,
     scenario,
+    eligibilityFilter,
     marketScope,
     mappingCoverage: {
       marketKey: 'US|Normal|Alliance',
@@ -382,8 +412,9 @@ describe('OpportunitiesPage', () => {
     context.selectCharacter(null);
     workflows.set([]);
     api = {
-      opportunities: vi.fn((profession, characterId, scenario, _interval, ownedOnly) =>
-        of(response(scenario, characterId, ownedOnly, profession)),
+      opportunities: vi.fn(
+        (profession, characterId, scenario, _interval, ownedOnly, eligibilityFilter) =>
+          of(response(scenario, characterId, ownedOnly, profession, eligibilityFilter)),
       ),
       character: vi.fn(() =>
         of({
@@ -422,10 +453,12 @@ describe('OpportunitiesPage', () => {
       'Acquisition alternatives were not evaluated',
     );
     expect(fixture.nativeElement.textContent).toContain('Conditional');
-    expect(fixture.nativeElement.textContent).toContain('Not evaluated');
+    expect(fixture.nativeElement.textContent).toContain('Material acquisition:');
     expect(fixture.nativeElement.textContent).toContain('Incomplete estimate');
-    expect(fixture.nativeElement.textContent).toContain('Eligibility: Conditional');
-    expect(fixture.nativeElement.textContent).toContain('recipe knowledge');
+    expect(fixture.nativeElement.textContent).toContain('Known skill eligibility: Conditional');
+    expect(fixture.nativeElement.textContent).toContain('Recipe knowledge is not tracked');
+    expect(fixture.nativeElement.textContent).toContain('Character eligibility');
+    expect(fixture.nativeElement.textContent).toContain('Current ranking');
     expect(api.profitability).not.toHaveBeenCalled();
     expect(api.acquisition).not.toHaveBeenCalled();
   });
@@ -463,7 +496,14 @@ describe('OpportunitiesPage', () => {
     profession.value = 'Tailoring';
     profession.dispatchEvent(new Event('change'));
     await settle();
-    expect(api.opportunities).toHaveBeenLastCalledWith('Tailoring', null, 'LOWEST_ASK', 7, false);
+    expect(api.opportunities).toHaveBeenLastCalledWith(
+      'Tailoring',
+      null,
+      'LOWEST_ASK',
+      7,
+      false,
+      'AVAILABLE',
+    );
     expect(fixture.nativeElement.textContent).toContain('Tailoring Shirt');
     expect(fixture.nativeElement.textContent).not.toContain('Smelt Bronze');
   });
@@ -499,8 +539,8 @@ describe('OpportunitiesPage', () => {
     (unpriced?.querySelector('button.row-select') as HTMLButtonElement).click();
     await settle();
     expect(fixture.nativeElement.textContent).toContain('Historical estimated profitability');
-    expect(fixture.nativeElement.textContent).toContain('Direct-material margins');
-    expect(fixture.nativeElement.textContent).toContain('Below 50%; not a dependable baseline');
+    expect(fixture.nativeElement.textContent).toContain('Direct-material results');
+    expect(fixture.nativeElement.textContent).toContain('Limited baseline');
     expect(fixture.nativeElement.textContent).toContain('No aligned observations');
   });
 
@@ -513,6 +553,7 @@ describe('OpportunitiesPage', () => {
       'LOWEST_ASK',
       7,
       false,
+      'AVAILABLE',
     );
     expect(api.character).toHaveBeenCalledWith('character-one');
 
@@ -528,6 +569,7 @@ describe('OpportunitiesPage', () => {
       'LOWEST_ASK',
       7,
       true,
+      'AVAILABLE',
     );
     expect(fixture.nativeElement.textContent).toContain('Owned-material search is incomplete');
 
@@ -543,6 +585,21 @@ describe('OpportunitiesPage', () => {
       'QUANTITY_WEIGHTED_MEDIAN',
       7,
       true,
+      'AVAILABLE',
+    );
+    const eligibility = fixture.nativeElement.querySelector(
+      'select[aria-label="Character eligibility filter"]',
+    ) as HTMLSelectElement;
+    eligibility.value = 'POTENTIAL';
+    eligibility.dispatchEvent(new Event('change'));
+    await settle();
+    expect(api.opportunities).toHaveBeenLastCalledWith(
+      null,
+      'character-one',
+      'QUANTITY_WEIGHTED_MEDIAN',
+      7,
+      true,
+      'POTENTIAL',
     );
   });
 
@@ -618,16 +675,14 @@ describe('OpportunitiesPage', () => {
     gatheringTab.click();
     await settle();
 
-    expect(fixture.nativeElement.textContent).toContain('Market value / item');
+    expect(fixture.nativeElement.textContent).toContain('Current value / unit');
     expect(fixture.nativeElement.textContent).toContain('Stale');
     expect(fixture.nativeElement.textContent).toContain('Copper Ore');
     expect(fixture.nativeElement.textContent).toContain('No character is selected');
 
     context.selectCharacter('character-one');
     await settle();
-    expect(
-      fixture.nativeElement.querySelector('td[aria-label="Owned quantity unknown"]'),
-    ).not.toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Recorded inventory: Unknown');
     expect(fixture.nativeElement.textContent).toContain('View resource in Professions');
     expect(fixture.nativeElement.textContent).toContain('View resource in Market');
     expect(api.market).toHaveBeenCalledWith(2770);

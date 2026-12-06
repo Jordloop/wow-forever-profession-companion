@@ -1,6 +1,7 @@
 package com.wowcompanion.market.persistence;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -120,6 +121,8 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
                     SET retrieved_at = ?, source_cached = ?
                     WHERE id = ?
                     """, timestamp(batch.retrievedAt()), batch.cached(), previous.publicationId());
+                    updateCurrentSnapshotObservationMetadata(batch, previous.publicationId());
+                    publishTrackedCurrentHistory(batch);
                     return new MarketCurrentPublicationPort.PublicationResult(
                             previous.publicationId(), previous.publishedAt(), false, false);
                 }
@@ -131,6 +134,8 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
                     WHERE id = ?
                     """, timestamp(batch.sourceObservedAt()), timestamp(batch.retrievedAt()),
                         batch.cached(), previous.publicationId());
+                updateCurrentSnapshotObservationMetadata(batch, previous.publicationId());
+                publishTrackedCurrentHistory(batch);
                 return new MarketCurrentPublicationPort.PublicationResult(
                         previous.publicationId(), previous.publishedAt(), false, false);
             }
@@ -203,6 +208,8 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
             throw new IllegalStateException("Current market publication pointer was not updated.");
         }
 
+        publishTrackedCurrentHistory(batch);
+
         if (previousPublication != null) {
             jdbc.update("DELETE FROM market_snapshot WHERE publication_id = ?", previousPublication);
             jdbc.update("DELETE FROM market_publication WHERE id = ?", previousPublication);
@@ -210,6 +217,83 @@ public class JdbcMarketPublicationRepository implements MarketPublicationReposit
         discardStaging(batch.executionId());
 
         return new MarketCurrentPublicationPort.PublicationResult(publicationId, publishedAt, true, true);
+    }
+
+    private void updateCurrentSnapshotObservationMetadata(
+            MarketCurrentPublicationPort.CurrentBatch batch, UUID publicationId) {
+        jdbc.update("""
+                UPDATE market_snapshot snapshot
+                SET observed_at = stage.observed_at, retrieved_at = ?
+                FROM market_snapshot_stage stage
+                WHERE snapshot.publication_id = ?
+                  AND snapshot.item_id = stage.item_id
+                  AND stage.execution_id = ? AND stage.market_key = ?
+                """, timestamp(batch.retrievedAt()), publicationId, batch.executionId(),
+                batch.market().key());
+    }
+
+    private void publishTrackedCurrentHistory(MarketCurrentPublicationPort.CurrentBatch batch) {
+        if (!"TK".equals(batch.provider())) {
+            return;
+        }
+        Instant retainFrom = batch.retrievedAt().minus(Duration.ofDays(30));
+        List<ResolvedObservation> observations = jdbc.query("""
+                SELECT stage.item_id, stage.observed_at, stage.minimum_copper,
+                       stage.listing_weighted_median_copper,
+                       stage.quantity_weighted_median_copper, stage.maximum_copper,
+                       stage.listing_count, stage.total_supply, stage.supply_complete,
+                       stage.median_method, stage.provenance
+                FROM market_snapshot_stage stage
+                WHERE stage.execution_id = ? AND stage.market_key = ?
+                  AND stage.observed_at >= ?
+                  AND (stage.minimum_copper IS NOT NULL
+                       OR stage.quantity_weighted_median_copper IS NOT NULL)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM market_history existing
+                    WHERE existing.item_id = stage.item_id
+                      AND existing.region = ? AND existing.ruleset = ? AND existing.faction = ?
+                      AND existing.observed_at = stage.observed_at
+                      AND existing.source_provider = 'TK'
+                  )
+                  AND (
+                    EXISTS (
+                      SELECT 1 FROM tk_history_cache cache
+                      WHERE cache.market_key = stage.market_key
+                        AND cache.item_id = stage.item_id
+                    )
+                    OR EXISTS (
+                      SELECT 1 FROM market_watchlist watchlist
+                      WHERE watchlist.item_id = stage.item_id
+                    )
+                    OR EXISTS (
+                      SELECT 1 FROM market_history history
+                      WHERE history.item_id = stage.item_id
+                        AND history.region = ? AND history.ruleset = ? AND history.faction = ?
+                        AND history.source_provider = 'TK'
+                    )
+                  )
+                ORDER BY stage.item_id
+                """, (result, row) -> new ResolvedObservation(
+                result.getLong("item_id"),
+                result.getTimestamp("observed_at").toInstant(),
+                result.getObject("minimum_copper", Long.class),
+                result.getObject("listing_weighted_median_copper", Long.class),
+                result.getObject("quantity_weighted_median_copper", Long.class),
+                result.getObject("maximum_copper", Long.class),
+                result.getObject("listing_count", Long.class),
+                result.getObject("total_supply", Long.class),
+                result.getBoolean("supply_complete"),
+                result.getString("median_method"),
+                result.getString("provenance")),
+                batch.executionId(), batch.market().key(), timestamp(retainFrom),
+                batch.market().region(), batch.market().ruleset(), batch.market().faction(),
+                batch.market().region(), batch.market().ruleset(), batch.market().faction());
+        if (observations.isEmpty()) {
+            return;
+        }
+        MarketHistoryPublication.Batch historyBatch = new MarketHistoryPublication.Batch(
+                batch.market(), batch.provider(), batch.retrievedAt(), List.of(), retainFrom);
+        publishHistory(historyBatch, observations);
     }
 
     @Override

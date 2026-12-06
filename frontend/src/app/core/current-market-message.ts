@@ -29,6 +29,15 @@ export function currentMarketMessage(
   const timestampLabel = timestamp
     ? `Last source observation ${formatDateTime(timestamp)} (${formatRelativeTime(timestamp)}).`
     : '';
+  if (latestRun?.failureCode === 'TK_MARKET_POLL_LIMIT') {
+    const retryAt = status.nextEligibleAt
+      ? ` The next request is eligible after ${formatDateTime(status.nextEligibleAt)}.`
+      : '';
+    const retained = cached
+      ? ' Previously published market data remains available.'
+      : ' No cached market data is available.';
+    return `Refresh was deferred by this app's per-market hourly request limit; no provider request was sent.${retained}${retryAt}`;
+  }
   if (actionError) {
     return cached
       ? `${actionError} Previously published market data remains available. ${timestampLabel}`.trim()

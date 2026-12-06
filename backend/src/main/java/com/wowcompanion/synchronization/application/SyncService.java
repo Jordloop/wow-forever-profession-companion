@@ -241,10 +241,15 @@ public class SyncService {
         if (state.fixtureBacked()) {
             return Instant.MIN;
         }
-        Instant basis = state.lastAttemptAt() != null
-                ? state.lastAttemptAt()
-                : state.lastSuccessAt();
+        boolean rejectedByLocalPollLimit = "TK_MARKET_POLL_LIMIT".equals(state.failureCode());
+        Instant basis = rejectedByLocalPollLimit && state.lastSuccessAt() != null
+                ? state.lastSuccessAt()
+                : state.lastAttemptAt() != null ? state.lastAttemptAt() : state.lastSuccessAt();
         Instant intervalDueAt = basis == null ? Instant.MIN : basis.plus(scheduledInterval);
+        if (rejectedByLocalPollLimit && state.lastSuccessAt() == null
+                && state.nextEligibleAt() != null) {
+            intervalDueAt = state.nextEligibleAt();
+        }
         Instant providerDueAt = state.nextEligibleAt();
         return providerDueAt != null && providerDueAt.isAfter(intervalDueAt)
                 ? providerDueAt

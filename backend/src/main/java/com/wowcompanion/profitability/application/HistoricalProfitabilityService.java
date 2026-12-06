@@ -60,6 +60,24 @@ public class HistoricalProfitabilityService {
 
     public record Estimate(String quantileMethod, Period sevenDay, Period thirtyDay) {}
 
+    public record PricePeriod(
+            ProcessingCalculator.Amount medianHistoricalPriceCopper,
+            ProcessingCalculator.Amount currentPriceCopper,
+            BigDecimal currentPriceVsHistoricalPercent,
+            int validObservationCount,
+            int expectedObservationCount,
+            BigDecimal coveragePercent,
+            Instant firstObservedHour,
+            Instant lastObservedHour,
+            boolean sufficientCoverage,
+            List<String> limitations) {
+        public PricePeriod {
+            limitations = List.copyOf(limitations);
+        }
+    }
+
+    public record PriceEstimate(PricePeriod sevenDay, PricePeriod thirtyDay) {}
+
     private record Sample(Instant hour, java.math.BigInteger profit, long outputPrice) {}
 
     private final MarketSnapshotRead market;
@@ -88,13 +106,8 @@ public class HistoricalProfitabilityService {
         });
         List<HistoricalMarketObservation> observations = itemIds.isEmpty()
                 ? List.of() : market.historyForAnalytics(itemIds, marketScope, from, until);
-        Map<Long, Map<Instant, HistoricalMarketObservation>> byItemAndHour = new HashMap<>();
-        for (HistoricalMarketObservation observation : observations) {
-            Instant hour = observation.observedAt().truncatedTo(ChronoUnit.HOURS);
-            byItemAndHour.computeIfAbsent(observation.canonicalItemId(), ignored -> new HashMap<>())
-                    .merge(hour, observation, (existing, incoming) ->
-                            existing.observedAt().isAfter(incoming.observedAt()) ? existing : incoming);
-        }
+        Map<Long, Map<Instant, HistoricalMarketObservation>> byItemAndHour =
+                observationsByItemAndHour(observations);
         Map<String, Estimate> result = new LinkedHashMap<>();
         for (RecipeInput recipe : recipes) {
             result.put(recipe.recipeId(), new Estimate(
@@ -104,6 +117,81 @@ public class HistoricalProfitabilityService {
                     calculatePeriod(recipe, byItemAndHour, scenario, from, until, THIRTY_DAY_HOURS)));
         }
         return Map.copyOf(result);
+    }
+
+    public Map<Long, PriceEstimate> calculatePrices(
+            Set<Long> canonicalItemIds,
+            Map<Long, Long> currentPrices,
+            EconomicPolicy.PricingScenario scenario,
+            MarketScope marketScope,
+            Instant calculatedAt) {
+        if (canonicalItemIds.isEmpty()) {
+            return Map.of();
+        }
+        Instant until = calculatedAt.truncatedTo(ChronoUnit.HOURS);
+        Instant from = until.minus(THIRTY_DAY_HOURS, ChronoUnit.HOURS);
+        Map<Long, Map<Instant, HistoricalMarketObservation>> history =
+                observationsByItemAndHour(market.historyForAnalytics(
+                        canonicalItemIds, marketScope, from, until));
+        Map<Long, PriceEstimate> result = new LinkedHashMap<>();
+        canonicalItemIds.stream().sorted().forEach(itemId -> {
+            Long currentPrice = currentPrices.get(itemId);
+            result.put(itemId, new PriceEstimate(
+                    calculatePricePeriod(itemId, currentPrice, history, scenario,
+                            until.minus(SEVEN_DAY_HOURS, ChronoUnit.HOURS), until, SEVEN_DAY_HOURS),
+                    calculatePricePeriod(itemId, currentPrice, history, scenario,
+                            from, until, THIRTY_DAY_HOURS)));
+        });
+        return Map.copyOf(result);
+    }
+
+    private PricePeriod calculatePricePeriod(
+            long itemId,
+            Long currentPrice,
+            Map<Long, Map<Instant, HistoricalMarketObservation>> history,
+            EconomicPolicy.PricingScenario scenario,
+            Instant from,
+            Instant until,
+            int expectedHours) {
+        List<String> limitations = new ArrayList<>();
+        List<Long> prices = new ArrayList<>();
+        List<Instant> hours = new ArrayList<>();
+        for (Instant hour = from; hour.isBefore(until); hour = hour.plus(1, ChronoUnit.HOURS)) {
+            Long price = selectedPrice(observation(history, itemId, hour), scenario);
+            if (price != null && price >= 0) {
+                prices.add(price);
+                hours.add(hour);
+            }
+        }
+        Long median = nearestRankLong(prices, 1, 2);
+        if (prices.size() < expectedHours) limitations.add("HISTORY_COVERAGE_INCOMPLETE");
+        boolean sufficientCoverage = prices.size() >= expectedHours / 2;
+        if (!sufficientCoverage) limitations.add("INSUFFICIENT_HISTORICAL_COVERAGE");
+        if (currentPrice == null) limitations.add("CURRENT_MARKET_PRICE_UNKNOWN");
+        if (median != null && median == 0L) limitations.add("HISTORICAL_PRICE_ZERO");
+        return new PricePeriod(
+                amount(median, "HISTORICAL_OBSERVATIONS_UNAVAILABLE"),
+                amount(currentPrice, "CURRENT_MARKET_PRICE_UNKNOWN"),
+                priceDelta(currentPrice, median),
+                prices.size(),
+                expectedHours,
+                percentage(prices.size(), expectedHours),
+                hours.isEmpty() ? null : hours.getFirst(),
+                hours.isEmpty() ? null : hours.getLast(),
+                sufficientCoverage,
+                limitations);
+    }
+
+    private static Map<Long, Map<Instant, HistoricalMarketObservation>> observationsByItemAndHour(
+            List<HistoricalMarketObservation> observations) {
+        Map<Long, Map<Instant, HistoricalMarketObservation>> byItemAndHour = new HashMap<>();
+        for (HistoricalMarketObservation observation : observations) {
+            Instant hour = observation.observedAt().truncatedTo(ChronoUnit.HOURS);
+            byItemAndHour.computeIfAbsent(observation.canonicalItemId(), ignored -> new HashMap<>())
+                    .merge(hour, observation, (existing, incoming) ->
+                            existing.observedAt().isAfter(incoming.observedAt()) ? existing : incoming);
+        }
+        return byItemAndHour;
     }
 
     private Period calculatePeriod(

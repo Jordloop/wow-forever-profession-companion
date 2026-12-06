@@ -128,6 +128,21 @@ describe('current market status message', () => {
     expect(message).toContain('The worker stopped unexpectedly.');
   });
 
+  it('distinguishes local hourly pacing from a provider rate-limit response', () => {
+    const message = currentMarketMessage(
+      workflow({ status: 'DEFERRED_RATE_LIMIT' }),
+      run({
+        status: 'DEFERRED_RATE_LIMIT',
+        failureCode: 'TK_MARKET_POLL_LIMIT',
+      }),
+      null,
+    );
+    expect(message).toContain('this app');
+    expect(message).toContain('no provider request was sent');
+    expect(message).toContain('Previously published market data remains available');
+    expect(message).not.toContain('The provider rate limit prevented synchronization');
+  });
+
   it('reports a failed request without implying cached data was lost', () => {
     const message = currentMarketMessage(
       workflow(),

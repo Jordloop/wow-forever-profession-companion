@@ -153,7 +153,8 @@ class OpportunityServiceTest {
         when(professions.professionSkillsForCharacter(characterId)).thenReturn(Map.of(
                 "Tailoring", 1, "Runecrafting", 100, "Herbalism", 20));
         var ineligible = service.discover(
-                "Tailoring", characterId, "LOWEST_ASK", "7", false, 50)
+                "Tailoring", characterId, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.ALL, 50)
                 .crafting().stream()
                 .filter(item -> CRAFTING.equals(item.recipeId()))
                 .findFirst().orElseThrow();
@@ -208,6 +209,60 @@ class OpportunityServiceTest {
         assertTrue(result.crafting().stream()
                 .noneMatch(candidate -> "candidate-300".equals(candidate.recipeId())));
         verify(recipes, times(1)).effectiveRecipeSummaries();
+    }
+
+    @Test
+    void filtersKnownSkillGapsBeforeCandidateLimitAndReportsMissingCharacter() {
+        List<Map<String, Object>> candidates = java.util.stream.IntStream.range(0, 301)
+                .mapToObj(index -> recipe("candidate-" + String.format("%03d", index),
+                        "Tailoring", 20000L + index, "Candidate " + index,
+                        index == 300 ? 0 : 1))
+                .toList();
+        when(recipes.effectiveRecipeSummaries()).thenReturn(candidates);
+        for (Map<String, Object> candidate : candidates) {
+            when(recipes.effectiveRecipeMaterials(candidate.get("id").toString())).thenReturn(
+                    List.of(Map.of("itemId", COTTON, "name", "Cotton", "quantity", 1)));
+        }
+        when(professions.professionSkillsForCharacter(characterId)).thenReturn(Map.of("Tailoring", 0));
+
+        var available = service.discover("Tailoring", characterId, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.AVAILABLE, 100);
+
+        assertEquals(List.of("candidate-300"), available.crafting().stream()
+                .map(OpportunityService.CraftingOpportunity::recipeId).toList());
+        assertFalse(available.candidateLimitReached());
+
+        when(recipes.effectiveRecipeSummaries()).thenReturn(
+                List.of(recipe(CRAFTING, "Tailoring", CLOAK, "Cloak", 20)));
+        var withoutCharacter = service.discover("Tailoring", null, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.AVAILABLE, 50);
+        assertEquals("UNKNOWN", withoutCharacter.crafting().getFirst().eligibility());
+        assertEquals(List.of("CHARACTER_NOT_SELECTED"),
+                withoutCharacter.crafting().getFirst().eligibilityReasons());
+        assertEquals(OpportunityService.EligibilityFilter.AVAILABLE,
+                withoutCharacter.eligibilityFilter());
+    }
+
+    @Test
+    void potentialIncludesKnownGatheringSkillGapsAsNonExecutable() {
+        when(references.professionReference("")).thenReturn(List.of(
+                gathering("Herbalism", "203", "Goldthorn", 50, "ELIGIBLE", true)));
+
+        var potentialCrafting = service.discover("Tailoring", characterId, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.POTENTIAL, 50);
+        var available = service.discover("Herbalism", characterId, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.AVAILABLE, 50);
+        var potential = service.discover("Herbalism", characterId, "LOWEST_ASK", "7", false,
+                OpportunityService.EligibilityFilter.POTENTIAL, 50);
+
+        assertTrue(potentialCrafting.crafting().stream()
+                .anyMatch(item -> CRAFTING.equals(item.recipeId())));
+        assertTrue(potentialCrafting.crafting().stream()
+                .allMatch(item -> "CONDITIONAL".equals(item.executionStatus())));
+        assertTrue(available.gathering().isEmpty());
+        assertEquals(1, potential.gathering().size());
+        assertEquals("INELIGIBLE", potential.gathering().getFirst().eligibility());
+        assertEquals(OpportunityService.EligibilityFilter.POTENTIAL, potential.eligibilityFilter());
     }
 
     @Test

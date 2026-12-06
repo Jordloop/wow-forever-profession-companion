@@ -277,6 +277,26 @@ export interface HistoricalProfitabilityEstimate {
   thirtyDay: HistoricalProfitabilityPeriod;
 }
 
+export interface HistoricalMarketPricePeriod {
+  medianHistoricalPriceCopper: ProfitabilityAmount;
+  currentPriceCopper: ProfitabilityAmount;
+  currentPriceVsHistoricalPercent: number | null;
+  validObservationCount: number;
+  expectedObservationCount: number;
+  coveragePercent: number;
+  firstObservedHour: string | null;
+  lastObservedHour: string | null;
+  sufficientCoverage: boolean;
+  limitations: string[];
+}
+
+export interface HistoricalMarketPriceEstimate {
+  sevenDay: HistoricalMarketPricePeriod;
+  thirtyDay: HistoricalMarketPricePeriod;
+}
+
+export type OpportunityEligibilityFilter = 'AVAILABLE' | 'POTENTIAL' | 'ALL';
+
 export interface CraftingOpportunity {
   rank: number;
   recipeId: string;
@@ -310,6 +330,7 @@ export interface GatheringOpportunity {
   referenceEligibility: string | null;
   marketPrice: ProfitabilityMarket;
   marketValueStatus: string;
+  historicalMarketPrice: HistoricalMarketPriceEstimate;
   reference: ProfessionReference;
 }
 
@@ -317,6 +338,7 @@ export interface OpportunitiesResponse {
   calculatedAt: string;
   characterId: string | null;
   scenario: PricingScenario;
+  eligibilityFilter: OpportunityEligibilityFilter;
   marketScope: { region: string; ruleset: string; faction: string };
   mappingCoverage: MarketMappingCoverage | null;
   availableProfessions: string[];
@@ -765,11 +787,13 @@ export class ApiService {
     scenario: PricingScenario,
     inventoryFreshnessInterval: number | string,
     ownedMaterialsOnly: boolean,
+    eligibilityFilter: OpportunityEligibilityFilter = 'AVAILABLE',
   ) {
     const params: Record<string, string> = {
       scenario,
       inventoryFreshnessInterval: String(inventoryFreshnessInterval),
       ownedMaterialsOnly: String(ownedMaterialsOnly),
+      eligibility: eligibilityFilter,
       limit: '100',
     };
     if (profession) params['profession'] = profession;

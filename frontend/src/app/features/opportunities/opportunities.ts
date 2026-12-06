@@ -6,6 +6,7 @@ import {
   type Character,
   type CraftingOpportunity,
   type HistoricalProfitabilityPeriod,
+  type HistoricalMarketPricePeriod,
   type AcquisitionResponse,
   type OpportunitiesResponse,
   type OpportunityAcquisition,
@@ -13,6 +14,7 @@ import {
   type ProfessionRecipe,
   type RecipeMaterial,
   type GatheringOpportunity,
+  type OpportunityEligibilityFilter,
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { InventoryDrafts } from '../inventory/inventory-drafts';
@@ -28,6 +30,7 @@ import { workspaces } from '../../core/workspaces';
 
 type OpportunityView = 'CRAFTING' | 'GATHERING';
 type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_CONSISTENCY';
+type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
 
 @Component({
   selector: 'app-opportunities-page',
@@ -35,8 +38,8 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
   template: `
     <h1>{{ workspace.title }}</h1>
     <p class="muted">
-      Estimated opportunities, not guaranteed purchases or sales. Each row is evaluated
-      independently; the same inventory may be counted for multiple activities.
+      Price estimates are not guaranteed transactions. Acquisition feasibility is separate from
+      whether this character can execute an activity; each row is evaluated independently.
     </p>
 
     <div class="tabs" role="group" aria-label="Opportunity category">
@@ -83,6 +86,18 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
           <option value="QUANTITY_WEIGHTED_MEDIAN">Quantity-weighted median</option>
         </select>
       </label>
+      <label>
+        Character eligibility
+        <select
+          aria-label="Character eligibility filter"
+          [ngModel]="eligibilityFilter()"
+          (ngModelChange)="eligibilityFilter.set($event)"
+        >
+          <option value="AVAILABLE">Available now</option>
+          <option value="POTENTIAL">Potential opportunities</option>
+          <option value="ALL">All opportunities</option>
+        </select>
+      </label>
       @if (view() === 'CRAFTING') {
         <label class="checkbox">
           <input
@@ -106,8 +121,8 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
       </p>
     } @else if (!context.characterId()) {
       <p class="notice">
-        No character is selected. Inventory quantities and eligibility remain unknown; select a
-        character for inventory-aware estimates and owned-material filtering.
+        No character is selected. Skill and inventory context are unknown, so available-now
+        results are conditional rather than confirmed executable activities.
       </p>
     }
 
@@ -178,7 +193,7 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                 [ngModel]="craftSort()"
                 (ngModelChange)="setSort($event)"
               >
-                <option value="RANK">Backend rank</option>
+                <option value="RANK">Current ranking</option>
                 <option value="PROFIT">Estimated profit</option>
                 <option value="CASH">Cash required</option>
                 <option value="HISTORICAL_PROFIT">30-day median profit</option>
@@ -193,20 +208,13 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
               <table aria-label="Crafting opportunities">
                 <thead>
                   <tr>
-                    <th scope="col">Rank</th>
                     <th scope="col">Activity</th>
-                    <th scope="col">Profession</th>
                     <th
                       scope="col"
                       [attr.aria-sort]="craftSort() === 'PROFIT' ? sortAria() : 'none'"
                     >
                       <button type="button" class="sort-button" (click)="setSort('PROFIT')">
                         Estimated profit / craft
-                      </button>
-                    </th>
-                    <th scope="col" [attr.aria-sort]="craftSort() === 'CASH' ? sortAria() : 'none'">
-                      <button type="button" class="sort-button" (click)="setSort('CASH')">
-                        Cash required
                       </button>
                     </th>
                     <th
@@ -218,7 +226,7 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                         class="sort-button"
                         (click)="setSort('HISTORICAL_PROFIT')"
                       >
-                        30-day median profit
+                        Typical profit (30d)
                       </button>
                     </th>
                     <th
@@ -232,18 +240,14 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                         class="sort-button"
                         (click)="setSort('HISTORICAL_CONSISTENCY')"
                       >
-                        30-day positive periods
+                        Profitable periods (30d)
                       </button>
                     </th>
-                    <th scope="col">Eligibility</th>
-                    <th scope="col">Acquisition</th>
-                    <th scope="col">Market</th>
                   </tr>
                 </thead>
                 <tbody>
                   @for (activity of rankedCrafting(); track activity.recipeId) {
                     <tr [class.selected-row]="selectedCrafting()?.recipeId === activity.recipeId">
-                      <td>{{ count(activity.rank) }}</td>
                       <th scope="row">
                         <button
                           type="button"
@@ -253,8 +257,17 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                         >
                           {{ missing(activity.name) }}
                         </button>
+                        <small class="secondary">{{ activity.profession }}</small>
+                        <small [class]="statusClass(activity.eligibility)">
+                          {{ eligibilityLabel(activity.eligibility) }} ·
+                          {{ executionLabel(activity.executionStatus) }}
+                        </small>
+                        @if (craftingFreshness(activity) !== 'Fresh') {
+                          <small [class]="freshnessClass(craftingFreshness(activity))">
+                            Market {{ craftingFreshness(activity).toLocaleLowerCase() }}
+                          </small>
+                        }
                       </th>
-                      <td>{{ activity.profession }}</td>
                       <td
                         [class.incomplete]="activity.economicProfitPerCraft?.value == null"
                         [title]="describeCodes(activity.economicProfitPerCraft?.reasons ?? [])"
@@ -264,12 +277,6 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                             ? 'Incomplete estimate'
                             : economicAmount(activity.economicProfitPerCraft)
                         }}
-                      </td>
-                      <td
-                        [class.incomplete]="activity.inventoryCashRequired?.value == null"
-                        [title]="describeCodes(activity.inventoryCashRequired?.reasons ?? [])"
-                      >
-                        {{ economicAmount(activity.inventoryCashRequired) }}
                       </td>
                       <td
                         [class.incomplete]="
@@ -289,15 +296,8 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                           <small class="coverage-warning">Limited</small>
                         }
                       </td>
-                      <td
-                        [class.incomplete]="
-                          activity.historicalProfitability.thirtyDay.positiveProfitPeriodPercent ==
-                          null
-                        "
-                        [title]="
-                          historicalCoverageLabel(activity.historicalProfitability.thirtyDay)
-                        "
-                      >
+                      <td [class.incomplete]="activity.historicalProfitability.thirtyDay.positiveProfitPeriodPercent == null"
+                          [title]="historicalCoverageLabel(activity.historicalProfitability.thirtyDay)">
                         {{
                           percentage(
                             activity.historicalProfitability.thirtyDay.positiveProfitPeriodPercent
@@ -307,40 +307,31 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                           <small class="coverage-warning">Limited</small>
                         }
                       </td>
-                      <td>
-                        <span [class]="statusClass(activity.eligibility)">
-                          {{ eligibilityLabel(activity.eligibility) }}
-                        </span>
-                        @if (activity.executionStatus === 'CONDITIONAL') {
-                          <small>Conditional execution</small>
-                        }
-                      </td>
-                      <td>
-                        <span [class]="acquisitionClass(activity)">
-                          {{ acquisitionLabel(activity) }}
-                        </span>
-                      </td>
-                      <td>
-                        <span [class]="freshnessClass(craftingFreshness(activity))">
-                          {{ craftingFreshness(activity) }}
-                        </span>
-                      </td>
                     </tr>
                   }
                 </tbody>
               </table>
             </div>
             <p class="muted table-note">
-              {{ data.crafting.length }} returned activities · Profit and cash are estimates per
-              craft. Known unprofitable estimates remain distinct from incomplete estimates.
-              Historical columns are direct-material estimates; limited coverage is not a
-              dependable baseline.
+              {{ data.crafting.length }} activities · Historical margins use direct materials;
+              limited coverage is not a dependable baseline.
             </p>
           }
         </section>
 
         <section class="panel ranking-panel" [hidden]="view() !== 'GATHERING'">
-          <h2>Gathering</h2>
+          <div class="panel-heading">
+            <h2>Gathering</h2>
+            <label>
+              <span class="sr-only">Gathering sort</span>
+              <select aria-label="Gathering sort" [ngModel]="gatheringSort()"
+                      (ngModelChange)="setGatheringSort($event)">
+                <option value="CURRENT">Current market value</option>
+                <option value="HISTORICAL">Typical value (30d)</option>
+                <option value="PRICE_CHANGE">Current vs history</option>
+              </select>
+            </label>
+          </div>
           @if (data.gathering.length === 0) {
             <p>No gathering opportunities match the current filters.</p>
           } @else {
@@ -348,22 +339,18 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
               <table aria-label="Gathering opportunities">
                 <thead>
                   <tr>
-                    <th scope="col">Rank</th>
                     <th scope="col">Resource</th>
-                    <th scope="col">Profession</th>
-                    <th scope="col">Market value / item</th>
-                    <th scope="col">Owned</th>
-                    <th scope="col">Eligibility</th>
-                    <th scope="col">Market</th>
+                    <th scope="col">Current value / unit</th>
+                    <th scope="col">Typical value (30d)</th>
+                    <th scope="col">Current vs history</th>
                   </tr>
                 </thead>
                 <tbody>
                   @for (
-                    activity of data.gathering;
+                    activity of rankedGathering();
                     track activity.profession + ':' + activity.itemId
                   ) {
                     <tr [class.selected-row]="selectedGatheringKey() === gatheringKey(activity)">
-                      <td>{{ count(activity.rank) }}</td>
                       <th scope="row">
                         <button
                           type="button"
@@ -373,8 +360,16 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                         >
                           {{ missing(activity.name) }}
                         </button>
+                        <small class="secondary">{{ activity.profession }}</small>
+                        <small [class]="statusClass(activity.eligibility)">
+                          {{ eligibilityLabel(activity.eligibility) }}
+                        </small>
+                        @if (activity.marketPrice.freshness !== 'FRESH') {
+                          <small [class]="freshnessClass(activity.marketPrice.freshness)">
+                            Market {{ freshnessLabel(activity.marketPrice.freshness).toLowerCase() }}
+                          </small>
+                        }
                       </th>
-                      <td>{{ activity.profession }}</td>
                       <td
                         [class.incomplete]="activity.marketPrice.unitCopper == null"
                         [title]="activity.marketPrice.availability"
@@ -385,27 +380,16 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                             : currency(activity.marketPrice.unitCopper)
                         }}
                       </td>
-                      <td
-                        [attr.aria-label]="
-                          ownedQuantity(activity) == null
-                            ? 'Owned quantity unknown'
-                            : 'Owned quantity ' + count(ownedQuantity(activity))
-                        "
-                        [title]="
-                          ownedQuantity(activity) == null ? 'Inventory quantity unknown' : ''
-                        "
-                      >
-                        {{ count(ownedQuantity(activity)) }}
+                      <td [class.incomplete]="activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper.value == null"
+                          [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)">
+                        {{ economicAmount(activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper) }}
+                        @if (!activity.historicalMarketPrice.thirtyDay.sufficientCoverage) {
+                          <small class="coverage-warning">Limited</small>
+                        }
                       </td>
-                      <td>
-                        <span [class]="statusClass(activity.eligibility)">
-                          {{ eligibilityLabel(activity.eligibility) }}
-                        </span>
-                      </td>
-                      <td>
-                        <span [class]="freshnessClass(activity.marketPrice.freshness)">
-                          {{ freshnessLabel(activity.marketPrice.freshness) }}
-                        </span>
+                      <td [class.incomplete]="activity.historicalMarketPrice.thirtyDay.currentPriceVsHistoricalPercent == null"
+                          [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)">
+                        {{ percentage(activity.historicalMarketPrice.thirtyDay.currentPriceVsHistoricalPercent) }}
                       </td>
                     </tr>
                   }
@@ -413,8 +397,8 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
               </table>
             </div>
             <p class="muted table-note">
-              {{ data.gathering.length }} returned resources · Market value is per item; no
-              gathering rate or gold-per-hour estimate is inferred.
+              {{ data.gathering.length }} resources · Historical prices do not imply gathering
+              rates, sale probability, or gold per hour.
             </p>
           }
         </section>
@@ -428,6 +412,10 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
                 >View recipe in Professions</a
               >
             </div>
+            <p class="muted">
+              Material acquisition: {{ acquisitionLabel(activity) }}. This describes feasible
+              input paths, not character execution eligibility.
+            </p>
             <app-activity-details
               [recipe]="selectedRecipe()"
               [materials]="selectedMaterials()"
@@ -441,60 +429,66 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
             <section class="historical-details" aria-label="Historical profitability">
               <h3>Historical estimated profitability</h3>
               <p class="muted">
-                Direct-material margins use {{ scenarioLabel() }} prices, the existing auction-fee
-                policy, and same-UTC-hour input/output observations. They are estimates, not
-                realized profits; current buy-or-craft alternatives are not included.
+                Direct-material results use {{ scenarioLabel() }} prices and the auction-fee policy.
+                These are estimates, not realized profits or current acquisition-path comparisons.
               </p>
-              <div class="table-scroll">
-                <table aria-label="Historical profitability by period">
-                  <thead>
-                    <tr>
-                      <th scope="col">Period</th>
-                      <th scope="col">Median / craft</th>
-                      <th scope="col">Positive periods</th>
-                      <th scope="col">P25–P75 / craft</th>
-                      <th scope="col">Current vs historical output</th>
-                      <th scope="col">Coverage</th>
-                      <th scope="col">Matched-hour span</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (entry of historicalPeriods(activity); track entry.label) {
-                      <tr>
-                        <th scope="row">{{ entry.label }}</th>
-                        <td>{{ economicAmount(entry.period.medianProfitPerCraft) }}</td>
-                        <td>{{ percentage(entry.period.positiveProfitPeriodPercent) }}</td>
-                        <td>
+              <div class="historical-cards">
+                @for (entry of historicalPeriods(activity); track entry.label) {
+                  <article class="historical-card">
+                    <h4>{{ entry.label }}</h4>
+                    <dl>
+                      <div>
+                        <dt>Typical profit / craft</dt>
+                        <dd>{{ economicAmount(entry.period.medianProfitPerCraft) }}</dd>
+                      </div>
+                      <div>
+                        <dt>Profitable observed periods</dt>
+                        <dd>{{ percentage(entry.period.positiveProfitPeriodPercent) }}</dd>
+                      </div>
+                      <div>
+                        <dt>Middle 50% profit range</dt>
+                        <dd>
                           {{ economicAmount(entry.period.percentile25ProfitPerCraft) }} –
                           {{ economicAmount(entry.period.percentile75ProfitPerCraft) }}
-                        </td>
-                        <td>
-                          {{ economicAmount(entry.period.currentOutputPriceCopper) }} vs
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Output price: current / typical</dt>
+                        <dd>
+                          {{ economicAmount(entry.period.currentOutputPriceCopper) }} /
                           {{ economicAmount(entry.period.medianHistoricalOutputPriceCopper) }}
                           @if (entry.period.currentPriceVsHistoricalPercent != null) {
                             ({{ percentage(entry.period.currentPriceVsHistoricalPercent) }})
                           }
-                        </td>
-                        <td>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Coverage</dt>
+                        <dd>
                           {{ count(entry.period.validObservationCount) }} /
                           {{ count(entry.period.expectedObservationCount) }}
                           ({{ percentage(entry.period.coveragePercent) }})
                           @if (!entry.period.sufficientCoverage) {
-                            <small class="coverage-warning">
-                              Below 50%; not a dependable baseline
-                            </small>
+                            <small class="coverage-warning">Limited baseline</small>
                           }
-                        </td>
-                        <td>{{ matchedHourSpan(entry.period) }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Observed span</dt>
+                        <dd>{{ matchedHourSpan(entry.period) }}</dd>
+                      </div>
+                    </dl>
+                  </article>
+                }
               </div>
-              <p class="muted">
-                Quantiles use nearest-rank by matched UTC hour. Missing observations are excluded,
-                not interpolated; the same hour is required for every recipe input and output.
-              </p>
+              <details class="methodology">
+                <summary>How historical estimates are calculated</summary>
+                <p class="muted">
+                  Each sample uses the same UTC hour for every input and output. Missing prices are
+                  excluded, never interpolated. Percentiles use nearest-rank; at least 50% hourly
+                  coverage is required before showing a dependable-baseline indicator.
+                </p>
+              </details>
             </section>
           } @else if (view() === 'GATHERING' && selectedGathering(); as activity) {
             <div class="context-links">
@@ -512,6 +506,53 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
               {{ currency(activity.marketPrice.unitCopper) }} ·
               {{ freshnessLabel(activity.marketPrice.freshness) }}
             </p>
+            <p>
+              Recorded inventory:
+              {{ ownedQuantity(activity) == null ? 'Unknown' : count(ownedQuantity(activity)) }}
+            </p>
+            <section class="historical-details" aria-label="Historical resource prices">
+              <h3>Observed resource prices</h3>
+              <div class="historical-cards">
+                @for (entry of historicalPricePeriods(activity); track entry.label) {
+                  <article class="historical-card">
+                    <h4>{{ entry.label }}</h4>
+                    <dl>
+                      <div>
+                        <dt>Typical price</dt>
+                        <dd>{{ economicAmount(entry.period.medianHistoricalPriceCopper) }}</dd>
+                      </div>
+                      <div>
+                        <dt>Current vs typical</dt>
+                        <dd>
+                          {{ currency(activity.marketPrice.unitCopper) }} /
+                          {{ economicAmount(entry.period.medianHistoricalPriceCopper) }}
+                          ({{ percentage(entry.period.currentPriceVsHistoricalPercent) }})
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Coverage</dt>
+                        <dd>
+                          {{ count(entry.period.validObservationCount) }} /
+                          {{ count(entry.period.expectedObservationCount) }}
+                          ({{ percentage(entry.period.coveragePercent) }})
+                          @if (!entry.period.sufficientCoverage) {
+                            <small class="coverage-warning">Limited baseline</small>
+                          }
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Observed span</dt>
+                        <dd>{{ priceHourSpan(entry.period) }}</dd>
+                      </div>
+                    </dl>
+                  </article>
+                }
+              </div>
+              <p class="muted">
+                Historical prices use the selected scenario and do not estimate gathering speed,
+                sale probability, or realized proceeds.
+              </p>
+            </section>
             <app-activity-details
               [reference]="activity.reference"
               [character]="character()"
@@ -571,6 +612,40 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
       }
       .historical-details {
         margin-top: 16px;
+      }
+      .historical-cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+        gap: 8px;
+      }
+      .historical-card {
+        min-width: 0;
+        padding: 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      .historical-card h4 {
+        margin: 0 0 6px;
+      }
+      .historical-card dl {
+        display: grid;
+        gap: 7px;
+        margin: 0;
+      }
+      .historical-card dl > div {
+        display: grid;
+        grid-template-columns: minmax(100px, 0.8fr) minmax(0, 1fr);
+        gap: 8px;
+      }
+      .historical-card dt {
+        color: var(--muted);
+      }
+      .historical-card dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .methodology {
+        margin-top: 10px;
       }
       .workspace-grid {
         display: grid;
@@ -632,6 +707,9 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
       small {
         display: block;
       }
+      .secondary {
+        color: var(--muted);
+      }
       .warning,
       .notice,
       .incomplete {
@@ -689,10 +767,10 @@ type CraftSort = 'RANK' | 'PROFIT' | 'CASH' | 'HISTORICAL_PROFIT' | 'HISTORICAL_
           grid-template-columns: minmax(0, 1fr);
         }
         table[aria-label='Crafting opportunities'] {
-          min-width: 760px;
+          min-width: 600px;
         }
         table[aria-label='Gathering opportunities'] {
-          min-width: 680px;
+          min-width: 560px;
         }
         .detail-panel {
           max-height: none;
@@ -711,9 +789,12 @@ export class OpportunitiesPage {
   readonly view = signal<OpportunityView>('CRAFTING');
   readonly scenario = signal<PricingScenario>('LOWEST_ASK');
   readonly professionFilter = signal('');
+  readonly eligibilityFilter = signal<OpportunityEligibilityFilter>('AVAILABLE');
   readonly ownedMaterialsOnly = signal(false);
   readonly craftSort = signal<CraftSort>('RANK');
   readonly craftSortAscending = signal(false);
+  readonly gatheringSort = signal<GatheringSort>('CURRENT');
+  readonly gatheringSortAscending = signal(false);
   readonly retryVersion = signal(0);
   readonly characterRetryVersion = signal(0);
   readonly selectedRecipeId = signal<string | null>(null);
@@ -750,6 +831,7 @@ export class OpportunitiesPage {
       this.drafts.savedVersionFor(characterId);
       const scenario = this.scenario();
       const profession = this.professionFilter();
+      const eligibilityFilter = this.eligibilityFilter();
       const ownedMaterialsOnly = this.ownedMaterialsOnly();
       const freshnessInterval = this.context.inventoryFreshnessInterval();
       this.retryVersion();
@@ -765,6 +847,7 @@ export class OpportunitiesPage {
           scenario,
           freshnessInterval,
           ownedMaterialsOnly,
+          eligibilityFilter,
         )
         .subscribe({
           next: (value) => {
@@ -841,8 +924,46 @@ export class OpportunitiesPage {
     this.craftSortAscending.set(sort === 'CASH');
   }
 
+  setGatheringSort(sort: GatheringSort): void {
+    if (this.gatheringSort() === sort) {
+      this.gatheringSortAscending.update((ascending) => !ascending);
+      return;
+    }
+    this.gatheringSort.set(sort);
+    this.gatheringSortAscending.set(sort === 'PRICE_CHANGE');
+  }
+
   sortAria(): 'ascending' | 'descending' {
     return this.craftSortAscending() ? 'ascending' : 'descending';
+  }
+
+  rankedGathering(): GatheringOpportunity[] {
+    const rows = [...(this.response()?.gathering ?? [])];
+    const sort = this.gatheringSort();
+    const direction = this.gatheringSortAscending() ? 1 : -1;
+    const value = (activity: GatheringOpportunity): number | bigint | null => {
+      if (sort === 'CURRENT') return activity.marketPrice.unitCopper;
+      if (sort === 'HISTORICAL') {
+        return this.amountValue(
+          activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper,
+        );
+      }
+      return activity.historicalMarketPrice.thirtyDay.currentPriceVsHistoricalPercent;
+    };
+    return rows.sort((left, right) => {
+      const leftPeriod = left.historicalMarketPrice.thirtyDay;
+      const rightPeriod = right.historicalMarketPrice.thirtyDay;
+      if (sort !== 'CURRENT' && leftPeriod.sufficientCoverage !== rightPeriod.sufficientCoverage) {
+        return leftPeriod.sufficientCoverage ? -1 : 1;
+      }
+      const leftValue = value(left);
+      const rightValue = value(right);
+      if (leftValue == null && rightValue == null) return left.itemId.localeCompare(right.itemId);
+      if (leftValue == null) return 1;
+      if (rightValue == null) return -1;
+      if (leftValue === rightValue) return left.itemId.localeCompare(right.itemId);
+      return (leftValue < rightValue ? -1 : 1) * direction;
+    });
   }
 
   rankedCrafting(): CraftingOpportunity[] {
@@ -913,6 +1034,30 @@ export class OpportunitiesPage {
     return period.sufficientCoverage
       ? `${this.count(period.validObservationCount)} of ${this.count(period.expectedObservationCount)} hourly observations`
       : `Limited coverage: ${this.count(period.validObservationCount)} of ${this.count(period.expectedObservationCount)} hourly observations; below 50% is not dependable`;
+  }
+
+  historicalPricePeriods(activity: GatheringOpportunity): Array<{
+    label: string;
+    period: HistoricalMarketPricePeriod;
+  }> {
+    return [
+      { label: '7-day', period: activity.historicalMarketPrice.sevenDay },
+      { label: '30-day', period: activity.historicalMarketPrice.thirtyDay },
+    ];
+  }
+
+  priceCoverageLabel(period: HistoricalMarketPricePeriod): string {
+    const confidence = period.sufficientCoverage
+      ? 'coverage meets the provisional minimum'
+      : 'below the 50% provisional minimum';
+    return `${this.count(period.validObservationCount)} of ${this.count(period.expectedObservationCount)} hourly observations (${this.percentage(period.coveragePercent)}); ${confidence}`;
+  }
+
+  priceHourSpan(period: HistoricalMarketPricePeriod): string {
+    if (period.firstObservedHour == null || period.lastObservedHour == null) {
+      return 'No observations';
+    }
+    return `${formatDateTime(period.firstObservedHour)} – ${formatDateTime(period.lastObservedHour)}`;
   }
 
   matchedHourSpan(period: HistoricalProfitabilityPeriod): string {
@@ -1037,6 +1182,16 @@ export class OpportunitiesPage {
       UNKNOWN: 'Unknown',
     };
     return labels[status] ?? 'Unknown';
+  }
+
+  executionLabel(status: string): string {
+    const labels: Record<string, string> = {
+      CONFIRMED: 'Skill requirements met',
+      CONDITIONAL: 'Execution unconfirmed',
+      INELIGIBLE: 'Known skill gap',
+      UNKNOWN: 'Requirements unknown',
+    };
+    return labels[status] ?? 'Execution unconfirmed';
   }
 
   acquisitionLabel(activity: CraftingOpportunity): string {

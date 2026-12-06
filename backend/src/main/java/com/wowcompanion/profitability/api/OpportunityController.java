@@ -24,8 +24,9 @@ public class OpportunityController {
             @RequestParam(defaultValue = "LOWEST_ASK") String scenario,
             @RequestParam(defaultValue = "7") String inventoryFreshnessInterval,
             @RequestParam(defaultValue = "false") boolean ownedMaterialsOnly,
+            @RequestParam(defaultValue = "AVAILABLE") String eligibility,
             @RequestParam(defaultValue = "50") int limit) {
         return service.discover(profession, characterId, scenario, inventoryFreshnessInterval,
-                ownedMaterialsOnly, limit);
+                ownedMaterialsOnly, OpportunityService.EligibilityFilter.fromRequest(eligibility), limit);
     }
 }

@@ -25,6 +25,7 @@ import com.wowcompanion.market.application.MarketHistoryPublication;
 import com.wowcompanion.market.application.TkHistoryCleanup;
 import com.wowcompanion.market.persistence.JdbcMarketPublicationRepository;
 import com.wowcompanion.market.persistence.MarketPublicationRepository;
+import com.wowcompanion.market.persistence.ConflictingHistoryObservationException;
 import com.wowcompanion.catalog.application.CatalogService;
 import com.wowcompanion.reference.application.ReferenceService;
 import com.wowcompanion.reference.application.ProfessionReferencePublication;
@@ -1745,6 +1746,169 @@ class DatabaseIntegrationTest {
             jdbcTemplate.update("DELETE FROM sync_workflow WHERE workflow = 'current-market' AND dataset_key = ?",
                     market.key());
             jdbcTemplate.update("DELETE FROM catalog_item WHERE id = ?", internal);
+        }
+    }
+
+    @Test
+    void persistsTrackedTkSnapshotHistoryForChangedAndUnchangedPublicationsAtomically() {
+        long trackedCanonicalId = 991234578L;
+        long untrackedCanonicalId = 991234579L;
+        long backfilledCanonicalId = 991234580L;
+        long trackedInternalId = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status)
+                VALUES (?, 'Tracked Continuity Ore', 'UNVERIFIED') RETURNING id
+                """, Long.class, trackedCanonicalId);
+        long untrackedInternalId = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status)
+                VALUES (?, 'Untracked Continuity Ore', 'UNVERIFIED') RETURNING id
+                """, Long.class, untrackedCanonicalId);
+        long backfilledInternalId = jdbcTemplate.queryForObject("""
+                INSERT INTO catalog_item (canonical_id, name, verification_status)
+                VALUES (?, 'Backfilled Continuity Ore', 'UNVERIFIED') RETURNING id
+                """, Long.class, backfilledCanonicalId);
+        MarketScope market = new MarketScope("US", "Normal", "Alliance");
+        MarketIdentity identity = new MarketIdentity("US", "Normal", "Alliance");
+        UUID initialExecution = UUID.randomUUID();
+        UUID unchangedExecution = UUID.randomUUID();
+        UUID conflictingExecution = UUID.randomUUID();
+        Instant observed = Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(7200);
+        Instant unchangedObserved = observed.plusSeconds(3600);
+        Instant conflictingObserved = observed.plusSeconds(5400);
+        try {
+            jdbcTemplate.update("INSERT INTO market_watchlist (item_id) VALUES (?)", trackedInternalId);
+            jdbcTemplate.update("INSERT INTO market_watchlist (item_id) VALUES (?)", backfilledInternalId);
+            historyPublication.publish(new MarketHistoryPublication.Batch(
+                    market, "TK", observed.plusSeconds(15), List.of(
+                            new MarketHistoryPublication.Observation(
+                                    backfilledCanonicalId, observed, 77L, 78L, 79L,
+                                    null, 1L, 1L, true, "TK_UNIT_WEIGHTED_MEDIAN", "Backfill")),
+                    observed.minus(30, ChronoUnit.DAYS)));
+            createRunningExecution(initialExecution, market.key(), Instant.now());
+            jdbcTemplate.update("UPDATE sync_execution SET provider = 'TK' WHERE id = ?", initialExecution);
+            marketPublication.stageAggregates(initialExecution, market, observed, List.of(
+                    new MarketCurrentPublicationPort.ItemAggregate(
+                            trackedCanonicalId, 10L, 11L, 12L, null, 2L, 3L,
+                            true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK"),
+                    new MarketCurrentPublicationPort.ItemAggregate(
+                            untrackedCanonicalId, 20L, 21L, 22L, null, 1L, 2L,
+                            true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK"),
+                    new MarketCurrentPublicationPort.ItemAggregate(
+                            backfilledCanonicalId, 30L, 31L, 32L, null, 2L, 3L,
+                            true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK")));
+            var initialBatch = new NormalizedBatch.CurrentMarketBatch(
+                    "TK", "Auction House TK", observed, observed.plusSeconds(30), true, false,
+                    identity, false, false, List.of(), List.of(),
+                    new NormalizedBatch.MarketMappingCoverage(3, 3, "continuity", List.of()));
+            syncPublication.publishCurrentMarket(initialExecution, initialBatch,
+                    "continuity-v1", Instant.now().plusSeconds(3600));
+            assertNull(syncRepository.workflowState(
+                    SyncWorkflow.CURRENT_MARKET, market.key()).orElseThrow().failureCode());
+
+            var firstHistory = jdbcTemplate.queryForMap("""
+                    SELECT observed_at, minimum_copper, median_copper,
+                           quantity_weighted_median_copper, source_provider
+                    FROM market_history WHERE item_id = ? AND region = ? AND ruleset = ?
+                      AND faction = ? AND source_provider = 'TK'
+                    """, trackedInternalId, market.region(), market.ruleset(), market.faction());
+            assertEquals(observed, ((java.sql.Timestamp) firstHistory.get("observed_at")).toInstant());
+            assertEquals(10L, firstHistory.get("minimum_copper"));
+            assertEquals(11L, firstHistory.get("median_copper"));
+            assertEquals(12L, firstHistory.get("quantity_weighted_median_copper"));
+            assertEquals("TK", firstHistory.get("source_provider"));
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM market_history WHERE item_id = ?",
+                    Long.class, untrackedInternalId));
+            assertEquals(77L, jdbcTemplate.queryForObject("""
+                    SELECT minimum_copper FROM market_history
+                    WHERE item_id = ? AND region = ? AND ruleset = ? AND faction = ?
+                      AND observed_at = ? AND source_provider = 'TK'
+                    """, Long.class, backfilledInternalId, market.region(), market.ruleset(),
+                    market.faction(), java.sql.Timestamp.from(observed)));
+
+            createRunningExecution(unchangedExecution, market.key(), Instant.now());
+            jdbcTemplate.update("UPDATE sync_execution SET provider = 'TK' WHERE id = ?", unchangedExecution);
+            marketPublication.stageAggregates(unchangedExecution, market, unchangedObserved, List.of(
+                    new MarketCurrentPublicationPort.ItemAggregate(
+                            trackedCanonicalId, 10L, 11L, 12L, null, 2L, 3L,
+                            true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK"),
+                    new MarketCurrentPublicationPort.ItemAggregate(
+                            untrackedCanonicalId, 20L, 21L, 22L, null, 1L, 2L,
+                            true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK"),
+                    new MarketCurrentPublicationPort.ItemAggregate(
+                            backfilledCanonicalId, 30L, 31L, 32L, null, 2L, 3L,
+                            true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK")));
+            var unchangedBatch = new NormalizedBatch.CurrentMarketBatch(
+                    "TK", "Auction House TK", unchangedObserved, unchangedObserved.plusSeconds(30),
+                    true, false, identity, false, false, List.of(), List.of(),
+                    new NormalizedBatch.MarketMappingCoverage(3, 3, "continuity", List.of()));
+            syncPublication.publishCurrentMarket(unchangedExecution, unchangedBatch,
+                    "continuity-v1", Instant.now().plusSeconds(7200));
+
+            assertEquals(2L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM market_history
+                    WHERE item_id = ? AND region = ? AND ruleset = ? AND faction = ?
+                      AND source_provider = 'TK'
+                    """, Long.class, trackedInternalId, market.region(), market.ruleset(), market.faction()));
+            assertEquals(unchangedObserved, jdbcTemplate.queryForObject("""
+                    SELECT observed_at FROM market_history
+                    WHERE item_id = ? AND region = ? AND ruleset = ? AND faction = ?
+                      AND source_provider = 'TK' ORDER BY observed_at DESC LIMIT 1
+                    """, java.sql.Timestamp.class, trackedInternalId, market.region(),
+                    market.ruleset(), market.faction()).toInstant());
+            assertEquals(2, marketSnapshotRead.historyForAnalytics(
+                    Set.of(trackedCanonicalId), market, observed.minusSeconds(60),
+                    unchangedObserved.plusSeconds(60)).size());
+            assertEquals(77L, jdbcTemplate.queryForObject("""
+                    SELECT minimum_copper FROM market_history
+                    WHERE item_id = ? AND region = ? AND ruleset = ? AND faction = ?
+                      AND observed_at = ? AND source_provider = 'TK'
+                    """, Long.class, backfilledInternalId, market.region(), market.ruleset(),
+                    market.faction(), java.sql.Timestamp.from(observed)));
+
+            historyPublication.publish(new MarketHistoryPublication.Batch(
+                    market, "OTHER", conflictingObserved.plusSeconds(30), List.of(
+                            new MarketHistoryPublication.Observation(
+                                    trackedCanonicalId, conflictingObserved, 5L, null, 6L,
+                                    null, 1L, 1L, true, "OTHER_MEDIAN", "test")),
+                    conflictingObserved.minus(30, ChronoUnit.DAYS)));
+            createRunningExecution(conflictingExecution, market.key(), Instant.now());
+            jdbcTemplate.update("UPDATE sync_execution SET provider = 'TK' WHERE id = ?", conflictingExecution);
+            marketPublication.stageAggregates(conflictingExecution, market, conflictingObserved, List.of(
+                    new MarketCurrentPublicationPort.ItemAggregate(
+                            trackedCanonicalId, 30L, 31L, 32L, null, 2L, 3L,
+                            true, true, "TK_UNIT_WEIGHTED_MEDIAN", "Auction House TK")));
+            var conflictingBatch = new NormalizedBatch.CurrentMarketBatch(
+                    "TK", "Auction House TK", conflictingObserved, conflictingObserved.plusSeconds(30),
+                    true, false, identity, false, false, List.of(), List.of(),
+                    new NormalizedBatch.MarketMappingCoverage(1, 1, "continuity", List.of()));
+            assertThrows(ConflictingHistoryObservationException.class, () ->
+                    syncPublication.publishCurrentMarket(conflictingExecution, conflictingBatch,
+                            "continuity-v2", Instant.now().plusSeconds(10800)));
+            assertEquals(unchangedObserved, marketPublication.currentPublication(market)
+                    .orElseThrow().observedAt());
+            assertEquals(2L, jdbcTemplate.queryForObject("""
+                    SELECT count(*) FROM market_history
+                    WHERE item_id = ? AND source_provider = 'TK'
+                    """, Long.class, trackedInternalId));
+        } finally {
+            jdbcTemplate.update("DELETE FROM market_watchlist WHERE item_id = ?", trackedInternalId);
+            jdbcTemplate.update("DELETE FROM market_watchlist WHERE item_id = ?", backfilledInternalId);
+            jdbcTemplate.update("DELETE FROM market_history WHERE item_id IN (?, ?)",
+                    trackedInternalId, untrackedInternalId);
+            jdbcTemplate.update("DELETE FROM market_history WHERE item_id = ?", backfilledInternalId);
+            jdbcTemplate.update("DELETE FROM market_current_publication WHERE market_key = ?", market.key());
+            jdbcTemplate.update("DELETE FROM market_snapshot_stage WHERE execution_id IN (?, ?, ?)",
+                    initialExecution, unchangedExecution, conflictingExecution);
+            jdbcTemplate.update("DELETE FROM market_snapshot WHERE item_id IN (?, ?, ?)",
+                    trackedInternalId, untrackedInternalId, backfilledInternalId);
+            jdbcTemplate.update("DELETE FROM market_publication WHERE execution_id IN (?, ?, ?)",
+                    initialExecution, unchangedExecution, conflictingExecution);
+            jdbcTemplate.update("DELETE FROM sync_execution WHERE id IN (?, ?, ?)",
+                    initialExecution, unchangedExecution, conflictingExecution);
+            jdbcTemplate.update("DELETE FROM sync_workflow WHERE workflow = 'current-market' AND dataset_key = ?",
+                    market.key());
+            jdbcTemplate.update("DELETE FROM catalog_item WHERE id IN (?, ?, ?)",
+                    trackedInternalId, untrackedInternalId, backfilledInternalId);
         }
     }
 

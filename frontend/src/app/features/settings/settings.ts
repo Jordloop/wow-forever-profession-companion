@@ -1006,7 +1006,7 @@ export class SettingsPage {
         BLOCKED: 'Blocked',
         FAILED_PERMANENT: 'Failed',
         FAILED_RETRY_EXHAUSTED: 'Failed after retries',
-        DEFERRED_RATE_LIMIT: 'Deferred by provider',
+        DEFERRED_RATE_LIMIT: 'Rate limit deferral',
         REJECTED_CAPACITY: 'Not accepted',
         QUEUE_EXPIRED: 'Queue expired',
         SUPERSEDED: 'Superseded',
