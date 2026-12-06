@@ -265,6 +265,158 @@ describe('ProfessionsPage effective reference consumption', () => {
     expect(row.querySelectorAll('td')[0].textContent?.trim()).toBe('8');
   });
 
+  it('summarizes provider difficulty thresholds without inferring missing values', async () => {
+    fixture.componentInstance.recipes.update((items) =>
+      items.map((item) => ({
+        ...item,
+        skillOrange: 25,
+        skillYellow: 35,
+        skillGreen: 45,
+        skillGrey: 55,
+      })),
+    );
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const difficulty = fixture.nativeElement.querySelector('.difficulty') as HTMLElement;
+    expect(difficulty.querySelector('.orange')?.textContent?.trim()).toBe('25');
+    expect(difficulty.querySelector('.yellow')?.textContent?.trim()).toBe('35');
+    expect(difficulty.querySelector('.green')?.textContent?.trim()).toBe('45');
+    expect(difficulty.querySelector('.gray')?.textContent?.trim()).toBe('55');
+    expect(difficulty.parentElement?.textContent).toContain('Provider-reported skill thresholds');
+    fixture.componentInstance.recipes.update((items) =>
+      items.map((item) => ({ ...item, skillGreen: null })),
+    );
+    fixture.detectChanges();
+    expect(difficulty.querySelector('.green')?.textContent?.trim()).toBe('--');
+  });
+
+  it('surfaces reference limitations while retaining closed field-level provenance', async () => {
+    const conflicting = providerField(25);
+    conflicting.sources.push({ ...conflicting.sources[0], value: 30 });
+    const manual = { ...providerField('Corrected recipe name'), precedence: 'MANUAL' };
+    const unresolved = { ...providerField(null), unresolved: true };
+    fixture.componentInstance.recipes.update((items) =>
+      items.map((item) => ({
+        ...item,
+        effectiveFields: { name: manual, learnedSkill: conflicting },
+      })),
+    );
+    api.recipeMaterials.mockReturnValueOnce(
+      of([{ ...material('RECIPE_1'), effectiveFields: { quantity: unresolved } }]),
+    );
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const details = fixture.nativeElement.querySelector(
+      'app-activity-details > details',
+    ) as HTMLDetailsElement;
+    const technical = details.querySelector('details.technical') as HTMLDetailsElement;
+    expect(technical.open).toBe(false);
+    const summary = details.querySelectorAll('.detail-section')[1];
+    expect(summary.textContent).toContain('Recipe name: manual correction applied');
+    expect(summary.textContent).toContain('Required skill: conflicting source observations');
+    expect(summary.textContent).toContain('RECIPE_1 material — Material quantity: unresolved');
+    expect(summary.textContent).toContain(
+      'Some reference values are provider-reported or unverified',
+    );
+    expect(technical.textContent).toContain('learnedSkill');
+    expect(technical.textContent).toContain('Source provider: FOREVERDB');
+    technical.open = true;
+    expect(technical.open).toBe(true);
+
+    fixture.componentInstance.recipes.update((items) =>
+      items.map((item) => ({
+        ...item,
+        verificationStatus: 'PROVIDER_REPORTED',
+        effectiveFields: {},
+      })),
+    );
+    fixture.componentInstance.materials.update((items) =>
+      items.map((item) => ({ ...item, verificationStatus: 'VERIFIED', effectiveFields: {} })),
+    );
+    fixture.detectChanges();
+    expect(summary.textContent).toContain(
+      'Some reference values are provider-reported or unverified',
+    );
+  });
+
+  it('consolidates linked sources and qualifies stale or missing market observations and coverage', async () => {
+    const response = estimate();
+    response.materials[0].market.provenance = 'Auction House TK';
+    response.materials[0].market.freshness = 'STALE';
+    response.outputs = [
+      {
+        itemId: 2840,
+        market: { ...response.materials[0].market, observedAt: null, freshness: 'UNKNOWN' },
+      },
+    ];
+    response.mappingCoverage = {
+      marketKey: 'US|Normal|Alliance',
+      sourceComplete: false,
+      mappingComplete: false,
+      totalItems: 100,
+      mappedItems: 90,
+      unresolvedItems: 10,
+      executionId: 'generation',
+      observedAt: '2026-01-01T10:00:00Z',
+    };
+    const providerSource = {
+      key: 'other',
+      label: 'Reference provider',
+      licence: 'Test licence',
+      url: 'https://example.test/',
+    };
+    fixture.componentInstance.recipes.update((items) =>
+      items.map((item) => ({ ...item, sources: [providerSource] })),
+    );
+    api.recipeMaterials.mockReturnValueOnce(
+      of([{ ...material('RECIPE_1'), sources: [providerSource] }]),
+    );
+    api.profitability.mockReturnValue(of(response));
+    fixture.componentInstance.showMaterials('RECIPE_1');
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const sections = fixture.nativeElement.querySelectorAll(
+      '.detail-section',
+    ) as NodeListOf<HTMLElement>;
+    expect(sections[0].textContent).toContain('Buy-all acquisition cost');
+    expect(sections[0].textContent).toContain('0c');
+    expect(sections[0].textContent).toContain('Rounded down per output item');
+    expect(sections[2].textContent).toContain('US · Normal · Alliance');
+    expect(sections[2].textContent).toContain(
+      'Stale; indicative; some observation times or freshness unknown',
+    );
+    expect(sections[2].textContent).toContain('90.0%');
+    expect(sections[2].textContent).toContain('10 unresolved');
+    expect(sections[2].textContent).toContain('Source coverage is incomplete');
+    expect(sections[2].textContent).toContain('Mapping is incomplete');
+    expect(sections[3].querySelectorAll('a[href="https://foreverdb.net"]')).toHaveLength(1);
+    expect(sections[3].querySelectorAll('a[href="https://auctionhouse.tk.gg/"]')).toHaveLength(1);
+    expect(sections[3].querySelectorAll('a[href="https://example.test/"]')).toHaveLength(1);
+    expect(sections[3].textContent).toContain('TK data is derived from Blizzard data');
+
+    response.materials[0].market = {
+      ...response.materials[0].market,
+      observedAt: null,
+      freshness: 'FRESH',
+      provenance: null,
+    };
+    response.outputs = [];
+    response.mappingCoverage = null;
+    api.profitability.mockReturnValue(of(response));
+    const detail = fixture.debugElement.query(By.directive(ActivityDetails))
+      .componentInstance as ActivityDetails;
+    detail.retryProfitability();
+    fixture.detectChanges();
+    expect(sections[2].textContent).toContain('Unknown');
+    expect(sections[2].textContent).toContain('Mapping coverage unknown');
+    expect(sections[3].querySelector('a[href="https://auctionhouse.tk.gg/"]')).toBeNull();
+  });
+
   it('credits a source value even when observations are not separately listed', () => {
     fixture.componentInstance.recipes.update((recipes) =>
       recipes.map((item) => ({

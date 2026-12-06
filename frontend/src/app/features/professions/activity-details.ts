@@ -16,6 +16,7 @@ import {
   type PricingScenario,
   type ProfitabilityAmount,
   type ProfitabilityResponse,
+  type ProviderSource,
 } from '../../core/api.service';
 import { ApplicationContext } from '../../core/application-context';
 import { InventoryDrafts } from '../inventory/inventory-drafts';
@@ -29,6 +30,7 @@ import {
 } from '../../shared/formatting';
 import {
   SourceAttribution,
+  type DataSource,
   sourceAttribution,
   sourceAttributionForSources,
 } from '../../shared/source-attribution';
@@ -249,86 +251,169 @@ export function providerSources(field: EffectiveReferenceField) {
       }
       <details>
         <summary>Data details</summary>
-        @if (profitability(); as estimate) {
-          <p>
-            Buy-all acquisition cost:
-            {{ amountMoney(estimate.calculation?.buyAllAcquisitionCost) }} · Owned-material
-            opportunity cost: {{ amountMoney(estimate.calculation?.ownedOpportunityCost) }}
-          </p>
-          <p>
-            Market: {{ estimate.marketScope.region }} · {{ estimate.marketScope.ruleset }} ·
-            {{ estimate.marketScope.faction }}
-            @if (estimate.mappingCoverage; as coverage) {
-              · Mapped {{ count(coverage.mappedItems) }} of {{ count(coverage.totalItems) }};
-              unresolved {{ count(coverage.unresolvedItems) }}
-            } @else {
-              · Mapping coverage unknown
-            }
-          </p>
-          <p>
-            Fee rounded down once per output item across the batch; separate listings may differ.
-            Batch prices are not guaranteed.
-          </p>
-        }
-        <app-source-attribution
-          [sources]="attribution(item.sourceProvider, item.provenance)"
-          [providerSources]="item.sources ?? []"
-        />
-        <app-source-attribution [sources]="attribution(item.outputItemSourceProvider)" />
-        <p>
-          Classification: {{ formatMissing(item.sourceClassification) }} · Skill thresholds:
-          {{ count(item.skillOrange) }} / {{ count(item.skillYellow) }} /
-          {{ count(item.skillGreen) }} / {{ count(item.skillGrey) }}
-        </p>
-        <p>
-          Output item observed:
-          <time
-            [attr.datetime]="item.outputItemSourceObservedAt"
-            [title]="item.outputItemSourceObservedAt"
-            >{{ dateTime(item.outputItemSourceObservedAt) }}</time
-          >
-          · Retrieved:
-          <time [attr.datetime]="item.outputItemRetrievedAt" [title]="item.outputItemRetrievedAt">{{
-            dateTime(item.outputItemRetrievedAt)
-          }}</time>
-        </p>
-        <ng-container *ngTemplateOutlet="fields; context: { $implicit: item.effectiveFields }" />
-        @if (item.outputItemId != null) {
-          <ng-container
-            *ngTemplateOutlet="
-              marketDetails;
-              context: { $implicit: outputMarket(item.outputItemId) }
-            "
-          />
-        }
-        @for (material of materials(); track material.itemId) {
-          <h3>{{ material.name }}</h3>
+        <section class="detail-section">
+          <h3>Economics</h3>
+          <div class="detail-economics">
+            <div>
+              <span>Buy-all acquisition cost</span>
+              <strong
+                [title]="reasons(profitability()?.calculation?.buyAllAcquisitionCost?.reasons)"
+                >{{ amountMoney(profitability()?.calculation?.buyAllAcquisitionCost) }}</strong
+              >
+            </div>
+            <div>
+              <span>Owned-material opportunity cost</span>
+              <strong
+                [title]="reasons(profitability()?.calculation?.ownedOpportunityCost?.reasons)"
+                >{{ amountMoney(profitability()?.calculation?.ownedOpportunityCost) }}</strong
+              >
+            </div>
+          </div>
+          @if (profitability(); as estimate) {
+            <p class="muted">
+              {{ estimate.policy.saleCutPercent }}% sale cut · Rounded down per output item across
+              the batch (provisional) · Deposit losses
+              {{ estimate.policy.depositLossesIncluded ? 'included' : 'excluded' }}. Separate
+              listings may differ; snapshot prices do not guarantee purchases or sales.
+            </p>
+          }
+        </section>
+        <section class="detail-section">
+          <h3>Recipe difficulty</h3>
+          <p class="muted">Provider-reported skill thresholds; gameplay verification is pending.</p>
+          <div class="difficulty">
+            <div>
+              <span>Orange</span><strong class="orange">{{ count(item.skillOrange) }}</strong>
+            </div>
+            <div>
+              <span>Yellow</span><strong class="yellow">{{ count(item.skillYellow) }}</strong>
+            </div>
+            <div>
+              <span>Green</span><strong class="green">{{ count(item.skillGreen) }}</strong>
+            </div>
+            <div>
+              <span>Gray</span><strong class="gray">{{ count(item.skillGrey) }}</strong>
+            </div>
+          </div>
+          @for (note of referenceNotes(); track note) {
+            <p class="warning">{{ note }}</p>
+          }
+        </section>
+        <section class="detail-section">
+          <h3>Market data</h3>
+          <div class="market-row">
+            <span>Market</span>
+            <span>
+              @if (profitability(); as estimate) {
+                {{ estimate.marketScope.region }} · {{ estimate.marketScope.ruleset }} ·
+                {{ estimate.marketScope.faction }}
+              } @else {
+                --
+              }
+            </span>
+          </div>
+          <div class="market-row">
+            <span>Oldest observation</span>
+            <span [class.warning]="marketFreshness().startsWith('Stale')"
+              >{{ dateTime(recipeSnapshot()) }} · {{ marketFreshness() }}</span
+            >
+          </div>
+          @if (profitability()?.mappingCoverage; as coverage) {
+            <div class="market-row">
+              <span>Mapping coverage</span>
+              <span>{{ mappingPercentage() }}</span>
+            </div>
+            <p class="muted">
+              {{ count(coverage.mappedItems) }} mapped of {{ count(coverage.totalItems) }} items ·
+              {{ count(coverage.unresolvedItems) }} unresolved.
+              @if (!coverage.sourceComplete) {
+                Source coverage is incomplete.
+              }
+              @if (!coverage.mappingComplete) {
+                Mapping is incomplete.
+              }
+            </p>
+          } @else {
+            <p class="muted">Mapping coverage unknown.</p>
+          }
+        </section>
+        <section class="detail-section">
           <app-source-attribution
-            [sources]="attribution(material.itemSourceProvider, material.provenance)"
-            [providerSources]="material.sources ?? []"
+            label="Sources:"
+            [sources]="recipeSources()"
+            [providerSources]="recipeProviderSources()"
           />
+          @if (recipeSources().includes('tk')) {
+            <p class="muted">
+              TK data is derived from Blizzard data; TK is not affiliated with or endorsed by
+              Blizzard.
+            </p>
+          }
+        </section>
+        <details class="technical">
+          <summary>Technical provenance</summary>
+          <app-source-attribution
+            [sources]="attribution(item.sourceProvider, item.provenance)"
+            [providerSources]="item.sources ?? []"
+          />
+          <app-source-attribution [sources]="attribution(item.outputItemSourceProvider)" />
           <p>
-            Item observed:
+            Classification: {{ formatMissing(item.sourceClassification) }} · Skill thresholds:
+            {{ count(item.skillOrange) }} / {{ count(item.skillYellow) }} /
+            {{ count(item.skillGreen) }} / {{ count(item.skillGrey) }}
+          </p>
+          <p>
+            Output item observed:
             <time
-              [attr.datetime]="material.itemSourceObservedAt"
-              [title]="material.itemSourceObservedAt"
-              >{{ dateTime(material.itemSourceObservedAt) }}</time
+              [attr.datetime]="item.outputItemSourceObservedAt"
+              [title]="item.outputItemSourceObservedAt"
+              >{{ dateTime(item.outputItemSourceObservedAt) }}</time
             >
             · Retrieved:
-            <time [attr.datetime]="material.itemRetrievedAt" [title]="material.itemRetrievedAt">{{
-              dateTime(material.itemRetrievedAt)
-            }}</time>
+            <time
+              [attr.datetime]="item.outputItemRetrievedAt"
+              [title]="item.outputItemRetrievedAt"
+              >{{ dateTime(item.outputItemRetrievedAt) }}</time
+            >
           </p>
-          <ng-container
-            *ngTemplateOutlet="fields; context: { $implicit: material.effectiveFields }"
-          />
-          <ng-container
-            *ngTemplateOutlet="
-              marketDetails;
-              context: { $implicit: materialMarket(material.itemId) }
-            "
-          />
-        }
+          <ng-container *ngTemplateOutlet="fields; context: { $implicit: item.effectiveFields }" />
+          @if (item.outputItemId != null) {
+            <ng-container
+              *ngTemplateOutlet="
+                marketDetails;
+                context: { $implicit: outputMarket(item.outputItemId) }
+              "
+            />
+          }
+          @for (material of materials(); track material.itemId) {
+            <h3>{{ material.name }}</h3>
+            <app-source-attribution
+              [sources]="attribution(material.itemSourceProvider, material.provenance)"
+              [providerSources]="material.sources ?? []"
+            />
+            <p>
+              Item observed:
+              <time
+                [attr.datetime]="material.itemSourceObservedAt"
+                [title]="material.itemSourceObservedAt"
+                >{{ dateTime(material.itemSourceObservedAt) }}</time
+              >
+              · Retrieved:
+              <time [attr.datetime]="material.itemRetrievedAt" [title]="material.itemRetrievedAt">{{
+                dateTime(material.itemRetrievedAt)
+              }}</time>
+            </p>
+            <ng-container
+              *ngTemplateOutlet="fields; context: { $implicit: material.effectiveFields }"
+            />
+            <ng-container
+              *ngTemplateOutlet="
+                marketDetails;
+                context: { $implicit: materialMarket(material.itemId) }
+              "
+            />
+          }
+        </details>
       </details>
     } @else if (reference(); as item) {
       <h2>{{ referenceName(item) }}</h2>
@@ -564,6 +649,48 @@ export function providerSources(field: EffectiveReferenceField) {
       .field {
         border-top: 1px solid var(--border);
         padding: 5px 0;
+        font-size: 12px;
+      }
+      .detail-section {
+        border-bottom: 1px solid var(--border);
+        padding: 8px 0;
+        font-size: 12px;
+      }
+      .detail-economics,
+      .difficulty {
+        display: grid;
+        gap: 8px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .difficulty {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+      .detail-economics span,
+      .detail-economics strong,
+      .difficulty span,
+      .difficulty strong {
+        display: block;
+      }
+      .market-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 4px 12px;
+        margin: 5px 0;
+      }
+      .orange {
+        color: #d7a262;
+      }
+      .yellow {
+        color: #c9bd70;
+      }
+      .green {
+        color: #8fb89a;
+      }
+      .gray {
+        color: #929292;
+      }
+      .technical {
         font-size: 12px;
       }
     `,
@@ -840,8 +967,131 @@ export class ActivityDetails {
     const data = this.profitability();
     if (!data) return null;
     const markets = [...data.materials, ...data.outputs].map((item) => item.market);
-    if (!markets.length || markets.some((market) => !market.observedAt)) return null;
+    if (
+      !data.materials.length ||
+      !data.outputs.length ||
+      markets.some((market) => !market.observedAt)
+    )
+      return null;
     return markets.map((market) => market.observedAt!).sort()[0];
+  }
+
+  marketFreshness(): string {
+    const data = this.profitability();
+    if (!data) return 'Unknown';
+    const markets = [...data.materials, ...data.outputs].map((item) => item.market);
+    if (!markets.length) return 'Unknown';
+    const stale = markets.some((market) => market.freshness === 'STALE');
+    const unknown =
+      !data.materials.length ||
+      !data.outputs.length ||
+      markets.some(
+        (market) => !market.observedAt || !['FRESH', 'STALE'].includes(market.freshness),
+      );
+    if (stale && unknown) return 'Stale; indicative; some observation times or freshness unknown';
+    if (stale) return 'Stale; indicative';
+    return unknown ? 'Unknown' : 'Fresh';
+  }
+
+  mappingPercentage(): string {
+    const coverage = this.profitability()?.mappingCoverage;
+    if (!coverage || coverage.totalItems <= 0) return '--';
+    return `${((coverage.mappedItems / coverage.totalItems) * 100).toFixed(1)}%`;
+  }
+
+  referenceNotes(): string[] {
+    const recipe = this.recipe();
+    if (!recipe) return [];
+    const labels: Record<string, string> = {
+      name: 'Recipe name',
+      learnedSkill: 'Required skill',
+      outputQuantity: 'Output quantity',
+      outputItemId: 'Output item',
+      quantity: 'Material quantity',
+    };
+    const records = [
+      { name: '', fields: recipe.effectiveFields },
+      ...this.materials().map((material) => ({
+        name: material.name,
+        fields: material.effectiveFields,
+      })),
+    ];
+    const notes: string[] = [];
+    for (const record of records) {
+      for (const [name, field] of Object.entries(record.fields)) {
+        const label = `${record.name ? `${record.name} — ` : ''}${labels[name] ?? name.replace(/([A-Z])/g, ' $1').toLowerCase()}`;
+        const statuses: string[] = [];
+        if (field.precedence === 'MANUAL') statuses.push('manual correction applied');
+        else if (field.precedence === 'MANUAL_ASSERTION_GAP_FILL')
+          statuses.push('manual assertion applied');
+        if (
+          new Set(
+            field.sources
+              .filter((source) => source.value !== null && source.value !== undefined)
+              .map((source) => JSON.stringify(source.value)),
+          ).size > 1
+        )
+          statuses.push('conflicting source observations');
+        if (field.unresolved) statuses.push('unresolved');
+        else if (
+          field.effectiveValue === null ||
+          field.effectiveValue === undefined ||
+          field.effectiveValue === '' ||
+          field.effectiveValue === 'UNKNOWN'
+        )
+          statuses.push('missing');
+        if (statuses.length) notes.push(`${label}: ${statuses.join('; ')}.`);
+      }
+    }
+    const needsVerification = (status: string | null) =>
+      status === 'UNVERIFIED' || status === 'PROVIDER_REPORTED';
+    if (
+      needsVerification(recipe.verificationStatus) ||
+      this.materials().some((material) => needsVerification(material.verificationStatus)) ||
+      records.some((record) =>
+        Object.values(record.fields).some((field) => needsVerification(field.verificationStatus)),
+      )
+    )
+      notes.push('Some reference values are provider-reported or unverified.');
+    return notes;
+  }
+
+  recipeSources(): DataSource[] {
+    const recipe = this.recipe();
+    if (!recipe) return [];
+    const fields = [
+      ...Object.values(recipe.effectiveFields),
+      ...this.materials().flatMap((material) => Object.values(material.effectiveFields)),
+    ];
+    const markets = this.profitability();
+    return [
+      ...new Set([
+        ...sourceAttribution(recipe.sourceProvider, recipe.provenance),
+        ...sourceAttribution(recipe.outputItemSourceProvider),
+        ...this.materials().flatMap((material) =>
+          sourceAttribution(material.itemSourceProvider, material.provenance),
+        ),
+        ...fields.flatMap((field) => fieldSources(field)),
+        ...[...(markets?.materials ?? []), ...(markets?.outputs ?? [])].flatMap((item) =>
+          sourceAttribution(null, item.market.provenance),
+        ),
+      ]),
+    ];
+  }
+
+  recipeProviderSources(): ProviderSource[] {
+    const recipe = this.recipe();
+    if (!recipe) return [];
+    const fields = [
+      ...Object.values(recipe.effectiveFields),
+      ...this.materials().flatMap((material) => Object.values(material.effectiveFields)),
+    ];
+    const sources = [
+      ...(recipe.sources ?? []),
+      ...this.materials().flatMap((material) => material.sources ?? []),
+      ...fields.flatMap((field) => providerSources(field)),
+    ];
+    return [...new Map(sources.map((source) => [`${source.key}|${source.url}`, source])).values()];
   }
 
   loadWatchlist(): void {
