@@ -156,8 +156,10 @@ export interface ProfitabilityResponse {
   characterId: string | null;
   batches: number;
   scenario: PricingScenario;
+  calculatedAt?: string;
   marketScope: { region: string; ruleset: string; faction: string };
   mappingCoverage: MarketMappingCoverage | null;
+  recipe?: ProfessionRecipe;
   policy: {
     saleCutPercent: number;
     feeRounding: string;
@@ -170,6 +172,8 @@ export interface ProfitabilityResponse {
   availability: string;
   materials: Array<{
     itemId: number;
+    name?: string;
+    effectiveFields?: Record<string, EffectiveReferenceField>;
     market: ProfitabilityMarket;
     inventory: { quantity: number | null; updatedAt: string | null; freshness: string };
   }>;
@@ -238,6 +242,69 @@ export interface AcquisitionResponse {
   limitations: string[];
   warnings: string[];
   selectionPolicy: string;
+}
+
+export interface OpportunityAcquisition {
+  verified: AcquisitionPlanView | null;
+  conditional: AcquisitionPlanView | null;
+  items: AcquisitionResponse['items'];
+  references: AcquisitionResponse['references'];
+  limitations: string[];
+  warnings: string[];
+  selectionPolicy: string;
+}
+
+export interface CraftingOpportunity {
+  rank: number;
+  recipeId: string;
+  profession: string;
+  name: string | null;
+  outputItemId: number | null;
+  eligibility: string;
+  eligibilityReasons: string[];
+  recipeKnowledge: string;
+  executionStatus: string;
+  profitabilityStatus: string;
+  economicProfitPerCraft: ProfitabilityAmount | null;
+  inventoryCashRequired: ProfitabilityAmount | null;
+  canUseOwnedMaterials: boolean;
+  ownedMaterialStatus: string;
+  acquisitionEvaluationStatus: string;
+  direct: ProfitabilityResponse;
+  acquisition: OpportunityAcquisition | null;
+}
+
+export interface GatheringOpportunity {
+  rank: number;
+  profession: string;
+  itemId: string;
+  name: string | null;
+  eligibility: string;
+  eligibilityReasons: string[];
+  minimumSkill: number | null;
+  characterSkill: number | null;
+  referenceEligibility: string | null;
+  marketPrice: ProfitabilityMarket;
+  marketValueStatus: string;
+  reference: ProfessionReference;
+}
+
+export interface OpportunitiesResponse {
+  calculatedAt: string;
+  characterId: string | null;
+  scenario: PricingScenario;
+  marketScope: { region: string; ruleset: string; faction: string };
+  mappingCoverage: MarketMappingCoverage | null;
+  availableProfessions: string[];
+  candidateLimitReached: boolean;
+  acquisitionEvaluationComplete: boolean;
+  ownedMaterialSearchComplete: boolean;
+  resultsTruncated: boolean;
+  ownedMaterialsOnly: boolean;
+  crafting: CraftingOpportunity[];
+  gathering: GatheringOpportunity[];
+  limitations: string[];
+  warnings: string[];
 }
 
 export interface ReferenceCorrection {
@@ -666,6 +733,24 @@ export class ApiService {
       `/api/v1/profitability/recipes/${encodeURIComponent(recipeId)}/acquisition`,
       { params },
     );
+  }
+
+  opportunities(
+    profession: string | null,
+    characterId: string | null,
+    scenario: PricingScenario,
+    inventoryFreshnessInterval: number | string,
+    ownedMaterialsOnly: boolean,
+  ) {
+    const params: Record<string, string> = {
+      scenario,
+      inventoryFreshnessInterval: String(inventoryFreshnessInterval),
+      ownedMaterialsOnly: String(ownedMaterialsOnly),
+      limit: '100',
+    };
+    if (profession) params['profession'] = profession;
+    if (characterId) params['characterId'] = characterId;
+    return this.http.get<OpportunitiesResponse>('/api/v1/opportunities', { params });
   }
 
   professionReference(profession = '') {

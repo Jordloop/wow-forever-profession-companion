@@ -2,10 +2,9 @@ import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
 const workspaces = [
-  { path: 'overview', title: 'Overview' },
+  { path: 'opportunities', title: 'Opportunities' },
   { path: 'professions', title: 'Professions' },
   { path: 'market', title: 'Market' },
-  { path: 'opportunities', title: 'Opportunities' },
   { path: 'inventory', title: 'Inventory' },
   { path: 'characters', title: 'Characters' },
   { path: 'reference-data', title: 'Reference Data' },
@@ -17,10 +16,18 @@ test('renders accessible shell context and enabled implemented controls', async 
 
   const navigation = page.getByRole('navigation', { name: 'Workspaces' });
   await expect(navigation.getByRole('link')).toHaveCount(workspaces.length);
+  await expect(page.getByRole('heading', { name: 'Opportunities', exact: true })).toBeVisible();
+  await expect(navigation.getByRole('link', { name: 'Opportunities' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await expect(page.locator('#workspace h1')).toHaveCSS('font-size', '23px');
-  await expect(page.locator('#workspace h2').first()).toHaveCSS('font-size', '15px');
-  await expect(page.locator('#workspace h2').first()).toHaveCSS('margin-bottom', '8px');
-  await expect(page.locator('#workspace .panel').first()).toHaveCSS('padding', '12px');
+  await expect(page.locator('#workspace .detail-panel h2').first()).toHaveCSS('font-size', '15px');
+  await expect(page.locator('#workspace .detail-panel h2').first()).toHaveCSS(
+    'margin-bottom',
+    '8px',
+  );
+  await expect(page.locator('#workspace .panel').first()).toHaveCSS('padding', '10px 12px');
   await expect(page.locator('#workspace .panel').first()).toHaveCSS('border-radius', '6px');
   await expect(page.getByText('US · Normal · Alliance')).toBeVisible();
   await expect(page.getByRole('button', { name: /refresh fixture sync/i })).toHaveCount(0);
@@ -30,22 +37,26 @@ test('renders accessible shell context and enabled implemented controls', async 
 test('loads each workspace directly and navigates between workspaces', async ({ page }) => {
   for (const workspace of workspaces) {
     await page.goto(`/${workspace.path}`);
-    await expect(page.getByRole('heading', { name: workspace.title, exact: true })).toBeVisible();
+    await expect(page.locator('#workspace h1')).toHaveText(workspace.title);
   }
 
   await page.getByRole('link', { name: 'Market' }).click();
   await expect(page).toHaveURL(/\/market$/);
   await expect(page.getByRole('heading', { name: 'Market', exact: true })).toBeVisible();
+
+  await page.goto('/overview');
+  await expect(page).toHaveURL(/\/opportunities$/);
+  await expect(page.getByRole('heading', { name: 'Opportunities', exact: true })).toBeVisible();
 });
 
 test('supports keyboard skip navigation and identifies the active workspace', async ({ page }) => {
-  await page.goto('/overview');
+  await page.goto('/');
 
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to workspace' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.locator('#workspace')).toBeFocused();
-  await expect(page.getByRole('link', { name: 'Overview' })).toHaveAttribute(
+  await expect(page.getByRole('link', { name: 'Opportunities' })).toHaveAttribute(
     'aria-current',
     'page',
   );
@@ -53,10 +64,10 @@ test('supports keyboard skip navigation and identifies the active workspace', as
 
 test('keeps the shell navigable at a narrow viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/overview');
+  await page.goto('/');
 
   await expect(page.getByRole('navigation', { name: 'Workspaces' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Opportunities', exact: true })).toBeVisible();
   const hasHorizontalOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   );
@@ -71,9 +82,6 @@ test('shows catalog items without inventing market or synchronization data', asy
   await page.getByRole('button', { name: 'Copper Ore', exact: true }).click();
   await expect(page.getByText('No market snapshot is available for this item.')).toBeVisible();
   await expect(page.getByText(/Synthetic fixture/i)).toHaveCount(0);
-
-  await page.goto('/opportunities');
-  await expect(page.getByText(/Smelt Bronze/)).toHaveCount(0);
 
   await page.goto('/settings');
   await expect(page.getByText('Provider: Not configured').first()).toBeVisible();

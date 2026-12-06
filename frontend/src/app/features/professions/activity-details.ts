@@ -72,6 +72,19 @@ export function providerSources(field: EffectiveReferenceField) {
   return [...new Map(sources.map((source) => [`${source.key}|${source.url}`, source])).values()];
 }
 
+export function formatEconomicAmount(amount: ProfitabilityAmount | null | undefined): string {
+  if (amount?.value == null) return '--';
+  const value = BigInt(amount.value);
+  if (value === 0n) return '0c';
+  const abs = value < 0n ? -value : value;
+  const parts = [
+    abs / 10000n ? `${abs / 10000n}g` : '',
+    (abs % 10000n) / 100n ? `${(abs % 10000n) / 100n}s` : '',
+    abs % 100n ? `${abs % 100n}c` : '',
+  ].filter(Boolean);
+  return `${value < 0n ? '-' : ''}${parts.join(' ')}`;
+}
+
 @Component({
   selector: 'app-activity-details',
   imports: [NgTemplateOutlet, RouterLink, SourceAttribution, FormsModule],
@@ -82,7 +95,22 @@ export function providerSources(field: EffectiveReferenceField) {
         Required skill: {{ count(item.learnedSkill) }} · Output: {{ outputQuantity() }}
         {{ formatMissing(item.outputItemName) }}
       </p>
-      <p>Eligibility: -- · Complete crafts supported: {{ count(crafts()) }}</p>
+      <p>
+        Eligibility: {{ opportunityEligibilityText() }}
+        @if (opportunityExecutionStatus()) {
+          · Execution: {{ opportunityExecutionText() }}
+        }
+        · Complete crafts supported: {{ count(crafts()) }}
+      </p>
+      @if (opportunityEligibilityReasons().length) {
+        <p class="warning">Eligibility limits: {{ reasons(opportunityEligibilityReasons()) }}</p>
+      }
+      @if (opportunityExecutionStatus() === 'CONDITIONAL') {
+        <p class="warning">
+          This estimate is conditional; recipe knowledge and executable availability are not
+          confirmed.
+        </p>
+      }
       <p class="muted">
         Eligibility requires more than a skill threshold; recipe knowledge is not available.
       </p>
@@ -163,6 +191,23 @@ export function providerSources(field: EffectiveReferenceField) {
           Buy or craft
         </button>
       </div>
+      @if (
+        acquisitionMode() === 'PLAN' &&
+        externalEconomics() &&
+        acquisitionEvaluationStatus() === 'NOT_EVALUATED_LIMIT'
+      ) {
+        <p class="warning">
+          Acquisition alternatives were not evaluated for this activity because the search limit was
+          reached. The direct estimate remains separate.
+        </p>
+      } @else if (
+        acquisitionMode() === 'PLAN' &&
+        externalEconomics() &&
+        acquisitionEvaluationStatus() === 'EVALUATED' &&
+        !acquisition()
+      ) {
+        <p class="muted">Acquisition evaluation data is unavailable for this activity.</p>
+      }
       @if (acquisitionMode() === 'PLAN' && acquisition(); as analysis) {
         <p class="muted">
           Selects the lowest known economic material cost among feasible paths, then lower cash.
@@ -238,29 +283,45 @@ export function providerSources(field: EffectiveReferenceField) {
               </p>
             }
           </details>
+        } @else if (!analysis.verified && analysis.conditional && !conditionalPreview()) {
+          <p class="muted">
+            Only a conditional alternative is available. Select “Preview conditional crafting” to
+            inspect it.
+          </p>
         } @else {
-          <p class="muted">Acquisition plan unavailable: {{ reasons(analysis.limitations) }}</p>
+          <p class="muted">
+            Acquisition alternatives were evaluated; no confirmed or conditional plan was returned.
+            {{ reasons(analysis.limitations) }}
+          </p>
         }
       }
       <h3>Crafting economics</h3>
-      <div class="controls">
-        <label
-          >Crafts
-          <input
-            type="number"
-            min="1"
-            step="1"
-            [ngModel]="batches()"
-            (ngModelChange)="setBatches($event)"
-        /></label>
-        <label
-          >Prices
-          <select [ngModel]="scenario()" (ngModelChange)="scenario.set($event)">
-            <option value="LOWEST_ASK">Lowest ask</option>
-            <option value="QUANTITY_WEIGHTED_MEDIAN">Quantity-weighted median</option>
-          </select></label
-        >
-      </div>
+      @if (externalEconomics()) {
+        <p class="muted">
+          These values are estimates per craft using the selected pricing scenario, not guaranteed
+          transactions or confirmed recipe execution.
+        </p>
+      }
+      @if (!externalEconomics()) {
+        <div class="controls">
+          <label
+            >Crafts
+            <input
+              type="number"
+              min="1"
+              step="1"
+              [ngModel]="batches()"
+              (ngModelChange)="setBatches($event)"
+          /></label>
+          <label
+            >Prices
+            <select [ngModel]="scenario()" (ngModelChange)="scenario.set($event)">
+              <option value="LOWEST_ASK">Lowest ask</option>
+              <option value="QUANTITY_WEIGHTED_MEDIAN">Quantity-weighted median</option>
+            </select></label
+          >
+        </div>
+      }
       @if (batchInvalid()) {
         <p class="error" role="alert">Enter a positive whole number of crafts.</p>
       } @else if (profitabilityLoading()) {
@@ -523,7 +584,13 @@ export function providerSources(field: EffectiveReferenceField) {
       </details>
     } @else if (reference(); as item) {
       <h2>{{ referenceName(item) }}</h2>
-      <p>Minimum skill: {{ count(item.minimumSkill) }} · Eligibility: {{ eligibility(item) }}</p>
+      <p>
+        Minimum skill: {{ count(item.minimumSkill) }} · Eligibility:
+        {{ opportunityEligibilityText() }}
+      </p>
+      @if (opportunityEligibilityReasons().length) {
+        <p class="warning">Eligibility limits: {{ reasons(opportunityEligibilityReasons()) }}</p>
+      }
       @if (resourceId(); as itemId) {
         <button
           type="button"
@@ -818,6 +885,14 @@ export class ActivityDetails {
   readonly character = input<Character | null>(null);
   readonly materialsLoading = input(false);
   readonly materialsError = input<string | null>(null);
+  readonly externalEconomics = input<{
+    direct: ProfitabilityResponse;
+    acquisition: AcquisitionResponse | null;
+  } | null>(null);
+  readonly opportunityEligibilityStatus = input<string | null>(null);
+  readonly opportunityEligibilityReasons = input<string[]>([]);
+  readonly opportunityExecutionStatus = input<string | null>(null);
+  readonly acquisitionEvaluationStatus = input<string | null>(null);
   readonly count = formatCount;
   readonly money = formatCurrency;
   readonly formatMissing = formatMissing;
@@ -893,6 +968,12 @@ export class ActivityDetails {
       this.acquisition.set(null);
       this.profitabilityError.set(null);
       this.profitabilityLoading.set(false);
+      const external = this.externalEconomics();
+      if (external) {
+        this.profitability.set(external.direct);
+        this.acquisition.set(external.acquisition);
+        return;
+      }
       if (!recipeId || batches == null || !Number.isSafeInteger(batches) || batches < 1) return;
       this.profitabilityLoading.set(true);
       const current = () =>
@@ -1000,6 +1081,31 @@ export class ActivityDetails {
     this.retryVersion.update((value) => value + 1);
   }
 
+  opportunityEligibilityText(): string {
+    const status = this.opportunityEligibilityStatus();
+    if (!status) {
+      const reference = this.reference();
+      return reference ? eligibility(reference) : '--';
+    }
+    const labels: Record<string, string> = {
+      CONFIRMED: 'Confirmed',
+      CONDITIONAL: 'Conditional',
+      INELIGIBLE: 'Ineligible',
+      UNKNOWN: 'Unknown',
+    };
+    return labels[status] ?? status;
+  }
+
+  opportunityExecutionText(): string {
+    const status = this.opportunityExecutionStatus();
+    if (!status) return '--';
+    return status === 'CONDITIONAL'
+      ? 'Conditional'
+      : status === 'INELIGIBLE'
+        ? 'Ineligible'
+        : status;
+  }
+
   materialResult(itemId: number) {
     return this.profitability()?.calculation?.materials.find((item) => item.itemId === itemId);
   }
@@ -1024,16 +1130,7 @@ export class ActivityDetails {
   }
 
   amountMoney(amount: ProfitabilityAmount | null | undefined): string {
-    if (amount?.value == null) return '--';
-    const value = BigInt(amount.value);
-    if (value === 0n) return '0c';
-    const abs = value < 0n ? -value : value;
-    const parts = [
-      abs / 10000n ? `${abs / 10000n}g` : '',
-      (abs % 10000n) / 100n ? `${(abs % 10000n) / 100n}s` : '',
-      abs % 100n ? `${abs % 100n}c` : '',
-    ].filter(Boolean);
-    return `${value < 0n ? '-' : ''}${parts.join(' ')}`;
+    return formatEconomicAmount(amount);
   }
 
   selectedPlan(): AcquisitionPlanView | null {

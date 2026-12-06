@@ -46,4 +46,41 @@ describe('Profitability API', () => {
     request.flush({});
     http.verify();
   });
+
+  it('passes opportunity filters and omits absent character and profession values', () => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting(), ApiService],
+    });
+    const api = TestBed.inject(ApiService);
+    const http = TestBed.inject(HttpTestingController);
+
+    api.opportunities(null, null, 'LOWEST_ASK', 'disabled', false).subscribe();
+    const general = http.expectOne((request) => request.url === '/api/v1/opportunities');
+    expect(general.request.params.get('scenario')).toBe('LOWEST_ASK');
+    expect(general.request.params.get('inventoryFreshnessInterval')).toBe('disabled');
+    expect(general.request.params.get('ownedMaterialsOnly')).toBe('false');
+    expect(general.request.params.get('limit')).toBe('100');
+    expect(general.request.params.has('characterId')).toBe(false);
+    expect(general.request.params.has('profession')).toBe(false);
+    general.flush({});
+
+    api
+      .opportunities(
+        'Tailoring & Leatherworking',
+        'character-one',
+        'QUANTITY_WEIGHTED_MEDIAN',
+        7,
+        true,
+      )
+      .subscribe();
+    const filtered = http.expectOne((request) => request.url === '/api/v1/opportunities');
+    expect(filtered.request.params.get('profession')).toBe('Tailoring & Leatherworking');
+    expect(filtered.request.params.get('characterId')).toBe('character-one');
+    expect(filtered.request.params.get('scenario')).toBe('QUANTITY_WEIGHTED_MEDIAN');
+    expect(filtered.request.params.get('inventoryFreshnessInterval')).toBe('7');
+    expect(filtered.request.params.get('ownedMaterialsOnly')).toBe('true');
+    expect(filtered.request.params.get('limit')).toBe('100');
+    filtered.flush({});
+    http.verify();
+  });
 });

@@ -1,4 +1,5 @@
 import { Component, effect, inject, signal } from '@angular/core';
+import { ActivatedRoute } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import {
   ApiService,
@@ -22,7 +23,7 @@ import {
   referenceName,
 } from './activity-details';
 
-type Profession = 'Mining' | 'Herbalism';
+type Profession = string;
 const CAPABILITIES: Record<Profession, { recipes: boolean; gathering: boolean }> = {
   Mining: { recipes: true, gathering: true },
   Herbalism: { recipes: false, gathering: true },
@@ -38,7 +39,7 @@ const PAGE_SIZE = 25;
       <p class="muted">No character selected; inventory-aware values are unavailable.</p>
     }
     <div class="tabs" role="group" aria-label="Profession">
-      @for (name of professions; track name) {
+      @for (name of professionOptions(); track name) {
         <button
           type="button"
           [class.primary]="profession() === name"
@@ -406,6 +407,7 @@ export class ProfessionsPage {
   readonly context = inject(ApplicationContext);
   private readonly api = inject(ApiService);
   private readonly drafts = inject(InventoryDrafts);
+  private readonly route = inject(ActivatedRoute);
   readonly professions: Profession[] = ['Mining', 'Herbalism'];
   readonly profession = signal<Profession>('Mining');
   readonly loading = signal(false);
@@ -434,8 +436,16 @@ export class ProfessionsPage {
   private loadRequest = 0;
   private materialsRequest = 0;
   private characterRequest = 0;
+  private pendingRecipeId: string | null;
+  private pendingResourceId: string | null;
 
   constructor() {
+    const profession = this.route.snapshot.queryParamMap.get('profession');
+    const recipeId = this.route.snapshot.queryParamMap.get('recipeId');
+    const resourceId = this.route.snapshot.queryParamMap.get('resourceId');
+    if (profession?.trim()) this.profession.set(profession.trim());
+    this.pendingRecipeId = recipeId?.trim() || null;
+    this.pendingResourceId = resourceId?.trim() || null;
     effect(() => {
       const characterId = this.context.characterId();
       this.drafts.savedVersionFor(characterId);
@@ -449,7 +459,10 @@ export class ProfessionsPage {
   }
 
   capabilities() {
-    return CAPABILITIES[this.profession()];
+    return CAPABILITIES[this.profession()] ?? { recipes: true, gathering: true };
+  }
+  professionOptions(): Profession[] {
+    return [...new Set([...this.professions, this.profession()])];
   }
   training() {
     return this.referenceData()
@@ -588,6 +601,15 @@ export class ProfessionsPage {
       next: (value) => {
         if (!current()) return;
         this.recipes.set(value);
+        if (this.pendingRecipeId) {
+          if (value.some((recipe) => recipe.id === this.pendingRecipeId)) {
+            const recipeId = this.pendingRecipeId;
+            this.pendingRecipeId = null;
+            this.showMaterials(recipeId);
+          } else {
+            this.error.set('The requested recipe is not available in this profession reference.');
+          }
+        }
         finished();
       },
       error: () => {
@@ -600,6 +622,18 @@ export class ProfessionsPage {
       next: (value) => {
         if (!current()) return;
         this.referenceData.set(value);
+        if (this.pendingResourceId) {
+          const resource = value.find(
+            (item) =>
+              item.subjectType === 'gathering' && item.subjectKey === this.pendingResourceId,
+          );
+          if (resource) {
+            this.pendingResourceId = null;
+            this.selectReference(resource);
+          } else {
+            this.error.set('The requested resource is not available in this profession reference.');
+          }
+        }
         finished();
       },
       error: () => {

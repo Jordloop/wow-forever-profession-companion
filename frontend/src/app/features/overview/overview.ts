@@ -3,13 +3,12 @@ import { CommonModule } from '@angular/common';
 import { ApplicationContext } from '../../core/application-context';
 import { SynchronizationCoordinator } from '../../core/synchronization-coordinator';
 import { currentMarketMessage } from '../../core/current-market-message';
-import { workspaces } from '../../core/workspaces';
 
 @Component({
   selector: 'app-overview-page',
   imports: [CommonModule],
   template: `
-    <h1>{{ workspace.title }}</h1>
+    <h1>{{ title }}</h1>
     @if (!context.characterId()) {
       <section class="panel">
         No character selected. General market browsing remains available.
@@ -35,7 +34,7 @@ import { workspaces } from '../../core/workspaces';
   ],
 })
 export class OverviewPage {
-  readonly workspace = workspaces.find((workspace) => workspace.path === 'overview')!;
+  readonly title = 'Overview';
   readonly context = inject(ApplicationContext);
   private readonly synchronization = inject(SynchronizationCoordinator);
   readonly marketMessage = computed(() => {

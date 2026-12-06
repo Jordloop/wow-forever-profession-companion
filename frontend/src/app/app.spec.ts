@@ -123,7 +123,7 @@ describe('Frontend foundation', () => {
     TestBed.inject(SynchronizationCoordinator).workflows.set([currentMarketStatus]);
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Profession Companion');
-    expect(fixture.nativeElement.querySelectorAll('nav a').length).toBe(8);
+    expect(fixture.nativeElement.querySelectorAll('nav a').length).toBe(workspaces.length);
     expect(fixture.nativeElement.textContent).toContain('Catalog and profession data provided by');
     expect(
       fixture.nativeElement.querySelector('footer a[href="https://foreverdb.net"]'),
@@ -202,6 +202,15 @@ describe('Frontend foundation', () => {
     for (const workspace of workspaces) {
       await harness.navigateByUrl('/' + workspace.path);
       expect(harness.routeNativeElement?.querySelector('h1')?.textContent).toBe(workspace.title);
+    }
+  });
+
+  it('uses Opportunities as the landing route and defers Overview', async () => {
+    TestBed.configureTestingModule({ providers: [provideRouter(routes)] });
+    const harness = await RouterTestingHarness.create();
+    for (const path of ['/', '/overview', '/not-a-workspace']) {
+      await harness.navigateByUrl(path);
+      expect(harness.routeNativeElement?.querySelector('h1')?.textContent).toBe('Opportunities');
     }
   });
 

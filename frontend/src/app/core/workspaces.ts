@@ -1,8 +1,8 @@
 export const workspaces = [
   {
-    path: 'overview',
-    title: 'Overview',
-    description: 'Character status and next decisions',
+    path: 'opportunities',
+    title: 'Opportunities',
+    description: 'Rank crafting and gathering activities',
     group: 'Gameplay',
   },
   {
@@ -15,12 +15,6 @@ export const workspaces = [
     path: 'market',
     title: 'Market',
     description: 'Browse supported items independently of profession',
-    group: 'Gameplay',
-  },
-  {
-    path: 'opportunities',
-    title: 'Opportunities',
-    description: 'Compare processing, gathering and unusual prices',
     group: 'Gameplay',
   },
   {
