@@ -298,15 +298,8 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                           <small class="coverage-warning">Limited</small>
                         }
                       </td>
-                      <td
-                        [class.incomplete]="
-                          activity.historicalProfitability.thirtyDay.positiveProfitPeriodPercent ==
-                          null
-                        "
-                        [title]="
-                          historicalCoverageLabel(activity.historicalProfitability.thirtyDay)
-                        "
-                      >
+                      <td [class.incomplete]="activity.historicalProfitability.thirtyDay.positiveProfitPeriodPercent == null"
+                          [title]="historicalCoverageLabel(activity.historicalProfitability.thirtyDay)">
                         {{
                           percentage(
                             activity.historicalProfitability.thirtyDay.positiveProfitPeriodPercent
@@ -333,11 +326,8 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
             <h2>Gathering</h2>
             <label>
               <span class="sr-only">Gathering sort</span>
-              <select
-                aria-label="Gathering sort"
-                [ngModel]="gatheringSort()"
-                (ngModelChange)="setGatheringSort($event)"
-              >
+              <select aria-label="Gathering sort" [ngModel]="gatheringSort()"
+                      (ngModelChange)="setGatheringSort($event)">
                 <option value="CURRENT">Current market value</option>
                 <option value="HISTORICAL">Typical value (30d)</option>
                 <option value="PRICE_CHANGE">Current vs history</option>
@@ -378,8 +368,7 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                         </small>
                         @if (activity.marketPrice.freshness !== 'FRESH') {
                           <small [class]="freshnessClass(activity.marketPrice.freshness)">
-                            Market
-                            {{ freshnessLabel(activity.marketPrice.freshness).toLowerCase() }}
+                            Market {{ freshnessLabel(activity.marketPrice.freshness).toLowerCase() }}
                           </small>
                         }
                       </th>
@@ -393,34 +382,16 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                             : currency(activity.marketPrice.unitCopper)
                         }}
                       </td>
-                      <td
-                        [class.incomplete]="
-                          activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper
-                            .value == null
-                        "
-                        [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)"
-                      >
-                        {{
-                          economicAmount(
-                            activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper
-                          )
-                        }}
+                      <td [class.incomplete]="activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper.value == null"
+                          [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)">
+                        {{ economicAmount(activity.historicalMarketPrice.thirtyDay.medianHistoricalPriceCopper) }}
                         @if (!activity.historicalMarketPrice.thirtyDay.sufficientCoverage) {
                           <small class="coverage-warning">Limited</small>
                         }
                       </td>
-                      <td
-                        [class.incomplete]="
-                          activity.historicalMarketPrice.thirtyDay
-                            .currentPriceVsHistoricalPercent == null
-                        "
-                        [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)"
-                      >
-                        {{
-                          priceChange(
-                            activity.historicalMarketPrice.thirtyDay.currentPriceVsHistoricalPercent
-                          )
-                        }}
+                      <td [class.incomplete]="activity.historicalMarketPrice.thirtyDay.currentPriceVsHistoricalPercent == null"
+                          [title]="priceCoverageLabel(activity.historicalMarketPrice.thirtyDay)">
+                        {{ priceChange(activity.historicalMarketPrice.thirtyDay.currentPriceVsHistoricalPercent) }}
                       </td>
                     </tr>
                   }
@@ -444,8 +415,8 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
               >
             </div>
             <p class="muted">
-              Material acquisition: {{ acquisitionLabel(activity) }}. This describes feasible input
-              paths, not character execution eligibility.
+              Material acquisition: {{ acquisitionLabel(activity) }}. This describes feasible
+              input paths, not character execution eligibility.
             </p>
             <app-activity-details
               [recipe]="selectedRecipe()"
@@ -481,8 +452,8 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                 @if (comparisonData.comparison; as comparison) {
                   @if (!comparisonData.skillRequirementsMet) {
                     <p class="warning">
-                      This character's skill requirements are not verified as met; processing values
-                      are hypothetical.
+                      This character's skill requirements are not verified as met; processing
+                      values are hypothetical.
                     </p>
                   }
                   <div class="comparison-grid">
@@ -512,9 +483,7 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                         </div>
                         <div>
                           <dt>{{ count(comparisonBatches()) }} crafts</dt>
-                          <dd>
-                            {{ economicAmount(comparison.processingOutputs.requestedCrafts) }}
-                          </dd>
+                          <dd>{{ economicAmount(comparison.processingOutputs.requestedCrafts) }}</dd>
                         </div>
                         <div>
                           <dt>Owned stock, including saleable leftovers</dt>
@@ -541,8 +510,9 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                     <summary>Fee and listing assumptions</summary>
                     <p class="muted">
                       Primary estimates apply the
-                      {{ comparisonData.direct.policy.saleCutPercent }}% auction fee with per-unit
-                      floor rounding. Listing each item as one stack instead gives
+                      {{ comparisonData.direct.policy.saleCutPercent }}% auction fee with
+                      per-unit floor rounding.
+                      Listing each item as one stack instead gives
                       {{ economicAmount(comparison.singleStackProcessingAdvantageRequested) }}
                       additional proceeds for the selected quantity and
                       {{ economicAmount(comparison.singleStackProcessingAdvantageOwnedStock) }}
@@ -553,17 +523,11 @@ type GatheringSort = 'CURRENT' | 'HISTORICAL' | 'PRICE_CHANGE';
                   @if (comparisonData.direct.warnings.length || comparisonData.limitations.length) {
                     <p class="muted">
                       Estimates have market freshness or data limitations:
-                      {{
-                        describeCodes(
-                          comparisonData.direct.warnings.concat(comparisonData.limitations)
-                        )
-                      }}.
+                      {{ describeCodes(comparisonData.direct.warnings.concat(comparisonData.limitations)) }}.
                     </p>
                   }
                 } @else {
-                  <p class="notice">
-                    A comparison is unavailable because the recipe or its references are incomplete.
-                  </p>
+                  <p class="notice">A comparison is unavailable because the recipe or its references are incomplete.</p>
                 }
               }
             </section>
@@ -1134,7 +1098,13 @@ export class OpportunitiesPage {
       }
       this.sellProcessLoading.set(true);
       const subscription = this.api
-        .sellVersusProcess(activity.recipeId, batches, scenario, characterId, freshnessInterval)
+        .sellVersusProcess(
+          activity.recipeId,
+          batches,
+          scenario,
+          characterId,
+          freshnessInterval,
+        )
         .subscribe({
           next: (value) => {
             if (request !== this.comparisonRequest) return;

@@ -14,7 +14,7 @@ export const workspaces = [
   {
     path: 'market',
     title: 'Market',
-    description: 'Browse supported items independently of profession',
+    description: 'Browse items',
     group: 'Gameplay',
   },
   {
